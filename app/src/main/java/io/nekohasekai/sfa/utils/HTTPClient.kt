@@ -157,7 +157,7 @@ class HTTPClient : Closeable {
                 connection.connect()
                 val code = connection.responseCode
                 if (code in listOf(301, 302, 303, 307, 308)) {
-                    val location = connection.getHeaderField("Location")
+                    val location = connection.getHeaderField("Location")?.takeIf { it.isNotBlank() }
                         ?: error("HTTP $code redirect missing Location header")
                     if (redirects >= MAX_REDIRECTS) {
                         error("Too many HTTP redirects (>$MAX_REDIRECTS)")

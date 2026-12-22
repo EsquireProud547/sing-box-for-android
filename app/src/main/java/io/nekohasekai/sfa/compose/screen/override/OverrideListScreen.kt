@@ -373,7 +373,12 @@ fun OverrideListScreen(
                                             onClick = {
                                                 scope.launch(Dispatchers.IO) {
                                                     runCatching {
-                                                        val body = HTTPClient().use { it.getWithHeaders(item.remoteUrl).body }
+                                                        val body = HTTPClient().use {
+                                                            it.getWithHeaders(
+                                                                item.remoteUrl,
+                                                                maxBytes = MAX_OVERRIDE_IMPORT_BYTES,
+                                                            ).body
+                                                        }
                                                         item.lastUpdated = System.currentTimeMillis()
                                                         OverrideManager.update(item, body)
                                                     }.onSuccess {

@@ -23,12 +23,14 @@ import io.nekohasekai.sfa.database.Settings
 import io.nekohasekai.sfa.override.ConfigCompiler
 import io.nekohasekai.sfa.override.OverrideEntry
 import io.nekohasekai.sfa.override.RuntimeTunParams
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -113,7 +115,7 @@ class RootTunService : Service() {
         receiverRegistered = true
     }
 
-    private suspend fun compileActiveProfile(): Result<Pair<String, String>> = runCatching {
+    private suspend fun compileActiveProfile(): Result<Pair<String, String>> = try {
         val selectedId = Settings.selectedProfile
         if (selectedId == -1L) error(getString(R.string.error_empty_configuration))
         val profile = ProfileManager.get(selectedId) ?: error(getString(R.string.error_empty_configuration))
@@ -175,15 +177,21 @@ class RootTunService : Service() {
         if (compiled.error != null) {
             error(compiled.error)
         }
-        profile.name to compiled.compiledJson
+        Result.success(profile.name to compiled.compiledJson)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Throwable) {
+        Result.failure(e)
     }
 
     private suspend fun startInternal() {
         val compileResult = compileActiveProfile()
         val (profileName, compiledJson) = compileResult.getOrElse { err ->
+            if (!currentCoroutineContext().isActive || status.value != Status.Starting) return
             stopAndAlert(Alert.CreateService, err.message)
             return
         }
+        if (!currentCoroutineContext().isActive || status.value != Status.Starting) return
         lastProfileName = profileName
         withContext(Dispatchers.Main) {
             notification.show(lastProfileName, R.string.status_starting)
@@ -194,10 +202,11 @@ class RootTunService : Service() {
             disableNftables = Settings.tunDisableNftables,
         )
         if (startRes.isFailure) {
+            if (!currentCoroutineContext().isActive || status.value != Status.Starting) return
             stopAndAlert(Alert.StartService, startRes.exceptionOrNull()?.message)
             return
         }
-        if (status.value != Status.Starting) {
+        if (!currentCoroutineContext().isActive || status.value != Status.Starting) {
             RootDaemonController.stop()
             return
         }

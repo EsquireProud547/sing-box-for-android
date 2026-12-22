@@ -206,11 +206,12 @@ fun EditOverrideScreen(
                 runCatching { File(it.typed.path).readText() }.getOrNull()
             }?.takeIf { it.isNotBlank() } ?: DEFAULT_TEST_CONFIG
 
-            val tempItem = (existingItem ?: OverrideItem()).apply {
-                this.name = name.ifBlank { "Test" }
-                this.type = type
-                this.enabled = true
-            }
+            val tempItem = OverrideItem(
+                name = name.ifBlank { "Test" },
+                type = type,
+                enabled = true,
+                scriptOptionsJson = existingItem?.scriptOptionsJson ?: "{}",
+            )
             val resolvedUids = if (Settings.runMode == ServiceMode.ROOT_TUN && Settings.perAppProxyEnabled) {
                 RootPackageResolver.resolveUids(Settings.getEffectivePerAppProxyList())
             } else {

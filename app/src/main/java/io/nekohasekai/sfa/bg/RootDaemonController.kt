@@ -5,6 +5,7 @@ import android.net.LocalSocketAddress
 import android.os.Process
 import com.topjohnwu.superuser.Shell
 import io.nekohasekai.sfa.Application
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -93,7 +94,7 @@ object RootDaemonController {
     }
 
     suspend fun start(compiledJson: String, disableNftables: Boolean): Result<Unit> = withContext(Dispatchers.IO) {
-        runCatching {
+        try {
             val bin = binaryFile()
             require(bin.exists()) { "libboxcore.so missing at ${bin.absolutePath}" }
 
@@ -143,9 +144,10 @@ object RootDaemonController {
             val deadline = System.currentTimeMillis() + 15_000L
             while (System.currentTimeMillis() < deadline) {
                 if (isCommandSocketReady()) {
-                    return@runCatching
+                    return@withContext Result.success(Unit)
                 }
-                if (ticks != 0L && !isProcessAlive(state)) {
+                val alive = if (ticks != 0L) isProcessAlive(state) else readStartTimeTicks(pid) != null
+                if (!alive) {
                     val tail = runCatching { logFile.readText().lines().takeLast(12).joinToString("\n") }.getOrDefault("")
                     error("narabox-root exited early:\n$tail")
                 }
@@ -154,6 +156,11 @@ object RootDaemonController {
             val tail = runCatching { logFile.readText().lines().takeLast(12).joinToString("\n") }.getOrDefault("")
             stopInternal()
             error("Timed out waiting for narabox-root command.sock\n$tail")
+        } catch (e: CancellationException) {
+            stopInternal()
+            throw e
+        } catch (e: Throwable) {
+            Result.failure(e)
         }
     }
 
