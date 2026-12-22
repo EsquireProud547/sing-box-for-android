@@ -72,6 +72,10 @@ class ProfileCodeEditor(context: Context, syntax: CodeEditorSyntax = CodeEditorS
     val view: View
         get() = editor
 
+    fun setSyntax(newSyntax: CodeEditorSyntax) {
+        editor.language = if (newSyntax == CodeEditorSyntax.JSON) JsonLanguage() else null
+    }
+
     fun setText(content: String) {
         editor.resumeAutoScroll()
         editor.setTextContent(content)

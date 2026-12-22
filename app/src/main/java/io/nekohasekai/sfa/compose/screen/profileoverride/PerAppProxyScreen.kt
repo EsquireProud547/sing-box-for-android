@@ -79,6 +79,7 @@ import androidx.compose.ui.window.DialogProperties
 import com.android.tools.smali.dexlib2.dexbacked.DexBackedDexFile
 import io.nekohasekai.sfa.Application
 import io.nekohasekai.sfa.R
+import io.nekohasekai.sfa.bg.RootPackageResolver
 import io.nekohasekai.sfa.compose.base.UiEvent
 import io.nekohasekai.sfa.compose.base.rememberApplyServiceChangeNotifier
 import io.nekohasekai.sfa.compose.shared.AppSelectionCard
@@ -89,6 +90,7 @@ import io.nekohasekai.sfa.compose.shared.loadPackageCaches
 import io.nekohasekai.sfa.compose.shared.rememberAppIconCache
 import io.nekohasekai.sfa.compose.topbar.LocalScaffoldPadding
 import io.nekohasekai.sfa.compose.topbar.OverrideTopBar
+import io.nekohasekai.sfa.constant.ServiceMode
 import io.nekohasekai.sfa.constant.Status
 import io.nekohasekai.sfa.database.Settings
 import io.nekohasekai.sfa.ktx.clipboardText
@@ -143,7 +145,7 @@ fun PerAppProxyScreen(
     var scanResult by remember { mutableStateOf<ScanResult?>(null) }
 
     fun buildPackageList(newUids: Set<Int>): Set<String> = newUids.mapNotNull { uid ->
-        packages.find { it.uid == uid }?.packageName
+        packages.find { it.uid == uid }?.spec
     }.toSet()
 
     fun updateCurrentPackages(filterQuery: String) {
@@ -257,11 +259,32 @@ fun PerAppProxyScreen(
                     val installedPackages =
                         PackageQueryManager.getInstalledPackages(packageManagerFlags)
                             .filter { it.packageName != context.packageName }
-                    val packageCaches = loadPackageCaches(context.packageManager, installedPackages)
-                    val selectedPackageNames = Settings.perAppProxyList.toMutableSet()
+                    val basePackageCaches = loadPackageCaches(context.packageManager, installedPackages)
+                    val packageCaches = if (Settings.runMode == ServiceMode.ROOT_TUN) {
+                        val primaryByPkg = basePackageCaches.associateBy { it.packageName }
+                        val allUserEntries = RootPackageResolver.listAllUserPackages(forceRefresh = true)
+                        val secondaryCaches = allUserEntries
+                            .filter { it.userId != 0 && it.packageName != context.packageName }
+                            .mapNotNull { entry ->
+                                val base = primaryByPkg[entry.packageName] ?: return@mapNotNull null
+                                PackageCache(
+                                    info = base.info,
+                                    appInfo = base.appInfo,
+                                    applicationLabel = "${base.applicationLabel} (User ${entry.userId})",
+                                    userId = entry.userId,
+                                    explicitUid = entry.uid,
+                                )
+                            }
+                        basePackageCaches + secondaryCaches
+                    } else {
+                        basePackageCaches
+                    }
+                    val selectedPackageNames = Settings.getEffectivePerAppProxyList().toMutableSet()
                     val selectedUidSet =
                         packageCaches.mapNotNull { packageCache ->
-                            if (selectedPackageNames.contains(packageCache.packageName)) {
+                            val matches = selectedPackageNames.contains(packageCache.spec) ||
+                                (packageCache.userId == 0 && selectedPackageNames.contains(packageCache.packageName))
+                            if (matches) {
                                 packageCache.uid
                             } else {
                                 null
@@ -500,7 +523,7 @@ fun PerAppProxyScreen(
                 ),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                items(currentPackages, key = { it.packageName }) { packageCache ->
+                items(currentPackages, key = { it.spec }) { packageCache ->
                     AppSelectionCard(
                         packageCache = packageCache,
                         iconCache = iconCache,

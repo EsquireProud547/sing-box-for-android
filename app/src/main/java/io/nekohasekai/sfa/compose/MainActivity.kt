@@ -103,6 +103,7 @@ import io.nekohasekai.sfa.bg.BoxService
 import io.nekohasekai.sfa.bg.CrashReportManager
 import io.nekohasekai.sfa.bg.OOMReportManager
 import io.nekohasekai.sfa.bg.PowerReportManager
+import io.nekohasekai.sfa.bg.RootClient
 import io.nekohasekai.sfa.bg.ServiceConnection
 import io.nekohasekai.sfa.bg.ServiceNotification
 import io.nekohasekai.sfa.compat.WindowSizeClassCompat
@@ -349,6 +350,13 @@ class MainActivity :
                 if (prepare()) {
                     return@launch
                 }
+            } else if (Settings.serviceMode == ServiceMode.ROOT_TUN) {
+                if (!RootClient.checkRootAvailable()) {
+                    withContext(Dispatchers.Main) {
+                        onServiceAlert(Alert.StartService, getString(R.string.root_access_required))
+                    }
+                    return@launch
+                }
             }
             val intent = Intent(Application.application, Settings.serviceClass())
             withContext(Dispatchers.Main) {
@@ -456,7 +464,7 @@ class MainActivity :
                                 when (modeToShow) {
                                     UiEvent.ApplyServiceChange.Mode.Reload -> {
                                         withContext(Dispatchers.IO) {
-                                            checkNotNull(newStandaloneCommandClient()).use { it.serviceReload() }
+                                            BoxService.reload()
                                         }
                                     }
 
@@ -1053,7 +1061,7 @@ class MainActivity :
                                         )
                                     },
                                     text = {
-                                        if (remoteConnected && remoteStartedAt != null) {
+                                        if (remoteConnected && (remoteStartedAt ?: 0L) > 0L) {
                                             UptimeText(startTime = remoteStartedAt!!)
                                         } else {
                                             Text(
@@ -1109,7 +1117,7 @@ class MainActivity :
                                     },
                                     text = {
                                         when {
-                                            isRunning && dashboardUiState.serviceStartTime != null -> {
+                                            isRunning && (dashboardUiState.serviceStartTime ?: 0L) > 0L -> {
                                                 UptimeText(startTime = dashboardUiState.serviceStartTime!!)
                                             }
                                             currentServiceStatus == Status.Started -> {

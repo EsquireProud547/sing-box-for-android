@@ -11,6 +11,9 @@ import io.nekohasekai.sfa.R
 import io.nekohasekai.sfa.bg.BoxService
 import io.nekohasekai.sfa.compose.base.BaseViewModel
 import io.nekohasekai.sfa.compose.base.UiEvent
+import android.content.Intent
+import io.nekohasekai.sfa.constant.Action
+import io.nekohasekai.sfa.constant.ServiceMode
 import io.nekohasekai.sfa.constant.Status
 import io.nekohasekai.sfa.database.Profile
 import io.nekohasekai.sfa.database.ProfileManager
@@ -293,7 +296,7 @@ class DashboardViewModel :
     private suspend fun applySelectedProfile() {
         if (_serviceStatus.value != Status.Started) return
         if (Settings.detectServiceMode() == Settings.serviceMode) {
-            checkNotNull(newStandaloneCommandClient()).use { it.serviceReload() }
+            BoxService.reload()
             return
         }
         BoxService.stop()
@@ -351,7 +354,14 @@ class DashboardViewModel :
 
             try {
                 // Fetch remote config
-                val content = HTTPClient().use { it.getString(profile.typed.remoteURL) }
+                val fetchRes = HTTPClient().use {
+                    it.getWithHeaders(
+                        url = profile.typed.remoteURL,
+                        customUserAgent = profile.typed.customUserAgent,
+                        useProxy = profile.typed.updateViaProxy,
+                    )
+                }
+                val content = fetchRes.body
                 checkConfig(content)
 
                 // Check if content changed
@@ -360,6 +370,13 @@ class DashboardViewModel :
                 if (!file.exists() || file.readText() != content) {
                     file.writeText(content)
                     contentChanged = true
+                }
+
+                fetchRes.userInfo?.let { info ->
+                    profile.typed.subscriptionUpload = info.upload
+                    profile.typed.subscriptionDownload = info.download
+                    profile.typed.subscriptionTotal = info.total
+                    profile.typed.subscriptionExpire = info.expire
                 }
 
                 // Update last updated time
@@ -501,14 +518,27 @@ class DashboardViewModel :
 
     private fun reloadStartedAt() {
         viewModelScope.launch(Dispatchers.IO) {
-            try {
-                val startedAt = checkNotNull(newStandaloneCommandClient()).use { it.getStartedAt() }
-                withContext(Dispatchers.Main) {
-                    updateState {
-                        copy(serviceStartTime = startedAt)
+            repeat(6) { attempt ->
+                try {
+                    val startedAt = checkNotNull(newStandaloneCommandClient()).use { it.getStartedAt() }
+                    if (startedAt > 0L) {
+                        withContext(Dispatchers.Main) {
+                            updateState {
+                                copy(serviceStartTime = startedAt)
+                            }
+                        }
+                        return@launch
                     }
+                } catch (_: Exception) {
                 }
-            } catch (_: Exception) {
+                if (attempt < 5) {
+                    delay(400L)
+                }
+            }
+            withContext(Dispatchers.Main) {
+                updateState {
+                    copy(serviceStartTime = null)
+                }
             }
         }
     }

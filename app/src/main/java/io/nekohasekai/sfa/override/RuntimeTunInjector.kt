@@ -1,0 +1,600 @@
+package io.nekohasekai.sfa.override
+
+import io.nekohasekai.sfa.constant.ServiceMode
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+
+data class RuntimeTunParams(
+    val runMode: String = ServiceMode.VPN,
+    val mtu: Int = 0,
+    val ipv6Enabled: Boolean = true,
+    val strictRoute: Boolean = false,
+    val bypassPrivateNetwork: Boolean = false,
+    val autoRedirect: Boolean = false,
+    val rootBypassDirect: Boolean = false,
+    val overrideAndroidVpn: Boolean = false,
+    val perAppEnabled: Boolean = false,
+    val perAppMode: Int = PER_APP_EXCLUDE,
+    val perAppPackages: Set<String> = emptySet(),
+    val resolvedUids: List<Int> = emptyList(),
+    val myUid: Int = -1,
+    val myPackageName: String = "",
+    val sharedInterfaces: List<String> = emptyList(),
+    val bypassRuleSetTags: List<String> = emptyList(),
+    // P1 & P2 Network Performance Tuning
+    val stack: String = "",
+    val udpMapping: String = "",
+    val udpFiltering: String = "",
+    val udpTimeout: String = "",
+    val udpNatMax: Int = 0,
+    val appendHttpProxy: Boolean = false,
+    val dnsOptimisticEnabled: Boolean = false,
+    val dnsOptimisticTimeout: String = "3d",
+    val cacheStoreDns: Boolean = false,
+    val dnsStrategy: String = "",
+    val dnsTimeout: String = "",
+    val dnsCacheCapacity: Int = 0,
+    val networkStrategy: String = "",
+    val fallbackDelay: String = "",
+    val findProcess: String = "",
+    val sniffMode: String = "",
+    val sniffTimeout: String = "",
+    val tcpFastOpen: Boolean = false,
+    val tcpMultiPath: Boolean = false,
+    val udpFragment: Boolean = false,
+    val connectTimeout: String = "",
+    val tcpKeepAliveMode: String = "",
+) {
+    companion object {
+        const val PER_APP_EXCLUDE = 1
+        const val PER_APP_INCLUDE = 2
+    }
+}
+
+object RuntimeTunInjector {
+    const val DEFAULT_ROOT_TUN_MARK = 0x04000000
+
+    private val DIALER_OUTBOUND_TYPES = setOf(
+        "direct",
+        "socks",
+        "http",
+        "shadowsocks",
+        "vmess",
+        "trojan",
+        "naive",
+        "hysteria",
+        "shadowtls",
+        "vless",
+        "tuic",
+        "hysteria2",
+        "anytls",
+        "ssh",
+        "tor",
+        "shadowsocksr",
+        "snell",
+    )
+
+    private val privateIpv4Cidrs = listOf(
+        "10.0.0.0/8",
+        "100.64.0.0/10",
+        "127.0.0.0/8",
+        "169.254.0.0/16",
+        "172.16.0.0/12",
+        "192.168.0.0/16",
+    )
+    private val privateIpv6Cidrs = listOf(
+        "::1/128",
+        "fc00::/7",
+        "fe80::/10",
+    )
+
+    private val rootOnlyTunKeys = setOf(
+        "include_uid",
+        "exclude_uid",
+        "include_uid_range",
+        "exclude_uid_range",
+        "include_android_user",
+        "include_interface",
+        "exclude_interface",
+        "route_exclude_address_set",
+        "exclude_mptcp",
+    )
+
+    fun inject(base: JsonObject, params: RuntimeTunParams): JsonObject {
+        val root = LinkedHashMap<String, JsonElement>(base)
+        if (params.runMode == ServiceMode.NORMAL) {
+            return JsonObject(root)
+        }
+
+        val inboundsList = (root["inbounds"] as? JsonArray)?.toMutableList() ?: mutableListOf()
+        val tunIndex = inboundsList.indexOfFirst {
+            ((it as? JsonObject)?.get("type") as? JsonPrimitive)?.contentOrNull == "tun"
+        }
+
+        val existingTun = if (tunIndex >= 0) {
+            inboundsList[tunIndex].jsonObject
+        } else {
+            defaultTunInbound(params.ipv6Enabled)
+        }
+
+        val tunMap = LinkedHashMap<String, JsonElement>(existingTun)
+
+        if (params.mtu > 0) {
+            tunMap["mtu"] = JsonPrimitive(params.mtu)
+        }
+
+        if (params.stack == "go") {
+            // In sing-box 1.15+, omitting `stack` selects the native Go stack without deprecation warnings.
+            tunMap.remove("stack")
+        } else if (params.stack.isNotBlank()) {
+            tunMap["stack"] = JsonPrimitive(params.stack)
+        }
+
+        if (params.udpMapping.isNotBlank()) {
+            tunMap["udp_mapping"] = JsonPrimitive(params.udpMapping)
+        }
+
+        if (params.udpFiltering.isNotBlank()) {
+            tunMap["udp_filtering"] = JsonPrimitive(params.udpFiltering)
+        }
+
+        if (params.udpTimeout.isNotBlank()) {
+            tunMap["udp_timeout"] = JsonPrimitive(params.udpTimeout)
+        }
+
+        if (params.udpNatMax > 0) {
+            tunMap["udp_nat_max"] = JsonPrimitive(params.udpNatMax)
+        }
+
+        if (!params.ipv6Enabled) {
+            filterOutIpv6Cidrs(tunMap, "address")
+            filterOutIpv6Cidrs(tunMap, "route_address")
+            filterOutIpv6Cidrs(tunMap, "route_exclude_address")
+        }
+
+        if (params.strictRoute) {
+            tunMap["strict_route"] = JsonPrimitive(true)
+        }
+
+        if (params.bypassPrivateNetwork) {
+            val existingExcludes = (tunMap["route_exclude_address"] as? JsonArray)
+                ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+                ?.toMutableList() ?: mutableListOf()
+            for (cidr in privateIpv4Cidrs) {
+                if (cidr !in existingExcludes) existingExcludes.add(cidr)
+            }
+            if (params.ipv6Enabled) {
+                for (cidr in privateIpv6Cidrs) {
+                    if (cidr !in existingExcludes) existingExcludes.add(cidr)
+                }
+            }
+            tunMap["route_exclude_address"] = JsonArray(existingExcludes.map { JsonPrimitive(it) })
+        }
+
+        val routeObj = LinkedHashMap<String, JsonElement>((root["route"] as? JsonObject) ?: emptyMap())
+        var routeModified = root.containsKey("route")
+
+        if (params.runMode == ServiceMode.VPN) {
+            tunMap["auto_redirect"] = JsonPrimitive(false)
+            for (key in rootOnlyTunKeys) {
+                tunMap.remove(key)
+            }
+            if (params.perAppEnabled) {
+                val pkgs = params.perAppPackages
+                    .map { it.substringBefore('#') }
+                    .filter { it.isNotBlank() }
+                    .toSet()
+                if (params.perAppMode == RuntimeTunParams.PER_APP_INCLUDE) {
+                    val includeList = if (params.myPackageName.isNotBlank()) {
+                        (pkgs + params.myPackageName).sorted()
+                    } else {
+                        pkgs.sorted()
+                    }
+                    tunMap["include_package"] = JsonArray(includeList.map { JsonPrimitive(it) })
+                    tunMap.remove("exclude_package")
+                } else {
+                    val excludeList = if (params.myPackageName.isNotBlank()) {
+                        (pkgs - params.myPackageName).sorted()
+                    } else {
+                        pkgs.sorted()
+                    }
+                    tunMap["exclude_package"] = JsonArray(excludeList.map { JsonPrimitive(it) })
+                    tunMap.remove("include_package")
+                }
+            }
+            if (params.appendHttpProxy) {
+                injectVpnHttpProxy(tunMap, inboundsList)
+            }
+            if (params.networkStrategy.isNotBlank()) {
+                routeObj["default_network_strategy"] = JsonPrimitive(params.networkStrategy)
+                routeObj["auto_detect_interface"] = JsonPrimitive(true)
+                routeObj.remove("default_interface")
+                if (params.fallbackDelay.isNotBlank()) {
+                    routeObj["default_fallback_delay"] = JsonPrimitive(params.fallbackDelay)
+                }
+                routeModified = true
+            }
+        } else if (params.runMode == ServiceMode.ROOT_TUN) {
+            tunMap["auto_route"] = JsonPrimitive(true)
+            tunMap["auto_redirect"] = JsonPrimitive(params.autoRedirect)
+            tunMap.remove("platform")
+            tunMap.remove("include_package")
+            tunMap.remove("exclude_package")
+
+            val uids = params.resolvedUids.distinct()
+            if (params.perAppEnabled) {
+                if (params.perAppMode == RuntimeTunParams.PER_APP_INCLUDE) {
+                    // Preserve root (0) and Android tether dnsmasq (1052)
+                    val includeUids = (uids + 0 + 1052)
+                        .filter { it != params.myUid }
+                        .distinct()
+                        .sorted()
+                    tunMap["include_uid"] = JsonArray(includeUids.map { JsonPrimitive(it) })
+                    if (params.myUid >= 0) {
+                        tunMap["exclude_uid"] = JsonArray(listOf(JsonPrimitive(params.myUid)))
+                    } else {
+                        tunMap.remove("exclude_uid")
+                    }
+                } else {
+                    val excludeUids = if (params.myUid >= 0) {
+                        (uids + params.myUid).distinct().sorted()
+                    } else {
+                        uids.sorted()
+                    }
+                    tunMap["exclude_uid"] = JsonArray(excludeUids.map { JsonPrimitive(it) })
+                    tunMap.remove("include_uid")
+                }
+            } else if (params.myUid >= 0) {
+                val existingExclude = (tunMap["exclude_uid"] as? JsonArray)
+                    ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.toIntOrNull() }
+                    ?: emptyList()
+                val excludeUids = (existingExclude + params.myUid).distinct().sorted()
+                tunMap["exclude_uid"] = JsonArray(excludeUids.map { JsonPrimitive(it) })
+            }
+
+            if (params.sharedInterfaces.isNotEmpty()) {
+                val ifaces = (listOf("lo") + params.sharedInterfaces)
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                    .distinct()
+                tunMap["include_interface"] = JsonArray(ifaces.map { JsonPrimitive(it) })
+            }
+
+            if (params.bypassRuleSetTags.isNotEmpty()) {
+                val definedRuleSets = ((root["route"] as? JsonObject)?.get("rule_set") as? JsonArray)
+                    ?.mapNotNull { ((it as? JsonObject)?.get("tag") as? JsonPrimitive)?.contentOrNull }
+                    ?.toSet() ?: emptySet()
+                val validTags = params.bypassRuleSetTags.filter { it in definedRuleSets }.distinct()
+                if (validTags.isNotEmpty()) {
+                    tunMap["route_exclude_address_set"] = JsonArray(validTags.map { JsonPrimitive(it) })
+                }
+            }
+
+            routeObj["auto_detect_interface"] = JsonPrimitive(true)
+            if (params.autoRedirect) {
+                // sing-box v1.15 forbids route.default_mark when tun.auto_redirect is enabled.
+                routeObj.remove("default_mark")
+            } else if (!routeObj.containsKey("default_mark")) {
+                routeObj["default_mark"] = JsonPrimitive(DEFAULT_ROOT_TUN_MARK)
+            }
+            if (params.overrideAndroidVpn) {
+                routeObj["override_android_vpn"] = JsonPrimitive(true)
+            }
+            if (params.autoRedirect && params.rootBypassDirect) {
+                applyRootBypassDirect(root, routeObj)
+            }
+            routeModified = true
+        }
+
+        // Route find_process & sniff
+        when (params.findProcess) {
+            "enabled" -> {
+                routeObj["find_process"] = JsonPrimitive(true)
+                routeModified = true
+            }
+            "disabled" -> {
+                routeObj["find_process"] = JsonPrimitive(false)
+                routeModified = true
+            }
+        }
+        if (applySniffOptions(routeObj, params.sniffMode, params.sniffTimeout)) {
+            routeModified = true
+        }
+
+        if (routeModified) {
+            root["route"] = JsonObject(routeObj)
+        }
+
+        // DNS tuning
+        applyDnsOptions(root, params)
+
+        // Experimental cache_file store_dns
+        if (params.cacheStoreDns) {
+            val expObj = LinkedHashMap<String, JsonElement>((root["experimental"] as? JsonObject) ?: emptyMap())
+            val cacheObj = LinkedHashMap<String, JsonElement>((expObj["cache_file"] as? JsonObject) ?: emptyMap())
+            cacheObj["enabled"] = JsonPrimitive(true)
+            cacheObj["store_dns"] = JsonPrimitive(true)
+            expObj["cache_file"] = JsonObject(cacheObj)
+            root["experimental"] = JsonObject(expObj)
+        }
+
+        // Global outbound dialer options
+        applyDialerOptions(root, params)
+
+        val updatedTun = JsonObject(tunMap)
+        if (tunIndex >= 0) {
+            inboundsList[tunIndex] = updatedTun
+        } else {
+            inboundsList.add(0, updatedTun)
+        }
+        root["inbounds"] = JsonArray(inboundsList)
+
+        return JsonObject(root)
+    }
+
+    private fun injectVpnHttpProxy(
+        tunMap: LinkedHashMap<String, JsonElement>,
+        inboundsList: MutableList<JsonElement>,
+    ) {
+        val existingProxyInbound = inboundsList.firstNotNullOfOrNull { elem ->
+            val obj = elem as? JsonObject ?: return@firstNotNullOfOrNull null
+            val type = (obj["type"] as? JsonPrimitive)?.contentOrNull
+            val port = (obj["listen_port"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull() ?: 0
+            if ((type == "mixed" || type == "http") && port > 0) obj else null
+        }
+
+        val host: String
+        val port: Int
+        if (existingProxyInbound != null) {
+            val rawListen = (existingProxyInbound["listen"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+            host = when (rawListen) {
+                "", "0.0.0.0", "::", "[::]" -> "127.0.0.1"
+                else -> rawListen
+            }
+            port = existingProxyInbound["listen_port"]!!.jsonPrimitive.content.toInt()
+        } else {
+            val usedPorts = inboundsList.mapNotNull { elem ->
+                ((elem as? JsonObject)?.get("listen_port") as? JsonPrimitive)?.contentOrNull?.toIntOrNull()
+            }.toSet()
+            var candidate = 2080
+            while (candidate in usedPorts) {
+                candidate++
+            }
+            host = "127.0.0.1"
+            port = candidate
+            inboundsList.add(
+                JsonObject(
+                    mapOf(
+                        "type" to JsonPrimitive("mixed"),
+                        "tag" to JsonPrimitive("narabox-mixed-in"),
+                        "listen" to JsonPrimitive(host),
+                        "listen_port" to JsonPrimitive(port),
+                    ),
+                ),
+            )
+        }
+
+        val platformObj = LinkedHashMap<String, JsonElement>((tunMap["platform"] as? JsonObject) ?: emptyMap())
+        val httpProxyObj = LinkedHashMap<String, JsonElement>((platformObj["http_proxy"] as? JsonObject) ?: emptyMap())
+        httpProxyObj["enabled"] = JsonPrimitive(true)
+        httpProxyObj["server"] = JsonPrimitive(host)
+        httpProxyObj["server_port"] = JsonPrimitive(port)
+        platformObj["http_proxy"] = JsonObject(httpProxyObj)
+        tunMap["platform"] = JsonObject(platformObj)
+    }
+
+    private fun applyRootBypassDirect(
+        root: LinkedHashMap<String, JsonElement>,
+        routeObj: LinkedHashMap<String, JsonElement>,
+    ) {
+        val rules = routeObj["rules"] as? JsonArray ?: return
+        val directTags = (root["outbounds"] as? JsonArray)
+            ?.mapNotNull { elem ->
+                val obj = elem as? JsonObject ?: return@mapNotNull null
+                val type = (obj["type"] as? JsonPrimitive)?.contentOrNull
+                val tag = (obj["tag"] as? JsonPrimitive)?.contentOrNull
+                if (type == "direct" && !tag.isNullOrBlank()) tag else null
+            }
+            ?.toSet()
+            ?.takeIf { it.isNotEmpty() }
+            ?: setOf("direct")
+
+        var changed = false
+        val updated = rules.map { elem ->
+            val obj = elem as? JsonObject ?: return@map elem
+            val action = (obj["action"] as? JsonPrimitive)?.contentOrNull
+            if (!action.isNullOrBlank() && action != "route") {
+                return@map elem
+            }
+            val outbound = (obj["outbound"] as? JsonPrimitive)?.contentOrNull
+            if (outbound != null && outbound in directTags) {
+                changed = true
+                val map = LinkedHashMap<String, JsonElement>(obj)
+                map["action"] = JsonPrimitive("bypass")
+                JsonObject(map)
+            } else {
+                elem
+            }
+        }
+        if (changed) {
+            routeObj["rules"] = JsonArray(updated)
+        }
+    }
+
+    private fun applySniffOptions(
+        routeObj: LinkedHashMap<String, JsonElement>,
+        sniffMode: String,
+        sniffTimeout: String,
+    ): Boolean {
+        if (sniffMode.isBlank() && sniffTimeout.isBlank()) return false
+        val rules = (routeObj["rules"] as? JsonArray)?.toMutableList() ?: mutableListOf()
+        if (sniffMode == "disabled") {
+            val filtered = rules.filterNot { elem ->
+                ((elem as? JsonObject)?.get("action") as? JsonPrimitive)?.contentOrNull == "sniff"
+            }
+            if (filtered.size != rules.size) {
+                routeObj["rules"] = JsonArray(filtered)
+                return true
+            }
+            return false
+        }
+
+        var foundSniff = false
+        val updatedRules = rules.map { elem ->
+            val obj = elem as? JsonObject ?: return@map elem
+            val action = (obj["action"] as? JsonPrimitive)?.contentOrNull
+            if (action == "sniff") {
+                foundSniff = true
+                if (sniffTimeout.isNotBlank()) {
+                    val map = LinkedHashMap<String, JsonElement>(obj)
+                    map["timeout"] = JsonPrimitive(sniffTimeout)
+                    JsonObject(map)
+                } else {
+                    elem
+                }
+            } else {
+                elem
+            }
+        }.toMutableList()
+
+        if (!foundSniff && sniffMode == "enabled") {
+            val sniffRule = LinkedHashMap<String, JsonElement>()
+            sniffRule["action"] = JsonPrimitive("sniff")
+            if (sniffTimeout.isNotBlank()) {
+                sniffRule["timeout"] = JsonPrimitive(sniffTimeout)
+            }
+            updatedRules.add(0, JsonObject(sniffRule))
+            routeObj["rules"] = JsonArray(updatedRules)
+            return true
+        }
+        if (foundSniff && sniffTimeout.isNotBlank()) {
+            routeObj["rules"] = JsonArray(updatedRules)
+            return true
+        }
+        return false
+    }
+
+    private fun applyDnsOptions(
+        root: LinkedHashMap<String, JsonElement>,
+        params: RuntimeTunParams,
+    ) {
+        val dnsElem = root["dns"] as? JsonObject ?: return
+        val hasAny = params.dnsOptimisticEnabled ||
+            params.dnsStrategy.isNotBlank() ||
+            params.dnsTimeout.isNotBlank() ||
+            params.dnsCacheCapacity >= 1024
+        if (!hasAny) return
+
+        val dnsMap = LinkedHashMap<String, JsonElement>(dnsElem)
+        if (params.dnsOptimisticEnabled) {
+            dnsMap.remove("disable_cache")
+            dnsMap.remove("disable_expire")
+            val timeout = params.dnsOptimisticTimeout.trim()
+            dnsMap["optimistic"] = if (timeout.isEmpty() || timeout == "3d") {
+                JsonPrimitive(true)
+            } else {
+                JsonObject(
+                    mapOf(
+                        "enabled" to JsonPrimitive(true),
+                        "timeout" to JsonPrimitive(timeout),
+                    ),
+                )
+            }
+        }
+        if (params.dnsStrategy.isNotBlank()) {
+            dnsMap["strategy"] = JsonPrimitive(params.dnsStrategy)
+        }
+        if (params.dnsTimeout.isNotBlank()) {
+            dnsMap["timeout"] = JsonPrimitive(params.dnsTimeout)
+        }
+        if (params.dnsCacheCapacity >= 1024) {
+            dnsMap["cache_capacity"] = JsonPrimitive(params.dnsCacheCapacity)
+        }
+        root["dns"] = JsonObject(dnsMap)
+    }
+
+    private fun applyDialerOptions(
+        root: LinkedHashMap<String, JsonElement>,
+        params: RuntimeTunParams,
+    ) {
+        val hasAny = params.tcpFastOpen ||
+            params.tcpMultiPath ||
+            params.udpFragment ||
+            params.connectTimeout.isNotBlank() ||
+            params.tcpKeepAliveMode.isNotBlank()
+        if (!hasAny) return
+
+        val outbounds = root["outbounds"] as? JsonArray ?: return
+        val updated = outbounds.map { elem ->
+            val obj = elem as? JsonObject ?: return@map elem
+            val type = (obj["type"] as? JsonPrimitive)?.contentOrNull ?: return@map elem
+            if (type !in DIALER_OUTBOUND_TYPES) return@map elem
+            val detour = (obj["detour"] as? JsonPrimitive)?.contentOrNull
+            if (!detour.isNullOrBlank()) return@map elem
+
+            val map = LinkedHashMap<String, JsonElement>(obj)
+            if (params.tcpFastOpen) {
+                map["tcp_fast_open"] = JsonPrimitive(true)
+            }
+            if (params.tcpMultiPath) {
+                map["tcp_multi_path"] = JsonPrimitive(true)
+            }
+            if (params.udpFragment) {
+                map["udp_fragment"] = JsonPrimitive(true)
+            }
+            if (params.connectTimeout.isNotBlank()) {
+                map["connect_timeout"] = JsonPrimitive(params.connectTimeout)
+            }
+            when (params.tcpKeepAliveMode) {
+                "disabled" -> {
+                    map["disable_tcp_keep_alive"] = JsonPrimitive(true)
+                    map.remove("tcp_keep_alive")
+                    map.remove("tcp_keep_alive_interval")
+                }
+                "power_save" -> {
+                    map.remove("disable_tcp_keep_alive")
+                    map["tcp_keep_alive"] = JsonPrimitive("10m")
+                    map["tcp_keep_alive_interval"] = JsonPrimitive("120s")
+                }
+                "keep_fresh" -> {
+                    map.remove("disable_tcp_keep_alive")
+                    map["tcp_keep_alive"] = JsonPrimitive("1m")
+                    map["tcp_keep_alive_interval"] = JsonPrimitive("30s")
+                }
+            }
+            JsonObject(map)
+        }
+        root["outbounds"] = JsonArray(updated)
+    }
+
+    private fun defaultTunInbound(ipv6Enabled: Boolean): JsonObject {
+        val addresses = if (ipv6Enabled) {
+            listOf("172.19.0.1/30", "fdfe:dcba:9876::1/126")
+        } else {
+            listOf("172.19.0.1/30")
+        }
+        return JsonObject(
+            mapOf(
+                "type" to JsonPrimitive("tun"),
+                "tag" to JsonPrimitive("tun-in"),
+                "address" to JsonArray(addresses.map { JsonPrimitive(it) }),
+                "auto_route" to JsonPrimitive(true),
+            ),
+        )
+    }
+
+    private fun filterOutIpv6Cidrs(map: LinkedHashMap<String, JsonElement>, key: String) {
+        val arr = map[key] as? JsonArray ?: return
+        val filtered = arr.filter { elem ->
+            val str = (elem as? JsonPrimitive)?.contentOrNull ?: return@filter true
+            !str.contains(":")
+        }
+        map[key] = JsonArray(filtered)
+    }
+}

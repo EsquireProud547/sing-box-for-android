@@ -25,6 +25,7 @@ import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.DataObject
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.IosShare
+import androidx.compose.material.icons.filled.MergeType
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Refresh
@@ -34,15 +35,19 @@ import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.FileUpload
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -59,6 +64,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import io.nekohasekai.libbox.checkConfig
+import io.nekohasekai.libbox.formatBytes
 import io.nekohasekai.libbox.generateRemoteProfileImportLink
 import io.nekohasekai.sfa.R
 import io.nekohasekai.sfa.compose.component.qr.QRCodeDialog
@@ -70,11 +77,13 @@ import io.nekohasekai.sfa.compose.screen.qrscan.QRScanResult
 import io.nekohasekai.sfa.compose.util.QRCodeGenerator
 import io.nekohasekai.sfa.compose.util.RelativeTimeFormatter
 import io.nekohasekai.sfa.database.Profile
+import io.nekohasekai.sfa.database.ProfileManager
 import io.nekohasekai.sfa.database.TypedProfile
 import io.nekohasekai.sfa.ktx.encodeContent
 import io.nekohasekai.sfa.ktx.errorDialogBuilder
 import io.nekohasekai.sfa.ktx.shareProfile
 import io.nekohasekai.sfa.ktx.shareProfileAsJson
+import io.nekohasekai.sfa.override.ProfileMerger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -121,6 +130,7 @@ fun ProfilesCard(
     var pendingImportUri by remember { mutableStateOf<Uri?>(null) }
 
     var showQRScanSheet by remember { mutableStateOf(false) }
+    var showMergeDialog by remember { mutableStateOf(false) }
 
     val importFromFileLauncher =
         rememberLauncherForActivityResult(
@@ -449,6 +459,28 @@ fun ProfilesCard(
                         Text(stringResource(R.string.create_new_profile_description))
                     },
                 )
+
+                if (profiles.size >= 2) {
+                    ListItem(
+                        modifier = Modifier.clickable {
+                            onHideAddProfileSheet()
+                            showMergeDialog = true
+                        },
+                        leadingContent = {
+                            Icon(
+                                imageVector = Icons.Default.MergeType,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                        },
+                        headlineContent = {
+                            Text(stringResource(R.string.merge_profiles))
+                        },
+                        supportingContent = {
+                            Text(stringResource(R.string.merge_profiles_desc))
+                        },
+                    )
+                }
             }
         }
     }
@@ -615,6 +647,102 @@ fun ProfilesCard(
             },
         )
     }
+
+    if (showMergeDialog) {
+        var selectedIds by remember { mutableStateOf(setOf<Long>()) }
+        var mergedName by remember { mutableStateOf("Merged Profile") }
+        var addPrefix by remember { mutableStateOf(true) }
+        var deduplicate by remember { mutableStateOf(true) }
+        AlertDialog(
+            onDismissRequest = { showMergeDialog = false },
+            title = { Text(stringResource(R.string.merge_profiles)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = mergedName,
+                        onValueChange = { mergedName = it },
+                        label = { Text(stringResource(R.string.merge_profile_name)) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    profiles.forEach { p ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    selectedIds = if (p.id in selectedIds) selectedIds - p.id else selectedIds + p.id
+                                },
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Checkbox(
+                                checked = p.id in selectedIds,
+                                onCheckedChange = { checked ->
+                                    selectedIds = if (checked) selectedIds + p.id else selectedIds - p.id
+                                },
+                            )
+                            Text(p.name, style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(stringResource(R.string.merge_prefix_tags), style = MaterialTheme.typography.bodySmall)
+                        Switch(checked = addPrefix, onCheckedChange = { addPrefix = it })
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(stringResource(R.string.merge_deduplicate), style = MaterialTheme.typography.bodySmall)
+                        Switch(checked = deduplicate, onCheckedChange = { deduplicate = it })
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = selectedIds.size >= 2 && mergedName.isNotBlank(),
+                    onClick = {
+                        val toMerge = profiles.filter { it.id in selectedIds }
+                        showMergeDialog = false
+                        coroutineScope.launch(Dispatchers.IO) {
+                            runCatching {
+                                val inputs = toMerge.map { it.name to File(it.typed.path).readText() }
+                                val mergedJson = ProfileMerger.merge(inputs, addPrefix = addPrefix, deduplicate = deduplicate)
+                                checkConfig(mergedJson)
+                                val nextId = ProfileManager.nextFileID()
+                                val configDir = File(context.filesDir, "configs").apply { mkdirs() }
+                                val outFile = File(configDir, "config_$nextId.json")
+                                outFile.writeText(mergedJson)
+                                val newProfile = Profile(
+                                    userOrder = ProfileManager.nextOrder(),
+                                    name = mergedName.trim(),
+                                    typed = TypedProfile().apply {
+                                        path = outFile.absolutePath
+                                        type = TypedProfile.Type.Local
+                                    },
+                                )
+                                ProfileManager.create(newProfile, andSelect = true)
+                            }.onFailure { err ->
+                                withContext(Dispatchers.Main) {
+                                    context.errorDialogBuilder(err).show()
+                                }
+                            }
+                        }
+                    },
+                ) {
+                    Text(stringResource(R.string.ok))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showMergeDialog = false }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            },
+        )
+    }
 }
 
 @Composable
@@ -670,6 +798,33 @@ private fun ProfileInfoRow(profile: Profile?) {
                 )
             }
         }
+    }
+
+    if (profile.typed.type == TypedProfile.Type.Remote &&
+        (profile.typed.subscriptionTotal > 0 || profile.typed.subscriptionUpload >= 0 || profile.typed.subscriptionDownload >= 0)
+    ) {
+        val used = (profile.typed.subscriptionUpload.coerceAtLeast(0L)) +
+            (profile.typed.subscriptionDownload.coerceAtLeast(0L))
+        val total = profile.typed.subscriptionTotal
+        Spacer(modifier = Modifier.height(6.dp))
+        if (total > 0) {
+            val progress = (used.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+            LinearProgressIndicator(
+                progress = { progress },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+        }
+        val usageText = if (total > 0) {
+            "${formatBytes(used)} / ${formatBytes(total)}"
+        } else {
+            formatBytes(used)
+        }
+        Text(
+            text = usageText,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 

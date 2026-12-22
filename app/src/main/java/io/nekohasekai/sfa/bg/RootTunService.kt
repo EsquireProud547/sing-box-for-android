@@ -1,0 +1,260 @@
+package io.nekohasekai.sfa.bg
+
+import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.IBinder
+import android.os.Process
+import android.util.Log
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.MutableLiveData
+import io.nekohasekai.libbox.checkConfig
+import io.nekohasekai.sfa.Application
+import io.nekohasekai.sfa.R
+import io.nekohasekai.sfa.constant.Action
+import io.nekohasekai.sfa.constant.Alert
+import io.nekohasekai.sfa.constant.ServiceMode
+import io.nekohasekai.sfa.constant.Status
+import io.nekohasekai.sfa.database.OverrideManager
+import io.nekohasekai.sfa.database.ProfileManager
+import io.nekohasekai.sfa.database.Settings
+import io.nekohasekai.sfa.override.ConfigCompiler
+import io.nekohasekai.sfa.override.OverrideEntry
+import io.nekohasekai.sfa.override.RuntimeTunParams
+import kotlinx.coroutines.DelicateCoroutinesApi
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.GlobalScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+
+class RootTunService : Service() {
+    companion object {
+        private const val TAG = "RootTunService"
+    }
+
+    private val status = MutableLiveData(Status.Stopped)
+    private val binder = ServiceBinder(status)
+    private val notification = ServiceNotification(status, this)
+    private var receiverRegistered = false
+    private var lastProfileName = ""
+
+    private val receiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            when (intent.action) {
+                Action.SERVICE_CLOSE -> stopService()
+                Action.SERVICE_RELOAD -> reloadService()
+            }
+        }
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (status.value != Status.Stopped) return START_NOT_STICKY
+        status.value = Status.Starting
+        notification.show(lastProfileName, R.string.status_starting)
+        registerReceiversIfNeeded()
+
+        @OptIn(DelicateCoroutinesApi::class)
+        GlobalScope.launch(Dispatchers.IO) {
+            Settings.startedByUser = true
+            startInternal()
+        }
+        return START_NOT_STICKY
+    }
+
+    override fun onBind(intent: Intent): IBinder {
+        registerReceiversIfNeeded()
+        if (status.value == Status.Stopped) {
+            @OptIn(DelicateCoroutinesApi::class)
+            GlobalScope.launch(Dispatchers.IO) {
+                if (RootDaemonController.probeRunning()) {
+                    status.postValue(Status.Started)
+                    withContext(Dispatchers.Main) {
+                        notification.show(lastProfileName.ifBlank { "NaraBox" }, R.string.status_started)
+                    }
+                    notification.start()
+                }
+            }
+        }
+        return binder
+    }
+
+    override fun onDestroy() {
+        if (receiverRegistered) {
+            runCatching { unregisterReceiver(receiver) }
+            receiverRegistered = false
+        }
+        binder.close()
+        super.onDestroy()
+    }
+
+    private fun registerReceiversIfNeeded() {
+        if (receiverRegistered) return
+        ContextCompat.registerReceiver(
+            this,
+            receiver,
+            IntentFilter().apply {
+                addAction(Action.SERVICE_CLOSE)
+                addAction(Action.SERVICE_RELOAD)
+            },
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+        receiverRegistered = true
+    }
+
+    private suspend fun compileActiveProfile(): Result<Pair<String, String>> = runCatching {
+        val selectedId = Settings.selectedProfile
+        if (selectedId == -1L) error(getString(R.string.error_empty_configuration))
+        val profile = ProfileManager.get(selectedId) ?: error(getString(R.string.error_empty_configuration))
+        val raw = File(profile.typed.path).readText()
+        if (raw.isBlank()) error(getString(R.string.error_empty_configuration))
+
+        val overrides = OverrideManager.listEnabledForProfile(profile.id).map { item ->
+            OverrideEntry(item, OverrideManager.readContent(item))
+        }
+        val resolvedUids = if (Settings.perAppProxyEnabled) {
+            RootPackageResolver.resolveUids(Settings.getEffectivePerAppProxyList())
+        } else {
+            emptyList()
+        }
+        val tunParams = RuntimeTunParams(
+            runMode = ServiceMode.ROOT_TUN,
+            mtu = Settings.tunMtu,
+            ipv6Enabled = Settings.tunIpv6Enabled,
+            strictRoute = Settings.tunStrictRoute,
+            bypassPrivateNetwork = Settings.tunBypassPrivateNetwork,
+            autoRedirect = Settings.tunAutoRedirect,
+            rootBypassDirect = Settings.tunRootBypassDirect,
+            overrideAndroidVpn = Settings.tunOverrideAndroidVpn,
+            perAppEnabled = Settings.perAppProxyEnabled,
+            perAppMode = Settings.getEffectivePerAppProxyMode(),
+            perAppPackages = Settings.getEffectivePerAppProxyList(),
+            resolvedUids = resolvedUids,
+            myUid = Process.myUid(),
+            myPackageName = packageName,
+            sharedInterfaces = Settings.tunSharedInterfaces.toList(),
+            bypassRuleSetTags = Settings.tunBypassRuleSetTags.toList(),
+            stack = Settings.tunStack,
+            udpMapping = Settings.tunUdpMapping,
+            udpFiltering = Settings.tunUdpFiltering,
+            udpTimeout = Settings.tunUdpTimeout,
+            udpNatMax = Settings.tunUdpNatMax,
+            dnsOptimisticEnabled = Settings.dnsOptimisticEnabled,
+            dnsOptimisticTimeout = Settings.dnsOptimisticTimeout,
+            cacheStoreDns = Settings.cacheStoreDns,
+            dnsStrategy = Settings.dnsStrategy,
+            dnsTimeout = Settings.dnsTimeout,
+            dnsCacheCapacity = Settings.dnsCacheCapacity,
+            findProcess = Settings.routeFindProcess,
+            sniffMode = Settings.routeSniffMode,
+            sniffTimeout = Settings.routeSniffTimeout,
+            tcpFastOpen = Settings.dialerTcpFastOpen,
+            tcpMultiPath = Settings.dialerTcpMultiPath,
+            udpFragment = Settings.dialerUdpFragment,
+            connectTimeout = Settings.dialerConnectTimeout,
+            tcpKeepAliveMode = Settings.dialerTcpKeepAliveMode,
+        )
+        val compiled = ConfigCompiler.compile(
+            rawConfig = raw,
+            overrides = overrides,
+            tunParams = tunParams,
+            disableAllOverrides = Settings.disableAllOverrides,
+            validator = { checkConfig(it) },
+        )
+        if (compiled.error != null) {
+            error(compiled.error)
+        }
+        profile.name to compiled.compiledJson
+    }
+
+    private suspend fun startInternal() {
+        val compileResult = compileActiveProfile()
+        val (profileName, compiledJson) = compileResult.getOrElse { err ->
+            stopAndAlert(Alert.CreateService, err.message)
+            return
+        }
+        lastProfileName = profileName
+        withContext(Dispatchers.Main) {
+            notification.show(lastProfileName, R.string.status_starting)
+        }
+
+        val startRes = RootDaemonController.start(
+            compiledJson = compiledJson,
+            disableNftables = Settings.tunDisableNftables,
+        )
+        if (startRes.isFailure) {
+            stopAndAlert(Alert.StartService, startRes.exceptionOrNull()?.message)
+            return
+        }
+
+        status.postValue(Status.Started)
+        withContext(Dispatchers.Main) {
+            notification.show(lastProfileName, R.string.status_started)
+        }
+        notification.start()
+    }
+
+    @OptIn(DelicateCoroutinesApi::class)
+    private fun reloadService() {
+        if (status.value != Status.Started) return
+        GlobalScope.launch(Dispatchers.IO) {
+            val compileResult = compileActiveProfile()
+            val (profileName, compiledJson) = compileResult.getOrElse { err ->
+                Log.e(TAG, "Reload compile failed: ${err.message}")
+                binder.broadcast { it.onServiceAlert(Alert.CreateService.ordinal, err.message) }
+                return@launch
+            }
+            lastProfileName = profileName
+            val reloadRes = RootDaemonController.reload(compiledJson)
+            if (reloadRes.isFailure) {
+                val msg = reloadRes.exceptionOrNull()?.message
+                Log.e(TAG, "Reload failed: $msg")
+                binder.broadcast { it.onServiceAlert(Alert.StartService.ordinal, msg) }
+            } else {
+                withContext(Dispatchers.Main) {
+                    notification.show(lastProfileName, R.string.status_started)
+                }
+            }
+        }
+    }
+
+    @OptIn(DelicateCoroutinesApi::class)
+    private fun stopService() {
+        if (status.value != Status.Started && status.value != Status.Starting) return
+        status.value = Status.Stopping
+        if (receiverRegistered) {
+            runCatching { unregisterReceiver(receiver) }
+            receiverRegistered = false
+        }
+        notification.close()
+        GlobalScope.launch(Dispatchers.IO) {
+            RootDaemonController.stop()
+            Settings.startedByUser = false
+            Settings.dataStore.flush()
+            withContext(Dispatchers.Main) {
+                status.value = Status.Stopped
+                stopSelf()
+            }
+        }
+    }
+
+    private suspend fun stopAndAlert(type: Alert, message: String? = null) {
+        Settings.startedByUser = false
+        Settings.dataStore.flush()
+        RootDaemonController.stop()
+        withContext(Dispatchers.Main) {
+            if (receiverRegistered) {
+                runCatching { unregisterReceiver(receiver) }
+                receiverRegistered = false
+            }
+            notification.close()
+            binder.broadcast { callback ->
+                callback.onServiceAlert(type.ordinal, message)
+            }
+            status.value = Status.Stopped
+            stopSelf()
+        }
+    }
+}

@@ -39,6 +39,12 @@ class TypedProfile() : Parcelable {
     var lastUpdated: Date = Date(0)
     var autoUpdate: Boolean = false
     var autoUpdateInterval = 60
+    var customUserAgent: String = ""
+    var updateViaProxy: Boolean = false
+    var subscriptionUpload: Long = -1L
+    var subscriptionDownload: Long = -1L
+    var subscriptionTotal: Long = -1L
+    var subscriptionExpire: Long = -1L
 
     constructor(reader: Parcel) : this() {
         val version = reader.readInt()
@@ -50,16 +56,30 @@ class TypedProfile() : Parcelable {
         if (version >= 1) {
             autoUpdateInterval = reader.readInt()
         }
+        if (version >= 2) {
+            customUserAgent = reader.readString() ?: ""
+            updateViaProxy = reader.readInt() == 1
+            subscriptionUpload = reader.readLong()
+            subscriptionDownload = reader.readLong()
+            subscriptionTotal = reader.readLong()
+            subscriptionExpire = reader.readLong()
+        }
     }
 
     override fun writeToParcel(writer: Parcel, flags: Int) {
-        writer.writeInt(1)
+        writer.writeInt(2)
         writer.writeString(path)
         writer.writeInt(type.ordinal)
         writer.writeString(remoteURL)
         writer.writeInt(if (autoUpdate) 1 else 0)
         writer.writeLong(lastUpdated.time)
         writer.writeInt(autoUpdateInterval)
+        writer.writeString(customUserAgent)
+        writer.writeInt(if (updateViaProxy) 1 else 0)
+        writer.writeLong(subscriptionUpload)
+        writer.writeLong(subscriptionDownload)
+        writer.writeLong(subscriptionTotal)
+        writer.writeLong(subscriptionExpire)
     }
 
     override fun describeContents(): Int = 0

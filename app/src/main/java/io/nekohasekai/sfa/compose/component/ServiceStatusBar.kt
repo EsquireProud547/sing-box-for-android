@@ -149,7 +149,7 @@ fun ServiceStatusBar(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.Center,
                 ) {
-                    if (startTime != null) {
+                    if (startTime != null && startTime > 0L) {
                         UptimeText(startTime = startTime)
                         Spacer(modifier = Modifier.width(4.dp))
                     }

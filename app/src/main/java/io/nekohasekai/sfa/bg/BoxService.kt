@@ -26,18 +26,25 @@ import io.nekohasekai.libbox.PlatformInterface
 import io.nekohasekai.libbox.SystemProxyStatus
 import io.nekohasekai.libbox.discardPowerReportDraft
 import io.nekohasekai.libbox.newCommandServer
+import io.nekohasekai.libbox.newStandaloneCommandClient
 import io.nekohasekai.libbox.promoteOOMDraft
 import io.nekohasekai.sfa.Application
 import io.nekohasekai.sfa.R
 import io.nekohasekai.sfa.compose.MainActivity
 import io.nekohasekai.sfa.constant.Action
 import io.nekohasekai.sfa.constant.Alert
+import io.nekohasekai.sfa.constant.ServiceMode
 import io.nekohasekai.sfa.constant.Status
+import io.nekohasekai.sfa.database.OverrideManager
 import io.nekohasekai.sfa.database.ProfileManager
 import io.nekohasekai.sfa.database.Settings
 import io.nekohasekai.sfa.ktx.hasPermission
+import io.nekohasekai.sfa.override.ConfigCompiler
+import io.nekohasekai.sfa.override.OverrideEntry
+import io.nekohasekai.sfa.override.RuntimeTunParams
 import io.nekohasekai.sfa.utils.AppLanguage
 import io.nekohasekai.sfa.vendor.Vendor
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.Dispatchers
@@ -73,6 +80,18 @@ class BoxService(private val service: Service, private val platformInterface: Pl
                     Application.application.packageName,
                 ),
             )
+        }
+
+        fun reload() {
+            if (Settings.serviceMode == ServiceMode.ROOT_TUN) {
+                Application.application.sendBroadcast(
+                    Intent(Action.SERVICE_RELOAD).setPackage(
+                        Application.application.packageName,
+                    ),
+                )
+            } else {
+                checkNotNull(newStandaloneCommandClient()).use { it.serviceReload() }
+            }
         }
     }
 
@@ -151,11 +170,13 @@ class BoxService(private val service: Service, private val platformInterface: Pl
                 return
             }
 
-            val content = File(profile.typed.path).readText()
-            if (content.isBlank()) {
+            val rawContent = File(profile.typed.path).readText()
+            if (rawContent.isBlank()) {
                 stopAndAlert(Alert.EmptyConfiguration)
                 return
             }
+
+            val content = compileForVpnOrNormal(profile.id, rawContent)
 
             lastProfileName = profile.name
             withContext(Dispatchers.Main) {
@@ -226,9 +247,15 @@ class BoxService(private val service: Service, private val platformInterface: Pl
             return
         }
 
-        val content = File(profile.typed.path).readText()
-        if (content.isBlank()) {
+        val rawContent = File(profile.typed.path).readText()
+        if (rawContent.isBlank()) {
             stopAndAlert(Alert.EmptyConfiguration)
+            return
+        }
+        val content = try {
+            compileForVpnOrNormal(profile.id, rawContent)
+        } catch (e: Exception) {
+            stopAndAlert(Alert.CreateService, e.message)
             return
         }
         lastProfileName = profile.name
@@ -259,13 +286,16 @@ class BoxService(private val service: Service, private val platformInterface: Pl
         var excludePackage = emptyList<String>()
         if (Vendor.isPerAppProxyAvailable() && Settings.perAppProxyEnabled) {
             val appList = Settings.getEffectivePerAppProxyList()
+                .map { it.substringBefore('#') }
+                .filter { it.isNotBlank() }
+                .toSet()
             if (Settings.getEffectivePerAppProxyMode() == Settings.PER_APP_PROXY_INCLUDE) {
                 includePackage = (appList + Application.application.packageName).toList()
             } else {
                 excludePackage = (appList - Application.application.packageName).toList()
             }
         }
-        return OverrideOptions(Settings.autoRedirect, includePackage, excludePackage)
+        return OverrideOptions(false, includePackage, excludePackage)
     }
 
     override fun getSystemProxyStatus(): SystemProxyStatus = if (service is VPNService) {
@@ -475,4 +505,54 @@ class BoxService(private val service: Service, private val platformInterface: Pl
     }
 
     override fun connectSSHAgent(): Int = -1
+
+    private suspend fun compileForVpnOrNormal(profileId: Long, rawContent: String): String {
+        val overrides = OverrideManager.listEnabledForProfile(profileId).map { item ->
+            OverrideEntry(item, OverrideManager.readContent(item))
+        }
+        val tunParams = RuntimeTunParams(
+            runMode = if (Settings.serviceMode == ServiceMode.NORMAL) ServiceMode.NORMAL else ServiceMode.VPN,
+            mtu = Settings.tunMtu,
+            ipv6Enabled = Settings.tunIpv6Enabled,
+            strictRoute = Settings.tunStrictRoute,
+            bypassPrivateNetwork = Settings.tunBypassPrivateNetwork,
+            autoRedirect = false,
+            perAppEnabled = Vendor.isPerAppProxyAvailable() && Settings.perAppProxyEnabled,
+            perAppMode = Settings.getEffectivePerAppProxyMode(),
+            perAppPackages = Settings.getEffectivePerAppProxyList(),
+            myPackageName = Application.application.packageName,
+            stack = Settings.tunStack,
+            udpMapping = Settings.tunUdpMapping,
+            udpFiltering = Settings.tunUdpFiltering,
+            udpTimeout = Settings.tunUdpTimeout,
+            udpNatMax = Settings.tunUdpNatMax,
+            appendHttpProxy = Settings.tunAppendHttpProxy,
+            dnsOptimisticEnabled = Settings.dnsOptimisticEnabled,
+            dnsOptimisticTimeout = Settings.dnsOptimisticTimeout,
+            cacheStoreDns = Settings.cacheStoreDns,
+            dnsStrategy = Settings.dnsStrategy,
+            dnsTimeout = Settings.dnsTimeout,
+            dnsCacheCapacity = Settings.dnsCacheCapacity,
+            networkStrategy = Settings.routeNetworkStrategy,
+            fallbackDelay = Settings.routeFallbackDelay,
+            findProcess = Settings.routeFindProcess,
+            sniffMode = Settings.routeSniffMode,
+            sniffTimeout = Settings.routeSniffTimeout,
+            tcpFastOpen = Settings.dialerTcpFastOpen,
+            tcpMultiPath = Settings.dialerTcpMultiPath,
+            udpFragment = Settings.dialerUdpFragment,
+            connectTimeout = Settings.dialerConnectTimeout,
+            tcpKeepAliveMode = Settings.dialerTcpKeepAliveMode,
+        )
+        val result = ConfigCompiler.compile(
+            rawConfig = rawContent,
+            overrides = overrides,
+            tunParams = tunParams,
+            disableAllOverrides = Settings.disableAllOverrides,
+        )
+        if (result.error != null) {
+            error(result.error)
+        }
+        return result.compiledJson
+    }
 }

@@ -1,0 +1,360 @@
+package io.nekohasekai.sfa.override
+
+import io.nekohasekai.sfa.constant.ServiceMode
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class RuntimeTunInjectorTest {
+    private val baseConfig = YamlJsonCodec.parseConfigToJsonObject(
+        """
+        {
+          "inbounds": [
+            {
+              "type": "tun",
+              "tag": "tun-in",
+              "address": ["172.19.0.1/30", "fdfe:dcba:9876::1/126"],
+              "include_uid": [1000],
+              "include_interface": ["wlan0"],
+              "auto_route": true
+            }
+          ],
+          "route": {
+            "rule_set": [
+              { "tag": "geoip-cn", "type": "local", "format": "binary", "path": "cn.srs" }
+            ]
+          }
+        }
+        """.trimIndent(),
+    )
+
+    @Test
+    fun `VPN mode strips root-only fields and sets package list`() {
+        val params = RuntimeTunParams(
+            runMode = ServiceMode.VPN,
+            mtu = 1500,
+            ipv6Enabled = false,
+            bypassPrivateNetwork = true,
+            perAppEnabled = true,
+            perAppMode = RuntimeTunParams.PER_APP_EXCLUDE,
+            perAppPackages = setOf("com.tencent.mm#0", "io.narabox.android"),
+            myPackageName = "io.narabox.android",
+        )
+        val out = RuntimeTunInjector.inject(baseConfig, params)
+        val tun = out["inbounds"]!!.jsonArray[0].jsonObject
+
+        assertEquals(1500, tun["mtu"]!!.jsonPrimitive.int)
+        assertFalse(tun["auto_redirect"]!!.jsonPrimitive.boolean)
+        assertNull(tun["include_uid"])
+        assertNull(tun["include_interface"])
+        assertEquals(listOf("172.19.0.1/30"), tun["address"]!!.jsonArray.map { it.jsonPrimitive.content })
+        assertTrue(tun["route_exclude_address"]!!.jsonArray.any { it.jsonPrimitive.content == "192.168.0.0/16" })
+        assertEquals(listOf("com.tencent.mm"), tun["exclude_package"]!!.jsonArray.map { it.jsonPrimitive.content })
+        assertNull(out["route"]?.jsonObject?.get("default_mark"))
+    }
+
+    @Test
+    fun `ROOT_TUN mode sets auto_redirect, UIDs with 0 and 1052, hotspot lo, and rule_set`() {
+        val params = RuntimeTunParams(
+            runMode = ServiceMode.ROOT_TUN,
+            mtu = 9000,
+            ipv6Enabled = true,
+            strictRoute = true,
+            autoRedirect = true,
+            overrideAndroidVpn = true,
+            perAppEnabled = true,
+            perAppMode = RuntimeTunParams.PER_APP_INCLUDE,
+            resolvedUids = listOf(10123, 10010123),
+            myUid = 10999,
+            sharedInterfaces = listOf("wlan2", "ap0"),
+            bypassRuleSetTags = listOf("geoip-cn", "nonexistent-tag"),
+        )
+        val out = RuntimeTunInjector.inject(baseConfig, params)
+        val tun = out["inbounds"]!!.jsonArray[0].jsonObject
+
+        assertTrue(tun["auto_route"]!!.jsonPrimitive.boolean)
+        assertTrue(tun["auto_redirect"]!!.jsonPrimitive.boolean)
+        assertTrue(tun["strict_route"]!!.jsonPrimitive.boolean)
+        assertEquals(listOf(0, 1052, 10123, 10010123), tun["include_uid"]!!.jsonArray.map { it.jsonPrimitive.int })
+        assertEquals(listOf(10999), tun["exclude_uid"]!!.jsonArray.map { it.jsonPrimitive.int })
+        assertEquals(listOf("lo", "wlan2", "ap0"), tun["include_interface"]!!.jsonArray.map { it.jsonPrimitive.content })
+        assertEquals(listOf("geoip-cn"), tun["route_exclude_address_set"]!!.jsonArray.map { it.jsonPrimitive.content })
+        assertEquals(JsonPrimitive(true), out["route"]!!.jsonObject["override_android_vpn"])
+        // sing-box v1.15 forbids route.default_mark when tun.auto_redirect is enabled.
+        assertNull(out["route"]!!.jsonObject["default_mark"])
+    }
+
+    @Test
+    fun `ROOT_TUN mode without auto_redirect sets default_mark and preserves custom mark`() {
+        val outDefault = RuntimeTunInjector.inject(
+            baseConfig,
+            RuntimeTunParams(runMode = ServiceMode.ROOT_TUN, autoRedirect = false),
+        )
+        assertEquals(RuntimeTunInjector.DEFAULT_ROOT_TUN_MARK, outDefault["route"]!!.jsonObject["default_mark"]!!.jsonPrimitive.int)
+
+        val customConfig = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            {
+              "inbounds": [
+                {
+                  "type": "tun",
+                  "tag": "tun-in",
+                  "address": ["172.19.0.1/30"]
+                }
+              ],
+              "route": {
+                "default_mark": 12345
+              }
+            }
+            """.trimIndent(),
+        )
+        val out = RuntimeTunInjector.inject(
+            customConfig,
+            RuntimeTunParams(runMode = ServiceMode.ROOT_TUN, autoRedirect = false),
+        )
+        assertEquals(12345, out["route"]!!.jsonObject["default_mark"]!!.jsonPrimitive.int)
+
+        val outAutoRedirect = RuntimeTunInjector.inject(
+            customConfig,
+            RuntimeTunParams(runMode = ServiceMode.ROOT_TUN, autoRedirect = true),
+        )
+        assertNull(outAutoRedirect["route"]!!.jsonObject["default_mark"])
+    }
+
+    @Test
+    fun `ROOT_TUN mode with auto_redirect and rootBypassDirect rewrites direct rules to bypass`() {
+        val cfg = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            {
+              "inbounds": [
+                { "type": "tun", "tag": "tun-in", "address": ["172.19.0.1/30"] }
+              ],
+              "outbounds": [
+                { "type": "direct", "tag": "my-direct" },
+                { "type": "selector", "tag": "proxy", "outbounds": ["my-direct"] }
+              ],
+              "route": {
+                "rules": [
+                  { "action": "sniff" },
+                  { "protocol": "dns", "action": "hijack-dns" },
+                  { "ip_is_private": true, "outbound": "my-direct" },
+                  { "rule_set": ["geoip-cn"], "action": "route", "outbound": "my-direct" },
+                  { "domain_suffix": ["google.com"], "outbound": "proxy" }
+                ]
+              }
+            }
+            """.trimIndent(),
+        )
+        val bypassed = RuntimeTunInjector.inject(
+            cfg,
+            RuntimeTunParams(
+                runMode = ServiceMode.ROOT_TUN,
+                autoRedirect = true,
+                rootBypassDirect = true,
+            ),
+        )
+        val rules = bypassed["route"]!!.jsonObject["rules"]!!.jsonArray
+        assertEquals("sniff", rules[0].jsonObject["action"]!!.jsonPrimitive.content)
+        assertEquals("hijack-dns", rules[1].jsonObject["action"]!!.jsonPrimitive.content)
+        assertEquals("bypass", rules[2].jsonObject["action"]!!.jsonPrimitive.content)
+        assertEquals("my-direct", rules[2].jsonObject["outbound"]!!.jsonPrimitive.content)
+        assertEquals("bypass", rules[3].jsonObject["action"]!!.jsonPrimitive.content)
+        assertEquals("my-direct", rules[3].jsonObject["outbound"]!!.jsonPrimitive.content)
+        assertNull(rules[4].jsonObject["action"])
+
+        val noAutoRedirect = RuntimeTunInjector.inject(
+            cfg,
+            RuntimeTunParams(
+                runMode = ServiceMode.ROOT_TUN,
+                autoRedirect = false,
+                rootBypassDirect = true,
+            ),
+        )
+        assertNull(noAutoRedirect["route"]!!.jsonObject["rules"]!!.jsonArray[2].jsonObject["action"])
+
+        val vpnMode = RuntimeTunInjector.inject(
+            cfg,
+            RuntimeTunParams(
+                runMode = ServiceMode.VPN,
+                autoRedirect = true,
+                rootBypassDirect = true,
+            ),
+        )
+        assertNull(vpnMode["route"]!!.jsonObject["rules"]!!.jsonArray[2].jsonObject["action"])
+    }
+
+    @Test
+    fun `VPN mode injects P1 and P2 tuning options and resolves conflicts`() {
+        val fullConfig = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            {
+              "dns": {
+                "servers": [
+                  { "tag": "remote", "type": "udp", "server": "8.8.8.8" }
+                ],
+                "disable_cache": true,
+                "disable_expire": true
+              },
+              "inbounds": [
+                {
+                  "type": "tun",
+                  "tag": "tun-in",
+                  "address": ["172.19.0.1/30"],
+                  "exclude_mptcp": true,
+                  "auto_route": true
+                }
+              ],
+              "outbounds": [
+                { "type": "selector", "tag": "proxy", "outbounds": ["node1"] },
+                { "type": "urltest", "tag": "auto", "outbounds": ["node1"] },
+                { "type": "vless", "tag": "node1", "server": "1.2.3.4", "server_port": 443, "uuid": "00000000-0000-0000-0000-000000000000" },
+                { "type": "vless", "tag": "node2", "server": "1.2.3.5", "server_port": 443, "uuid": "00000000-0000-0000-0000-000000000000", "detour": "node1" },
+                { "type": "direct", "tag": "direct" },
+                { "type": "block", "tag": "block" }
+              ],
+              "route": {
+                "default_interface": "wlan0",
+                "rules": [
+                  { "action": "sniff" },
+                  { "outbound": "direct", "ip_is_private": true }
+                ]
+              }
+            }
+            """.trimIndent(),
+        )
+        val out = RuntimeTunInjector.inject(
+            fullConfig,
+            RuntimeTunParams(
+                runMode = ServiceMode.VPN,
+                stack = "system",
+                udpMapping = "address_dependent",
+                udpFiltering = "endpoint_independent",
+                udpTimeout = "3m",
+                udpNatMax = 8192,
+                appendHttpProxy = true,
+                dnsOptimisticEnabled = true,
+                dnsOptimisticTimeout = "7d",
+                cacheStoreDns = true,
+                dnsStrategy = "prefer_ipv4",
+                dnsTimeout = "5s",
+                dnsCacheCapacity = 4096,
+                networkStrategy = "fallback",
+                fallbackDelay = "200ms",
+                findProcess = "disabled",
+                sniffMode = "enabled",
+                sniffTimeout = "100ms",
+                tcpFastOpen = true,
+                tcpMultiPath = true,
+                udpFragment = true,
+                connectTimeout = "5s",
+                tcpKeepAliveMode = "power_save",
+            ),
+        )
+        val tun = out["inbounds"]!!.jsonArray[0].jsonObject
+        assertEquals("system", tun["stack"]!!.jsonPrimitive.content)
+        assertEquals("address_dependent", tun["udp_mapping"]!!.jsonPrimitive.content)
+        assertEquals("endpoint_independent", tun["udp_filtering"]!!.jsonPrimitive.content)
+        assertEquals("3m", tun["udp_timeout"]!!.jsonPrimitive.content)
+        assertEquals(8192, tun["udp_nat_max"]!!.jsonPrimitive.int)
+        assertNull(tun["exclude_mptcp"])
+        val httpProxy = tun["platform"]!!.jsonObject["http_proxy"]!!.jsonObject
+        assertTrue(httpProxy["enabled"]!!.jsonPrimitive.boolean)
+        assertEquals("127.0.0.1", httpProxy["server"]!!.jsonPrimitive.content)
+        assertEquals(2080, httpProxy["server_port"]!!.jsonPrimitive.int)
+        assertEquals(2, out["inbounds"]!!.jsonArray.size)
+
+        val dns = out["dns"]!!.jsonObject
+        assertNull(dns["disable_cache"])
+        assertNull(dns["disable_expire"])
+        assertEquals("7d", dns["optimistic"]!!.jsonObject["timeout"]!!.jsonPrimitive.content)
+        assertEquals("prefer_ipv4", dns["strategy"]!!.jsonPrimitive.content)
+        assertEquals("5s", dns["timeout"]!!.jsonPrimitive.content)
+        assertEquals(4096, dns["cache_capacity"]!!.jsonPrimitive.int)
+
+        val cacheFile = out["experimental"]!!.jsonObject["cache_file"]!!.jsonObject
+        assertTrue(cacheFile["enabled"]!!.jsonPrimitive.boolean)
+        assertTrue(cacheFile["store_dns"]!!.jsonPrimitive.boolean)
+
+        val route = out["route"]!!.jsonObject
+        assertEquals("fallback", route["default_network_strategy"]!!.jsonPrimitive.content)
+        assertEquals("200ms", route["default_fallback_delay"]!!.jsonPrimitive.content)
+        assertTrue(route["auto_detect_interface"]!!.jsonPrimitive.boolean)
+        assertNull(route["default_interface"])
+        assertFalse(route["find_process"]!!.jsonPrimitive.boolean)
+        assertEquals("100ms", route["rules"]!!.jsonArray[0].jsonObject["timeout"]!!.jsonPrimitive.content)
+        assertNull(route["rules"]!!.jsonArray[1].jsonObject["action"])
+
+        val outbounds = out["outbounds"]!!.jsonArray.associateBy { it.jsonObject["tag"]!!.jsonPrimitive.content }
+        assertNull(outbounds["proxy"]!!.jsonObject["tcp_fast_open"])
+        assertNull(outbounds["auto"]!!.jsonObject["tcp_fast_open"])
+        assertNull(outbounds["block"]!!.jsonObject["tcp_fast_open"])
+        assertNull(outbounds["node2"]!!.jsonObject["tcp_fast_open"])
+        val node1 = outbounds["node1"]!!.jsonObject
+        assertTrue(node1["tcp_fast_open"]!!.jsonPrimitive.boolean)
+        assertTrue(node1["tcp_multi_path"]!!.jsonPrimitive.boolean)
+        assertTrue(node1["udp_fragment"]!!.jsonPrimitive.boolean)
+        assertEquals("5s", node1["connect_timeout"]!!.jsonPrimitive.content)
+        assertEquals("10m", node1["tcp_keep_alive"]!!.jsonPrimitive.content)
+        assertEquals("120s", node1["tcp_keep_alive_interval"]!!.jsonPrimitive.content)
+        assertTrue(outbounds["direct"]!!.jsonObject["tcp_fast_open"]!!.jsonPrimitive.boolean)
+    }
+
+    @Test
+    fun `ROOT_TUN mode ignores VPN-only options and VPN mode reuses existing mixed inbound`() {
+        val cfg = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            {
+              "inbounds": [
+                { "type": "tun", "tag": "tun-in", "address": ["172.19.0.1/30"] },
+                { "type": "mixed", "tag": "local", "listen": "0.0.0.0", "listen_port": 7890 }
+              ],
+              "outbounds": [
+                { "type": "direct", "tag": "direct" }
+              ],
+              "route": {
+                "rules": [
+                  { "action": "sniff" },
+                  { "ip_is_private": true, "outbound": "direct" }
+                ]
+              }
+            }
+            """.trimIndent(),
+        )
+        val rootOut = RuntimeTunInjector.inject(
+            cfg,
+            RuntimeTunParams(
+                runMode = ServiceMode.ROOT_TUN,
+                autoRedirect = true,
+                networkStrategy = "hybrid",
+                appendHttpProxy = true,
+                sniffMode = "disabled",
+                tcpKeepAliveMode = "disabled",
+            ),
+        )
+        val rootTun = rootOut["inbounds"]!!.jsonArray[0].jsonObject
+        assertNull(rootTun["platform"])
+        assertNull(rootOut["route"]!!.jsonObject["default_network_strategy"])
+        val rootRules = rootOut["route"]!!.jsonObject["rules"]!!.jsonArray
+        assertEquals(1, rootRules.size)
+        assertNull(rootRules[0].jsonObject["action"])
+        assertEquals("direct", rootRules[0].jsonObject["outbound"]!!.jsonPrimitive.content)
+        assertTrue(rootOut["outbounds"]!!.jsonArray[0].jsonObject["disable_tcp_keep_alive"]!!.jsonPrimitive.boolean)
+
+        val vpnOut = RuntimeTunInjector.inject(
+            cfg,
+            RuntimeTunParams(runMode = ServiceMode.VPN, appendHttpProxy = true),
+        )
+        val httpProxy = vpnOut["inbounds"]!!.jsonArray[0].jsonObject["platform"]!!.jsonObject["http_proxy"]!!.jsonObject
+        assertEquals("127.0.0.1", httpProxy["server"]!!.jsonPrimitive.content)
+        assertEquals(7890, httpProxy["server_port"]!!.jsonPrimitive.int)
+        assertEquals(2, vpnOut["inbounds"]!!.jsonArray.size)
+    }
+}

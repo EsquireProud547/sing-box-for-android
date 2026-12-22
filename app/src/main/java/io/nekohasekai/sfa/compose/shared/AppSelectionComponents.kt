@@ -65,10 +65,16 @@ class PackageCache(
     val info: PackageInfo,
     val appInfo: ApplicationInfo,
     val applicationLabel: String,
+    val userId: Int = 0,
+    val explicitUid: Int? = null,
 ) {
     val packageName: String get() = info.packageName
 
-    val uid: Int get() = appInfo.uid
+    val effectiveUid: Int get() = explicitUid ?: appInfo.uid
+
+    val uid: Int get() = effectiveUid
+
+    val spec: String get() = if (userId == 0) packageName else "$packageName#$userId"
 
     val installTime: Long get() = info.firstInstallTime
     val updateTime: Long get() = info.lastUpdateTime
@@ -244,7 +250,7 @@ fun AppSelectionCard(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        text = "${packageCache.packageName} (${packageCache.uid})",
+                        text = "${packageCache.spec} (${packageCache.uid})",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         softWrap = true,

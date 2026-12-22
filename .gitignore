@@ -10,6 +10,10 @@ build/
 .cxx
 local.properties
 /app/libs/
+/app/src/main/jniLibs/*/libboxcore.so
+/app/release.keystore
+*.keystore
+*.jks
 /service-account-credentials.json
 /CLAUDE.md
 /.claude/

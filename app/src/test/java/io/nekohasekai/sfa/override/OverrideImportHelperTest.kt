@@ -1,0 +1,92 @@
+package io.nekohasekai.sfa.override
+
+import io.nekohasekai.sfa.compose.screen.override.detectOverrideType
+import io.nekohasekai.sfa.compose.screen.override.extractOverrideNameFromFileName
+import io.nekohasekai.sfa.compose.screen.override.extractOverrideNameFromUrl
+import io.nekohasekai.sfa.database.OverrideItem
+import org.junit.Assert.assertEquals
+import org.junit.Test
+
+class OverrideImportHelperTest {
+
+    @Test
+    fun detectOverrideType_prefersExtensionIncludingQueryAndFragment() {
+        assertEquals(
+            OverrideItem.TYPE_YAML,
+            detectOverrideType("https://example.com/patch.yaml?raw=1#section", "const a = 1;"),
+        )
+        assertEquals(
+            OverrideItem.TYPE_YAML,
+            detectOverrideType("rules.YML", "{}"),
+        )
+        assertEquals(
+            OverrideItem.TYPE_JS,
+            detectOverrideType("https://example.com/script.js?token=abc", "{\"a\":1}"),
+        )
+        assertEquals(
+            OverrideItem.TYPE_JSON,
+            detectOverrideType("override.json", "function main(c) { return c; }"),
+        )
+    }
+
+    @Test
+    fun detectOverrideType_sniffsContentWhenNoExtension() {
+        assertEquals(
+            OverrideItem.TYPE_JSON,
+            detectOverrideType(null, "  { \"log\": { \"level\": \"info\" } }  "),
+        )
+        assertEquals(
+            OverrideItem.TYPE_JS,
+            detectOverrideType("https://example.com/override", "function main(config) { return config; }"),
+        )
+        assertEquals(
+            OverrideItem.TYPE_JS,
+            detectOverrideType(null, "const x = (c) => c;"),
+        )
+        assertEquals(
+            OverrideItem.TYPE_YAML,
+            detectOverrideType(
+                "custom.txt",
+                """
+                # comment
+                +rules:
+                  - ip_is_private: true
+                """.trimIndent(),
+            ),
+        )
+        assertEquals(
+            OverrideItem.TYPE_JS,
+            detectOverrideType(null, "   "),
+        )
+    }
+
+    @Test
+    fun extractOverrideNameFromFileName_stripsKnownExtensions() {
+        assertEquals("my-patch", extractOverrideNameFromFileName("my-patch.yaml"))
+        assertEquals("script", extractOverrideNameFromFileName("/storage/emulated/0/Download/script.js"))
+        assertEquals("config", extractOverrideNameFromFileName("config.JSON"))
+        assertEquals("notes", extractOverrideNameFromFileName("notes.txt"))
+        assertEquals("custom.v1", extractOverrideNameFromFileName("custom.v1"))
+        assertEquals("", extractOverrideNameFromFileName(null))
+    }
+
+    @Test
+    fun extractOverrideNameFromUrl_handlesQueryEncodedAndRootUrls() {
+        assertEquals(
+            "my-override",
+            extractOverrideNameFromUrl("https://example.com/scripts/my-override.js?raw=1#top"),
+        )
+        assertEquals(
+            "分流规则",
+            extractOverrideNameFromUrl("https://example.com/rules/%E5%88%86%E6%B5%81%E8%A7%84%E5%88%99.yaml?dl=1"),
+        )
+        assertEquals(
+            "example.com",
+            extractOverrideNameFromUrl("https://example.com/"),
+        )
+        assertEquals(
+            "",
+            extractOverrideNameFromUrl("not a valid url ://"),
+        )
+    }
+}

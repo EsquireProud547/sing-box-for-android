@@ -54,6 +54,8 @@ class VPNService :
         protect(fd)
     }
 
+    override fun usePlatformAutoRedirect(): Boolean = false
+
     var systemProxyAvailable = false
     var systemProxyEnabled = false
 
@@ -62,7 +64,7 @@ class VPNService :
 
         val builder =
             Builder()
-                .setSession("sing-box")
+                .setSession("NaraBox")
                 .setMtu(options.mtu)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {

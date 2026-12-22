@@ -71,7 +71,14 @@ class UpdateProfileWork {
                     continue
                 }
                 try {
-                    val content = HTTPClient().use { it.getString(profile.typed.remoteURL) }
+                    val fetchRes = HTTPClient().use {
+                        it.getWithHeaders(
+                            url = profile.typed.remoteURL,
+                            customUserAgent = profile.typed.customUserAgent,
+                            useProxy = profile.typed.updateViaProxy,
+                        )
+                    }
+                    val content = fetchRes.body
                     checkConfig(content)
                     val file = File(profile.typed.path)
                     if (file.readText() != content) {
@@ -79,6 +86,12 @@ class UpdateProfileWork {
                         if (profile.id == selectedProfile) {
                             selectedProfileUpdated = true
                         }
+                    }
+                    fetchRes.userInfo?.let { info ->
+                        profile.typed.subscriptionUpload = info.upload
+                        profile.typed.subscriptionDownload = info.download
+                        profile.typed.subscriptionTotal = info.total
+                        profile.typed.subscriptionExpire = info.expire
                     }
                     profile.typed.lastUpdated = Date()
                     ProfileManager.update(profile)
@@ -89,7 +102,7 @@ class UpdateProfileWork {
             }
             if (selectedProfileUpdated) {
                 runCatching {
-                    checkNotNull(newStandaloneCommandClient()).use { it.serviceReload() }
+                    BoxService.reload()
                 }
             }
             return if (success) {

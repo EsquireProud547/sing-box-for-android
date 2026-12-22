@@ -1,0 +1,76 @@
+package io.nekohasekai.sfa.override
+
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Test
+
+class DeclarativePatcherTest {
+    @Test
+    fun `supports prepend, append, force, delete, and tag-aware merge`() {
+        val base = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            {
+              "log": { "level": "info", "timestamp": true },
+              "inbounds": [
+                { "type": "tun", "tag": "tun-in", "mtu": 9000 },
+                { "type": "mixed", "tag": "mixed-in", "listen_port": 2080 }
+              ],
+              "route": {
+                "rules": [
+                  { "protocol": "dns", "action": "hijack-dns" }
+                ]
+              }
+            }
+            """.trimIndent(),
+        )
+        val patch = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            log!:
+              level: debug
+            inbounds:
+              - tag: tun-in
+                mtu: 1400
+              - tag: mixed-in
+                _delete: true
+              - type: socks
+                tag: socks-in
+                listen_port: 1080
+            route:
+              +rules:
+                - domain: ["example.com"]
+                  outbound: direct
+              rules+:
+                - ip_is_private: true
+                  outbound: direct
+              -nonexistent: true
+            """.trimIndent(),
+        )
+
+        val result = DeclarativePatcher.applyPatch(base, patch)
+
+        // log! replaced completely (timestamp removed)
+        val logObj = result["log"]!!.jsonObject
+        assertEquals("debug", logObj["level"]!!.jsonPrimitive.content)
+        assertNull(logObj["timestamp"])
+
+        // inbounds merged by tag: tun-in updated, mixed-in deleted, socks-in added
+        val inbounds = result["inbounds"]!!.jsonArray
+        assertEquals(2, inbounds.size)
+        assertEquals("tun-in", inbounds[0].jsonObject["tag"]!!.jsonPrimitive.content)
+        assertEquals(JsonPrimitive(1400), inbounds[0].jsonObject["mtu"])
+        assertEquals("socks-in", inbounds[1].jsonObject["tag"]!!.jsonPrimitive.content)
+
+        // rules prepended + appended
+        val rules = result["route"]!!.jsonObject["rules"]!!.jsonArray
+        assertEquals(3, rules.size)
+        assertEquals("example.com", rules[0].jsonObject["domain"]!!.jsonArray[0].jsonPrimitive.content)
+        assertEquals("hijack-dns", rules[1].jsonObject["action"]!!.jsonPrimitive.content)
+        assertEquals("direct", rules[2].jsonObject["outbound"]!!.jsonPrimitive.content)
+        assertFalse(result["route"]!!.jsonObject.containsKey("-nonexistent"))
+    }
+}

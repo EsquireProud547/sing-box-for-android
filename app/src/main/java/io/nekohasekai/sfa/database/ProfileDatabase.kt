@@ -6,14 +6,16 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
-    entities = [Profile::class, RemoteServer::class],
-    version = 3,
+    entities = [Profile::class, RemoteServer::class, OverrideItem::class],
+    version = 4,
     exportSchema = true,
 )
 abstract class ProfileDatabase : RoomDatabase() {
     abstract fun profileDao(): Profile.Dao
 
     abstract fun remoteServerDao(): RemoteServer.Dao
+
+    abstract fun overrideDao(): OverrideItem.Dao
 
     companion object {
         val MIGRATION_1_2 =
@@ -34,6 +36,26 @@ abstract class ProfileDatabase : RoomDatabase() {
                             "`name` TEXT NOT NULL, " +
                             "`url` TEXT NOT NULL, " +
                             "`secret` TEXT NOT NULL)",
+                    )
+                }
+            }
+
+        val MIGRATION_3_4 =
+            object : Migration(3, 4) {
+                override fun migrate(database: SupportSQLiteDatabase) {
+                    database.execSQL(
+                        "CREATE TABLE IF NOT EXISTS `overrides` (" +
+                            "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                            "`userOrder` INTEGER NOT NULL, " +
+                            "`name` TEXT NOT NULL, " +
+                            "`type` TEXT NOT NULL, " +
+                            "`enabled` INTEGER NOT NULL, " +
+                            "`scopeProfileId` INTEGER NOT NULL, " +
+                            "`path` TEXT NOT NULL, " +
+                            "`remoteUrl` TEXT NOT NULL, " +
+                            "`autoUpdate` INTEGER NOT NULL, " +
+                            "`lastUpdated` INTEGER NOT NULL, " +
+                            "`scriptOptionsJson` TEXT NOT NULL)",
                     )
                 }
             }

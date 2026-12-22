@@ -12,6 +12,7 @@ import io.github.rosemoe.sora.editor.ts.TsLanguageSpec
 import io.github.rosemoe.sora.event.ContentChangeEvent
 import io.github.rosemoe.sora.event.PublishSearchResultEvent
 import io.github.rosemoe.sora.event.SelectionChangeEvent
+import io.github.rosemoe.sora.lang.EmptyLanguage
 import io.github.rosemoe.sora.lang.styling.TextStyle
 import io.github.rosemoe.sora.widget.CodeEditor
 import io.github.rosemoe.sora.widget.EditorSearcher
@@ -72,19 +73,7 @@ class ProfileCodeEditor(context: Context, private val syntax: CodeEditorSyntax =
             setVerticalScrollbarThumbDrawable(
                 InsetDrawable(scrollbarThumb, (6 * context.resources.displayMetrics.density).toInt(), 0, 0, 0),
             )
-            setEditorLanguage(
-                if (syntax == CodeEditorSyntax.GHOSTTY_CONFIG) {
-                    GhosttyConfigLanguage()
-                } else {
-                    ConfigJsonLanguage(TsLanguageSpec(TSLanguageJson.getInstance(), JSON_HIGHLIGHTS, JSON_BLOCKS, JSON_BRACKETS)) {
-                        TextStyle.makeStyle(EditorColorScheme.LITERAL) applyTo "string"
-                        TextStyle.makeStyle(EditorColorScheme.ATTRIBUTE_NAME) applyTo "string.special.key"
-                        TextStyle.makeStyle(EditorColorScheme.ATTRIBUTE_VALUE) applyTo "number"
-                        TextStyle.makeStyle(EditorColorScheme.KEYWORD, true) applyTo "constant.builtin"
-                        TextStyle.makeStyle(EditorColorScheme.OPERATOR) applyTo "escape"
-                    }
-                },
-            )
+            setEditorLanguage(buildLanguage(syntax))
             getComponent(EditorAutoCompletion::class.java).popup.setOnDismissListener {
                 onCompletionWindowClosed?.invoke()
             }
@@ -108,6 +97,25 @@ class ProfileCodeEditor(context: Context, private val syntax: CodeEditorSyntax =
 
     val view: View
         get() = editor
+
+    private fun buildLanguage(targetSyntax: CodeEditorSyntax) = when (targetSyntax) {
+        CodeEditorSyntax.GHOSTTY_CONFIG -> GhosttyConfigLanguage()
+        CodeEditorSyntax.PLAIN -> EmptyLanguage()
+        CodeEditorSyntax.JSON -> ConfigJsonLanguage(TsLanguageSpec(TSLanguageJson.getInstance(), JSON_HIGHLIGHTS, JSON_BLOCKS, JSON_BRACKETS)) {
+            TextStyle.makeStyle(EditorColorScheme.LITERAL) applyTo "string"
+            TextStyle.makeStyle(EditorColorScheme.ATTRIBUTE_NAME) applyTo "string.special.key"
+            TextStyle.makeStyle(EditorColorScheme.ATTRIBUTE_VALUE) applyTo "number"
+            TextStyle.makeStyle(EditorColorScheme.KEYWORD, true) applyTo "constant.builtin"
+            TextStyle.makeStyle(EditorColorScheme.OPERATOR) applyTo "escape"
+        }
+    }
+
+    fun setSyntax(newSyntax: CodeEditorSyntax) {
+        if (newSyntax == CodeEditorSyntax.JSON) {
+            ConfigSchema.preload()
+        }
+        editor.setEditorLanguage(buildLanguage(newSyntax))
+    }
 
     fun setText(content: String) = editor.setText(content)
 

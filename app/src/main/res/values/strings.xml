@@ -1,7 +1,7 @@
 <?xml version='1.0' encoding='utf-8'?>
 <resources>
     <!-- App -->
-    <string name="app_name" translatable="false">sing-box</string>
+    <string name="app_name" translatable="false">NaraBox</string>
     <string name="app_version_title">App version</string>
     <string name="badge_new">New</string>
     <string name="language">Language</string>
@@ -750,4 +750,144 @@
     <string name="endpoint_browser_cookie_missing">Browser authentication completed without the required VPN cookie.</string>
     <string name="endpoint_browser_navigation_failed">Browser navigation failed: %1$s</string>
     <string name="endpoint_browser_unavailable">Browser authentication is unavailable on this device.</string>
+
+    <!-- NaraBox P0 -->
+    <string name="run_mode">Run mode</string>
+    <string name="run_mode_vpn">VPN Service (Non-Root)</string>
+    <string name="run_mode_vpn_desc">Standard Android VPN, no root</string>
+    <string name="run_mode_root_tun">TUN (Root)</string>
+    <string name="run_mode_root_tun_desc">Kernel TUN, supports hotspot &amp; multi-user</string>
+    <string name="tun_and_network">TUN &amp; Network</string>
+    <string name="tun_mtu">TUN MTU</string>
+    <string name="tun_mtu_auto">Auto (9000)</string>
+    <string name="tun_ipv6">IPv6</string>
+    <string name="tun_ipv6_desc">Enable IPv6 routing</string>
+    <string name="tun_strict_route">Strict route</string>
+    <string name="tun_strict_route_desc">Prevent traffic leaks</string>
+    <string name="tun_bypass_private">Bypass private network</string>
+    <string name="tun_bypass_private_desc">Exclude LAN &amp; link-local CIDRs</string>
+    <string name="root_tun_advanced">Root TUN Options</string>
+    <string name="tun_auto_redirect">Auto redirect</string>
+    <string name="tun_auto_redirect_desc">iptables / NFQUEUE redirect (lower TUN overhead)</string>
+    <string name="tun_root_bypass_direct">Kernel direct bypass</string>
+    <string name="tun_root_bypass_direct_desc">Convert direct rules to kernel bypass (requires auto redirect)</string>
+    <string name="tun_disable_nftables">Disable nftables</string>
+    <string name="tun_disable_nftables_desc">Fallback when nftables is unsupported</string>
+    <string name="tun_override_android_vpn">Override Android VPN</string>
+    <string name="tun_override_android_vpn_desc">Bypass existing Android VPNs</string>
+    <string name="tun_shared_interfaces">Hotspot interfaces</string>
+    <string name="tun_shared_interfaces_hint">e.g. wlan2, ap0, rndis0</string>
+    <string name="tun_bypass_rule_sets">Bypass rule-sets</string>
+    <string name="tun_bypass_rule_sets_hint">Comma-separated rule_set tags</string>
+    <string name="root_boot_script">Start on boot</string>
+    <string name="root_boot_script_desc">Auto-start via service.d script</string>
+    <string name="config_overrides">Config Overrides</string>
+    <string name="config_overrides_desc">JS / YAML / JSON override scripts</string>
+    <string name="disable_all_overrides">Raw config mode</string>
+    <string name="disable_all_overrides_desc">Skip overrides &amp; TUN injection</string>
+    <string name="override_add">New Override</string>
+    <string name="override_edit">Edit Override</string>
+    <string name="override_import_title">Import</string>
+    <string name="override_import_code">Create or Paste Code</string>
+    <string name="override_import_url">Import from URL</string>
+    <string name="override_import_file">Import from File</string>
+    <string name="override_import_action">Import</string>
+    <string name="override_url_hint">https://example.com/override.js</string>
+    <string name="override_invalid_url">Enter a valid http(s) URL</string>
+    <string name="override_import_empty">Content is empty</string>
+    <string name="override_import_too_large">File exceeds 2 MB limit</string>
+    <string name="override_paste_code">Paste</string>
+    <string name="override_clipboard_empty">Clipboard is empty</string>
+    <string name="override_load_sample">Sample</string>
+    <string name="override_name">Name</string>
+    <string name="override_scope">Scope</string>
+    <string name="override_type">Type</string>
+    <string name="override_settings">Settings</string>
+    <string name="override_scope_global">Global</string>
+    <string name="override_remote_url">URL</string>
+    <string name="override_test_debug">Test / Debug</string>
+    <string name="override_debug_result">Debug Result</string>
+    <string name="override_script_options">Script Switches</string>
+    <string name="override_empty">No overrides yet. Tap + to add one.</string>
+    <string name="override_saved">Saved</string>
+    <string name="override_updated">Updated</string>
+    <string name="override_fetch_failed">Fetch failed</string>
+    <string name="override_validation_pass">Validation passed</string>
+    <string name="override_validation_error">Validation failed: %1$s</string>
+    <string name="override_console_logs">Console Logs</string>
+    <string name="override_compiled_json">Compiled JSON</string>
+    <string name="override_no_switches">No switches declared in this script.</string>
+    <string name="override_policy_groups">Policy Groups</string>
+    <string name="override_other_options">Options</string>
+    <string name="override_loading">Loading…</string>
+    <string name="custom_user_agent">Custom User-Agent</string>
+    <string name="custom_user_agent_hint">Default NaraBox UA</string>
+    <string name="update_via_proxy">Update via proxy</string>
+    <string name="merge_profiles">Merge Profiles</string>
+    <string name="merge_profiles_desc">Combine multiple profiles into one</string>
+    <string name="merge_prefix_tags">Prefix tags with profile name</string>
+    <string name="merge_deduplicate">Deduplicate nodes</string>
+    <string name="merge_profile_name">Merged profile name</string>
+
+    <!-- NaraBox Network Performance Tuning -->
+    <string name="tun_stack">TUN stack</string>
+    <string name="tun_stack_auto">Auto (Go)</string>
+    <string name="tun_stack_go">Go (Default native)</string>
+    <string name="tun_stack_mixed">Mixed (TCP System + UDP gVisor)</string>
+    <string name="tun_stack_system">System (low CPU)</string>
+    <string name="tun_stack_gvisor">gVisor (high compat)</string>
+    <string name="tun_mtu_custom">Custom</string>
+    <string name="network_tuning">Network tuning</string>
+    <string name="network_tuning_desc">DNS, NAT, multi-net &amp; dialer</string>
+    <string name="tuning_reset">Reset</string>
+    <string name="tuning_reset_confirm">Reset all network tuning options to default?</string>
+    <string name="tuning_follow_profile">Follow profile</string>
+    <string name="tuning_enabled">Enabled</string>
+    <string name="tuning_disabled">Disabled</string>
+
+    <string name="tuning_section_dns">DNS</string>
+    <string name="tuning_dns_optimistic">Optimistic cache</string>
+    <string name="tuning_dns_optimistic_desc">Serve stale DNS &amp; refresh in background</string>
+    <string name="tuning_dns_optimistic_timeout">Stale TTL limit</string>
+    <string name="tuning_cache_store_dns">Persist DNS cache</string>
+    <string name="tuning_cache_store_dns_desc">Keep DNS cache across restarts</string>
+    <string name="tuning_dns_strategy">Query strategy</string>
+    <string name="tuning_dns_timeout">Query timeout</string>
+    <string name="tuning_dns_cache_capacity">Cache capacity</string>
+    <string name="tuning_strategy_prefer_ipv4">Prefer IPv4</string>
+    <string name="tuning_strategy_prefer_ipv6">Prefer IPv6</string>
+    <string name="tuning_strategy_ipv4_only">IPv4 only</string>
+    <string name="tuning_strategy_ipv6_only">IPv6 only</string>
+
+    <string name="tuning_section_nat">Connection &amp; NAT</string>
+    <string name="tuning_udp_mapping">UDP NAT mapping</string>
+    <string name="tuning_udp_filtering">UDP NAT filtering</string>
+    <string name="tuning_nat_endpoint_independent">Endpoint independent</string>
+    <string name="tuning_nat_address_dependent">Address dependent</string>
+    <string name="tuning_nat_address_port_dependent">Address &amp; port dependent</string>
+    <string name="tuning_udp_timeout">UDP timeout</string>
+    <string name="tuning_udp_nat_max">Max UDP sessions</string>
+    <string name="tuning_udp_nat_max_auto">Auto (4096–16384)</string>
+    <string name="tuning_network_strategy">Multi-network strategy</string>
+    <string name="tuning_net_hybrid">Hybrid (Wi-Fi + Cellular)</string>
+    <string name="tuning_net_fallback">Fallback (switch on timeout)</string>
+    <string name="tuning_fallback_delay">Fallback delay</string>
+    <string name="tuning_append_http_proxy">Append HTTP proxy</string>
+    <string name="tuning_append_http_proxy_desc">Bypass TUN for proxy-aware apps</string>
+
+    <string name="tuning_section_advanced">Dialer &amp; Routing</string>
+    <string name="tuning_tcp_fast_open">TCP Fast Open</string>
+    <string name="tuning_tcp_fast_open_desc">Lower handshake RTT</string>
+    <string name="tuning_tcp_multi_path">TCP Multi-Path</string>
+    <string name="tuning_tcp_multi_path_desc">Use MPTCP when supported</string>
+    <string name="tuning_udp_fragment">UDP fragment</string>
+    <string name="tuning_udp_fragment_desc">Fix large UDP/QUIC packet drops</string>
+    <string name="tuning_connect_timeout">Connect timeout</string>
+    <string name="tuning_tcp_keep_alive">TCP Keep-Alive</string>
+    <string name="tuning_ka_power_save">Power save (10m / 120s)</string>
+    <string name="tuning_ka_keep_fresh">Keep fresh (1m / 30s)</string>
+    <string name="tuning_find_process">Process lookup</string>
+    <string name="tuning_find_process_desc">Off saves CPU if unused by rules</string>
+    <string name="tuning_sniff">Protocol sniffing</string>
+    <string name="tuning_sniff_timeout">Sniff timeout</string>
 </resources>

@@ -429,6 +429,30 @@ fun EditProfileScreen(
                                     isError = uiState.autoUpdateIntervalError != null,
                                 )
                             }
+
+                            OutlinedTextField(
+                                value = uiState.customUserAgent,
+                                onValueChange = viewModel::updateCustomUserAgent,
+                                label = { Text(stringResource(R.string.custom_user_agent)) },
+                                placeholder = { Text(stringResource(R.string.custom_user_agent_hint)) },
+                                modifier = Modifier.fillMaxWidth(),
+                                singleLine = true,
+                            )
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.update_via_proxy),
+                                    style = MaterialTheme.typography.bodyLarge,
+                                )
+                                Switch(
+                                    checked = uiState.updateViaProxy,
+                                    onCheckedChange = viewModel::updateViaProxy,
+                                )
+                            }
                         }
                     }
                 }

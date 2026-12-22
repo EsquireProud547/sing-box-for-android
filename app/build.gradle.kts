@@ -68,17 +68,17 @@ android {
     }
 
     defaultConfig {
-        applicationId = "io.nekohasekai.sfa"
+        applicationId = "io.narabox.android"
         minSdk = 24
         targetSdk = 37
         versionCode = getVersionProps("VERSION_CODE").toInt()
         versionName = getVersionProps("VERSION_NAME")
-        base.archivesName.set("SFA-${versionName}")
+        base.archivesName.set("NaraBox-${versionName}")
     }
 
     signingConfigs {
         create("release") {
-            storeFile = file("release.keystore")
+            storeFile = file(getProps("STORE_FILE").ifBlank { "release.keystore" })
             storePassword = getProps("KEYSTORE_PASS")
             keyAlias = getProps("ALIAS_NAME")
             keyPassword = getProps("ALIAS_PASS")
@@ -223,6 +223,12 @@ dependencies {
     implementation("androidx.preference:preference-ktx:1.2.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.13.0")
+    implementation("io.github.dokar3:quickjs-kt-android:1.1.4")
+    implementation("org.snakeyaml:snakeyaml-engine:3.2") {
+        exclude(group = "org.junit.jupiter", module = "junit-jupiter-api")
+    }
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.11.0")
     implementation("com.android.tools.smali:smali-dexlib2:3.0.10") {
         exclude(group = "com.google.guava", module = "guava")
     }

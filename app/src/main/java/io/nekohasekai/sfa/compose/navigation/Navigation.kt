@@ -13,6 +13,8 @@ import androidx.navigation.NavType
 import androidx.navigation.compose.composable
 import androidx.navigation.navArgument
 import io.nekohasekai.sfa.compose.screen.configuration.NewProfileScreen
+import io.nekohasekai.sfa.compose.screen.override.EditOverrideScreen
+import io.nekohasekai.sfa.compose.screen.override.OverrideListScreen
 import io.nekohasekai.sfa.compose.screen.connections.ConnectionDetailsRoute
 import io.nekohasekai.sfa.compose.screen.connections.ConnectionsPage
 import io.nekohasekai.sfa.compose.screen.connections.ConnectionsViewModel
@@ -30,6 +32,7 @@ import io.nekohasekai.sfa.compose.screen.settings.AppSettingsScreen
 import io.nekohasekai.sfa.compose.screen.settings.CoreSettingsScreen
 import io.nekohasekai.sfa.compose.screen.settings.EditRemoteServerScreen
 import io.nekohasekai.sfa.compose.screen.settings.FDroidMirrorScreen
+import io.nekohasekai.sfa.compose.screen.settings.NetworkTuningScreen
 import io.nekohasekai.sfa.compose.screen.settings.PrivilegeSettingsScreen
 import io.nekohasekai.sfa.compose.screen.settings.ProfileOverrideScreen
 import io.nekohasekai.sfa.compose.screen.settings.RemoteControlScreen
@@ -641,6 +644,16 @@ fun NavHost(
         }
 
         composable(
+            route = "settings/network_tuning",
+            enterTransition = slideInFromRight,
+            exitTransition = slideOutToLeft,
+            popEnterTransition = slideInFromLeft,
+            popExitTransition = slideOutToRight,
+        ) {
+            NetworkTuningScreen(navController = navController, serviceStatus = serviceStatus)
+        }
+
+        composable(
             route = "settings/profile_override",
             enterTransition = slideInFromRight,
             exitTransition = slideOutToLeft,
@@ -658,6 +671,40 @@ fun NavHost(
             popExitTransition = slideOutToRight,
         ) {
             PerAppProxyScreen(onBack = { navController.navigateUp() }, serviceStatus = serviceStatus)
+        }
+
+        composable(
+            route = "settings/overrides",
+            enterTransition = slideInFromRight,
+            exitTransition = slideOutToLeft,
+            popEnterTransition = slideInFromLeft,
+            popExitTransition = slideOutToRight,
+        ) {
+            OverrideListScreen(navController = navController, serviceStatus = serviceStatus)
+        }
+
+        composable(
+            route = "settings/overrides/edit/{overrideId}?type={type}",
+            arguments = listOf(
+                navArgument("overrideId") { type = NavType.LongType },
+                navArgument("type") {
+                    type = NavType.StringType
+                    defaultValue = "js"
+                },
+            ),
+            enterTransition = slideInFromRight,
+            exitTransition = slideOutToLeft,
+            popEnterTransition = slideInFromLeft,
+            popExitTransition = slideOutToRight,
+        ) { backStackEntry ->
+            val overrideId = backStackEntry.arguments?.getLong("overrideId") ?: -1L
+            val type = backStackEntry.arguments?.getString("type") ?: "js"
+            EditOverrideScreen(
+                navController = navController,
+                overrideId = overrideId,
+                initialType = type,
+                serviceStatus = serviceStatus,
+            )
         }
 
         composable(

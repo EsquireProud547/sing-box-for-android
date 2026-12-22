@@ -9,6 +9,7 @@ import androidx.lifecycle.viewModelScope
 import io.nekohasekai.libbox.checkConfig
 import io.nekohasekai.libbox.newStandaloneCommandClient
 import io.nekohasekai.sfa.R
+import io.nekohasekai.sfa.bg.BoxService
 import io.nekohasekai.sfa.database.Profile
 import io.nekohasekai.sfa.database.ProfileManager
 import io.nekohasekai.sfa.database.Settings
@@ -34,6 +35,8 @@ data class EditProfileUiState(
     val remoteUrl: String = "",
     val autoUpdate: Boolean = false,
     val autoUpdateInterval: Int = 60,
+    val customUserAgent: String = "",
+    val updateViaProxy: Boolean = false,
     val lastUpdated: Date? = null,
     // Original values for change detection
     val originalName: String = "",
@@ -41,6 +44,8 @@ data class EditProfileUiState(
     val originalRemoteUrl: String = "",
     val originalAutoUpdate: Boolean = false,
     val originalAutoUpdateInterval: Int = 60,
+    val originalCustomUserAgent: String = "",
+    val originalUpdateViaProxy: Boolean = false,
     // State flags
     val hasChanges: Boolean = false,
     val isLoading: Boolean = true,
@@ -89,6 +94,10 @@ class EditProfileViewModel(application: Application) : AndroidViewModel(applicat
                         originalAutoUpdate = typedProfile.autoUpdate,
                         autoUpdateInterval = typedProfile.autoUpdateInterval,
                         originalAutoUpdateInterval = typedProfile.autoUpdateInterval,
+                        customUserAgent = typedProfile.customUserAgent,
+                        originalCustomUserAgent = typedProfile.customUserAgent,
+                        updateViaProxy = typedProfile.updateViaProxy,
+                        originalUpdateViaProxy = typedProfile.updateViaProxy,
                         lastUpdated = typedProfile.lastUpdated,
                         isLoading = false,
                     )
@@ -160,6 +169,24 @@ class EditProfileViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    fun updateCustomUserAgent(ua: String) {
+        _uiState.update { state ->
+            state.copy(
+                customUserAgent = ua,
+                hasChanges = checkHasChanges(state.copy(customUserAgent = ua)),
+            )
+        }
+    }
+
+    fun updateViaProxy(enabled: Boolean) {
+        _uiState.update { state ->
+            state.copy(
+                updateViaProxy = enabled,
+                hasChanges = checkHasChanges(state.copy(updateViaProxy = enabled)),
+            )
+        }
+    }
+
     fun updateAutoUpdateInterval(interval: String) {
         val intValue = interval.toIntOrNull() ?: 60
         val error =
@@ -187,7 +214,9 @@ class EditProfileViewModel(application: Application) : AndroidViewModel(applicat
         state.icon != state.originalIcon ||
         state.remoteUrl != state.originalRemoteUrl ||
         state.autoUpdate != state.originalAutoUpdate ||
-        state.autoUpdateInterval != state.originalAutoUpdateInterval
+        state.autoUpdateInterval != state.originalAutoUpdateInterval ||
+        state.customUserAgent != state.originalCustomUserAgent ||
+        state.updateViaProxy != state.originalUpdateViaProxy
 
     fun saveChanges() {
         val state = _uiState.value
@@ -208,6 +237,8 @@ class EditProfileViewModel(application: Application) : AndroidViewModel(applicat
 
                 profile.typed.autoUpdate = state.autoUpdate
                 profile.typed.autoUpdateInterval = state.autoUpdateInterval
+                profile.typed.customUserAgent = state.customUserAgent.trim()
+                profile.typed.updateViaProxy = state.updateViaProxy
 
                 // Save to database
                 ProfileManager.update(profile)
@@ -220,6 +251,8 @@ class EditProfileViewModel(application: Application) : AndroidViewModel(applicat
                         originalRemoteUrl = state.remoteUrl,
                         originalAutoUpdate = state.autoUpdate,
                         originalAutoUpdateInterval = state.autoUpdateInterval,
+                        originalCustomUserAgent = state.customUserAgent.trim(),
+                        originalUpdateViaProxy = state.updateViaProxy,
                         hasChanges = false,
                         isSaving = false,
                     )
@@ -248,7 +281,14 @@ class EditProfileViewModel(application: Application) : AndroidViewModel(applicat
                 var selectedProfileUpdated = false
 
                 // Fetch remote config
-                val content = HTTPClient().use { it.getString(profile.typed.remoteURL) }
+                val fetchRes = HTTPClient().use {
+                    it.getWithHeaders(
+                        url = profile.typed.remoteURL,
+                        customUserAgent = profile.typed.customUserAgent,
+                        useProxy = profile.typed.updateViaProxy,
+                    )
+                }
+                val content = fetchRes.body
                 checkConfig(content)
 
                 // Check if content changed
@@ -258,6 +298,13 @@ class EditProfileViewModel(application: Application) : AndroidViewModel(applicat
                     if (profile.id == Settings.selectedProfile) {
                         selectedProfileUpdated = true
                     }
+                }
+
+                fetchRes.userInfo?.let { info ->
+                    profile.typed.subscriptionUpload = info.upload
+                    profile.typed.subscriptionDownload = info.download
+                    profile.typed.subscriptionTotal = info.total
+                    profile.typed.subscriptionExpire = info.expire
                 }
 
                 // Update last updated time
@@ -276,7 +323,7 @@ class EditProfileViewModel(application: Application) : AndroidViewModel(applicat
                 // Reload service if needed
                 if (selectedProfileUpdated) {
                     try {
-                        checkNotNull(newStandaloneCommandClient()).use { it.serviceReload() }
+                        BoxService.reload()
                     } catch (e: Exception) {
                         // Service reload errors are not critical
                     }

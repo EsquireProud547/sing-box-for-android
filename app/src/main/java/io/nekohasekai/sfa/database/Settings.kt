@@ -6,6 +6,7 @@ import io.nekohasekai.libbox.hasTunInbound
 import io.nekohasekai.sfa.Application
 import io.nekohasekai.sfa.BuildConfig
 import io.nekohasekai.sfa.bg.ProxyService
+import io.nekohasekai.sfa.bg.RootTunService
 import io.nekohasekai.sfa.bg.VPNService
 import io.nekohasekai.sfa.constant.Path
 import io.nekohasekai.sfa.constant.ServiceMode
@@ -110,6 +111,74 @@ object Settings {
     var allowBypass by dataStore.boolean(SettingsKey.ALLOW_BYPASS) { false }
     var systemProxyEnabled by dataStore.boolean(SettingsKey.SYSTEM_PROXY_ENABLED) { true }
 
+    // NaraBox P0 Run Mode & TUN / Override Settings
+    var runMode by dataStore.string(SettingsKey.RUN_MODE) { ServiceMode.VPN }
+    var tunMtu by dataStore.int(SettingsKey.TUN_MTU) { 0 }
+    var tunIpv6Enabled by dataStore.boolean(SettingsKey.TUN_IPV6_ENABLED) { true }
+    var tunStrictRoute by dataStore.boolean(SettingsKey.TUN_STRICT_ROUTE) { false }
+    var tunBypassPrivateNetwork by dataStore.boolean(SettingsKey.TUN_BYPASS_PRIVATE_NETWORK) { false }
+    var tunAutoRedirect by dataStore.boolean(SettingsKey.TUN_AUTO_REDIRECT) { true }
+    var tunRootBypassDirect by dataStore.boolean(SettingsKey.TUN_ROOT_BYPASS_DIRECT) { false }
+    var tunDisableNftables by dataStore.boolean(SettingsKey.TUN_DISABLE_NFTABLES) { false }
+    var tunOverrideAndroidVpn by dataStore.boolean(SettingsKey.TUN_OVERRIDE_ANDROID_VPN) { false }
+    var tunSharedInterfaces by dataStore.stringSet(SettingsKey.TUN_SHARED_INTERFACES) { emptySet() }
+    var tunBypassRuleSetTags by dataStore.stringSet(SettingsKey.TUN_BYPASS_RULE_SET_TAGS) { emptySet() }
+    var disableAllOverrides by dataStore.boolean(SettingsKey.DISABLE_ALL_OVERRIDES) { false }
+    var customUserAgent by dataStore.string(SettingsKey.CUSTOM_USER_AGENT) { "" }
+    var rootBootScriptEnabled by dataStore.boolean(SettingsKey.ROOT_BOOT_SCRIPT_ENABLED) { false }
+
+    // NaraBox Network Performance Tuning (P1 & P2)
+    var tunStack by dataStore.string(SettingsKey.TUN_STACK) { "" }
+    var tunUdpMapping by dataStore.string(SettingsKey.TUN_UDP_MAPPING) { "" }
+    var tunUdpFiltering by dataStore.string(SettingsKey.TUN_UDP_FILTERING) { "" }
+    var tunUdpTimeout by dataStore.string(SettingsKey.TUN_UDP_TIMEOUT) { "" }
+    var tunUdpNatMax by dataStore.int(SettingsKey.TUN_UDP_NAT_MAX) { 0 }
+    var tunAppendHttpProxy by dataStore.boolean(SettingsKey.TUN_APPEND_HTTP_PROXY) { false }
+
+    var dnsOptimisticEnabled by dataStore.boolean(SettingsKey.DNS_OPTIMISTIC_ENABLED) { false }
+    var dnsOptimisticTimeout by dataStore.string(SettingsKey.DNS_OPTIMISTIC_TIMEOUT) { "3d" }
+    var cacheStoreDns by dataStore.boolean(SettingsKey.CACHE_STORE_DNS) { false }
+    var dnsStrategy by dataStore.string(SettingsKey.DNS_STRATEGY) { "" }
+    var dnsTimeout by dataStore.string(SettingsKey.DNS_TIMEOUT) { "" }
+    var dnsCacheCapacity by dataStore.int(SettingsKey.DNS_CACHE_CAPACITY) { 0 }
+
+    var routeNetworkStrategy by dataStore.string(SettingsKey.ROUTE_NETWORK_STRATEGY) { "" }
+    var routeFallbackDelay by dataStore.string(SettingsKey.ROUTE_FALLBACK_DELAY) { "" }
+    var routeFindProcess by dataStore.string(SettingsKey.ROUTE_FIND_PROCESS) { "" }
+    var routeSniffMode by dataStore.string(SettingsKey.ROUTE_SNIFF_MODE) { "" }
+    var routeSniffTimeout by dataStore.string(SettingsKey.ROUTE_SNIFF_TIMEOUT) { "" }
+
+    var dialerTcpFastOpen by dataStore.boolean(SettingsKey.DIALER_TCP_FAST_OPEN) { false }
+    var dialerTcpMultiPath by dataStore.boolean(SettingsKey.DIALER_TCP_MULTI_PATH) { false }
+    var dialerUdpFragment by dataStore.boolean(SettingsKey.DIALER_UDP_FRAGMENT) { false }
+    var dialerConnectTimeout by dataStore.string(SettingsKey.DIALER_CONNECT_TIMEOUT) { "" }
+    var dialerTcpKeepAliveMode by dataStore.string(SettingsKey.DIALER_TCP_KEEP_ALIVE_MODE) { "" }
+
+    fun resetNetworkTuning() {
+        tunStack = ""
+        tunUdpMapping = ""
+        tunUdpFiltering = ""
+        tunUdpTimeout = ""
+        tunUdpNatMax = 0
+        tunAppendHttpProxy = false
+        dnsOptimisticEnabled = false
+        dnsOptimisticTimeout = "3d"
+        cacheStoreDns = false
+        dnsStrategy = ""
+        dnsTimeout = ""
+        dnsCacheCapacity = 0
+        routeNetworkStrategy = ""
+        routeFallbackDelay = ""
+        routeFindProcess = ""
+        routeSniffMode = ""
+        routeSniffTimeout = ""
+        dialerTcpFastOpen = false
+        dialerTcpMultiPath = false
+        dialerUdpFragment = false
+        dialerConnectTimeout = ""
+        dialerTcpKeepAliveMode = ""
+    }
+
     var privilegeSettingsEnabled by dataStore.boolean(SettingsKey.PRIVILEGE_SETTINGS_ENABLED) { false }
     var privilegeSettingsList by dataStore.stringSet(SettingsKey.PRIVILEGE_SETTINGS_LIST) { emptySet() }
     var privilegeSettingsInterfaceRenameEnabled by dataStore.boolean(
@@ -147,6 +216,7 @@ object Settings {
 
     fun serviceClass(): Class<*> = when (serviceMode) {
         ServiceMode.VPN -> VPNService::class.java
+        ServiceMode.ROOT_TUN -> RootTunService::class.java
         else -> ProxyService::class.java
     }
 
@@ -158,6 +228,12 @@ object Settings {
     }
 
     suspend fun detectServiceMode(): String {
+        if (runMode == ServiceMode.ROOT_TUN) {
+            return ServiceMode.ROOT_TUN
+        }
+        if (!disableAllOverrides) {
+            return ServiceMode.VPN
+        }
         try {
             if (needVPNService()) {
                 return ServiceMode.VPN
