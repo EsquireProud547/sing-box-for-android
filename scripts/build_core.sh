@@ -37,8 +37,8 @@ go tool sing-ffi build experimental/libbox/ffi.json \
 echo "==> Building libboxcore.so (Root TUN standalone binary)"
 mkdir -p "$ANDROID_DIR/app/src/main/jniLibs/arm64-v8a"
 CGO_ENABLED=0 GOOS=android GOARCH=arm64 go build -trimpath -buildvcs=false \
-  -tags "with_gvisor,with_quic,with_wireguard,with_utls,with_clash_api,with_openvpn,with_openconnect,with_tailscale" \
-  -ldflags "-X github.com/sagernet/sing-box/constant.Version=$VERSION -s -w -buildid=" \
+  -tags "with_gvisor,with_quic,with_wireguard,with_utls,with_clash_api,with_openvpn,with_openconnect,with_ikev2,with_sstp,with_usbip,with_tailscale,badlinkname,tfogo_checklinkname0" \
+  -ldflags "-X github.com/sagernet/sing-box/constant.Version=$VERSION -X runtime.godebugDefault=multipathtcp=0,tlssha1=1 -checklinkname=0 -s -w -buildid=" \
   -o "$ANDROID_DIR/app/src/main/jniLibs/arm64-v8a/libboxcore.so" ./cmd/sing-box
 
 echo "Done."

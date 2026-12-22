@@ -53,25 +53,25 @@ object DeclarativePatcher {
                 }
                 rawKey.startsWith("+") && rawKey.length > 1 -> {
                     val targetKey = rawKey.substring(1)
-                    val existing = result[targetKey] as? JsonArray ?: JsonArray(emptyList())
+                    val existing = asJsonArray(result[targetKey])
                     val toPrepend = patchValue as? JsonArray ?: JsonArray(listOf(patchValue))
                     result[targetKey] = JsonArray(toPrepend + existing)
                 }
                 rawKey.endsWith("-start") && rawKey.length > 6 -> {
                     val targetKey = rawKey.removeSuffix("-start")
-                    val existing = result[targetKey] as? JsonArray ?: JsonArray(emptyList())
+                    val existing = asJsonArray(result[targetKey])
                     val toPrepend = patchValue as? JsonArray ?: JsonArray(listOf(patchValue))
                     result[targetKey] = JsonArray(toPrepend + existing)
                 }
                 rawKey.endsWith("+") && rawKey.length > 1 -> {
                     val targetKey = rawKey.dropLast(1)
-                    val existing = result[targetKey] as? JsonArray ?: JsonArray(emptyList())
+                    val existing = asJsonArray(result[targetKey])
                     val toAppend = patchValue as? JsonArray ?: JsonArray(listOf(patchValue))
                     result[targetKey] = JsonArray(existing + toAppend)
                 }
                 rawKey.endsWith("-end") && rawKey.length > 4 -> {
                     val targetKey = rawKey.removeSuffix("-end")
-                    val existing = result[targetKey] as? JsonArray ?: JsonArray(emptyList())
+                    val existing = asJsonArray(result[targetKey])
                     val toAppend = patchValue as? JsonArray ?: JsonArray(listOf(patchValue))
                     result[targetKey] = JsonArray(existing + toAppend)
                 }
@@ -82,6 +82,12 @@ object DeclarativePatcher {
             }
         }
         return JsonObject(result)
+    }
+
+    private fun asJsonArray(element: JsonElement?): JsonArray = when (element) {
+        is JsonArray -> element
+        null, is JsonNull -> JsonArray(emptyList())
+        else -> JsonArray(listOf(element))
     }
 
     private fun mergeValue(key: String, existing: JsonElement?, patchValue: JsonElement): JsonElement {

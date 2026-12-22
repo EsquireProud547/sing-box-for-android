@@ -28,31 +28,48 @@ object ProfileMerger {
         val seenFingerprints = HashMap<String, String>() // fingerprint -> kept tag
         val keptNodeTags = mutableListOf<String>()
         val usedTags = HashSet<String>()
+        val builtInTags = HashSet<String>()
 
         // Preserve base built-in outbounds (direct, block, dns)
         val baseOutbounds = (parsed.first().second["outbounds"] as? JsonArray)
             ?.mapNotNull { it as? JsonObject } ?: emptyList()
+        val existingGroups = baseOutbounds.filter {
+            ((it["type"] as? JsonPrimitive)?.contentOrNull) in groupTypes
+        }
+        val groupTags = existingGroups.mapNotNull {
+            (it["tag"] as? JsonPrimitive)?.contentOrNull
+        }.toSet()
+        usedTags.addAll(groupTags)
+
         for (ob in baseOutbounds) {
             val type = (ob["type"] as? JsonPrimitive)?.contentOrNull ?: continue
             val tag = (ob["tag"] as? JsonPrimitive)?.contentOrNull ?: continue
             if (type in builtInTypes) {
                 mergedOutbounds.add(ob)
                 usedTags.add(tag)
+                builtInTags.add(tag)
             }
         }
 
-        // Collect proxy nodes from all profiles
-        for ((profileName, obj) in parsed) {
+        // Collect proxy nodes from all profiles (two-pass per profile to rewrite detour references)
+        val baseTagRenameMap = HashMap<String, String>()
+        for ((profileIdx, pair) in parsed.withIndex()) {
+            val (profileName, obj) = pair
             val outbounds = (obj["outbounds"] as? JsonArray)
                 ?.mapNotNull { it as? JsonObject } ?: continue
+            val profileTagMap = HashMap<String, String>()
+            val profilePendingNodes = mutableListOf<Pair<String, JsonObject>>()
+
             for (ob in outbounds) {
                 val type = (ob["type"] as? JsonPrimitive)?.contentOrNull ?: continue
                 val originalTag = (ob["tag"] as? JsonPrimitive)?.contentOrNull ?: continue
                 if (type in builtInTypes || type in groupTypes) continue
 
-                if (deduplicate) {
-                    val fp = fingerprint(ob)
-                    if (seenFingerprints.containsKey(fp)) {
+                val fp = if (deduplicate) fingerprint(ob) else null
+                if (fp != null) {
+                    val existingKeptTag = seenFingerprints[fp]
+                    if (existingKeptTag != null) {
+                        profileTagMap[originalTag] = existingKeptTag
                         continue
                     }
                 }
@@ -64,26 +81,35 @@ object ProfileMerger {
                     newTag = "$newTag ($idx)"
                 }
                 usedTags.add(newTag)
+                profileTagMap[originalTag] = newTag
 
-                if (deduplicate) {
-                    seenFingerprints[fingerprint(ob)] = newTag
+                if (fp != null) {
+                    seenFingerprints[fp] = newTag
                 }
 
+                profilePendingNodes.add(newTag to ob)
+                keptNodeTags.add(newTag)
+            }
+
+            if (profileIdx == 0) {
+                baseTagRenameMap.putAll(profileTagMap)
+            }
+
+            for ((newTag, ob) in profilePendingNodes) {
                 val updatedMap = LinkedHashMap<String, JsonElement>(ob)
                 updatedMap["tag"] = JsonPrimitive(newTag)
+                val oldDetour = (ob["detour"] as? JsonPrimitive)?.contentOrNull
+                if (!oldDetour.isNullOrBlank()) {
+                    val remapped = profileTagMap[oldDetour]
+                    if (remapped != null) {
+                        updatedMap["detour"] = JsonPrimitive(remapped)
+                    }
+                }
                 mergedOutbounds.add(JsonObject(updatedMap))
-                keptNodeTags.add(newTag)
             }
         }
 
         // Rebuild base group outbounds (selector / urltest) with merged node tags
-        val existingGroups = baseOutbounds.filter {
-            ((it["type"] as? JsonPrimitive)?.contentOrNull) in groupTypes
-        }
-        val groupTags = existingGroups.mapNotNull {
-            (it["tag"] as? JsonPrimitive)?.contentOrNull
-        }.toSet()
-
         if (existingGroups.isEmpty()) {
             mergedOutbounds.add(
                 0,
@@ -98,12 +124,26 @@ object ProfileMerger {
         } else {
             val rebuiltGroups = existingGroups.map { grp ->
                 val grpMap = LinkedHashMap<String, JsonElement>(grp)
-                val oldMembers = (grp["outbounds"] as? JsonArray)
+                val rawOldMembers = (grp["outbounds"] as? JsonArray)
                     ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
-                    ?.filter { it in groupTags || it == "direct" || it == "block" }
                     ?: emptyList()
-                val newMembers = (oldMembers + keptNodeTags).distinct()
+                val preservedNonNodeMembers = rawOldMembers.filter { it in groupTags || it in builtInTags }
+                val hadProxyNodes = rawOldMembers.any { it !in groupTags && it !in builtInTags }
+                val newMembers = if (hadProxyNodes || preservedNonNodeMembers.isEmpty()) {
+                    (preservedNonNodeMembers + keptNodeTags).distinct()
+                } else {
+                    preservedNonNodeMembers.distinct()
+                }
                 grpMap["outbounds"] = JsonArray(newMembers.map { JsonPrimitive(it) })
+                val oldDefault = (grp["default"] as? JsonPrimitive)?.contentOrNull
+                if (!oldDefault.isNullOrBlank()) {
+                    val remappedDefault = baseTagRenameMap[oldDefault] ?: oldDefault
+                    if (remappedDefault in newMembers) {
+                        grpMap["default"] = JsonPrimitive(remappedDefault)
+                    } else {
+                        grpMap.remove("default")
+                    }
+                }
                 JsonObject(grpMap)
             }
             mergedOutbounds.addAll(0, rebuiltGroups)

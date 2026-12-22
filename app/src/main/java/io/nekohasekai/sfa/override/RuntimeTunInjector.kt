@@ -5,6 +5,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -76,7 +77,6 @@ object RuntimeTunInjector {
         "anytls",
         "ssh",
         "tor",
-        "shadowsocksr",
         "snell",
     )
 
@@ -215,8 +215,10 @@ object RuntimeTunInjector {
                 routeObj["default_network_strategy"] = JsonPrimitive(params.networkStrategy)
                 routeObj["auto_detect_interface"] = JsonPrimitive(true)
                 routeObj.remove("default_interface")
-                if (params.fallbackDelay.isNotBlank()) {
+                if (params.networkStrategy == "fallback" && params.fallbackDelay.isNotBlank()) {
                     routeObj["default_fallback_delay"] = JsonPrimitive(params.fallbackDelay)
+                } else {
+                    routeObj.remove("default_fallback_delay")
                 }
                 routeModified = true
             }
@@ -346,7 +348,9 @@ object RuntimeTunInjector {
             val obj = elem as? JsonObject ?: return@firstNotNullOfOrNull null
             val type = (obj["type"] as? JsonPrimitive)?.contentOrNull
             val port = (obj["listen_port"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull() ?: 0
-            if ((type == "mixed" || type == "http") && port > 0) obj else null
+            val hasUsers = (obj["users"] as? JsonArray)?.isNotEmpty() == true
+            val tlsEnabled = ((obj["tls"] as? JsonObject)?.get("enabled") as? JsonPrimitive)?.booleanOrNull == true
+            if ((type == "mixed" || type == "http") && port > 0 && !hasUsers && !tlsEnabled) obj else null
         }
 
         val host: String
@@ -590,11 +594,25 @@ object RuntimeTunInjector {
     }
 
     private fun filterOutIpv6Cidrs(map: LinkedHashMap<String, JsonElement>, key: String) {
-        val arr = map[key] as? JsonArray ?: return
-        val filtered = arr.filter { elem ->
-            val str = (elem as? JsonPrimitive)?.contentOrNull ?: return@filter true
-            !str.contains(":")
+        when (val elem = map[key]) {
+            is JsonArray -> {
+                val filtered = elem.filter { item ->
+                    val str = (item as? JsonPrimitive)?.contentOrNull ?: return@filter true
+                    !str.contains(":")
+                }
+                if (filtered.isEmpty() && key != "address") {
+                    map.remove(key)
+                } else {
+                    map[key] = JsonArray(filtered)
+                }
+            }
+            is JsonPrimitive -> {
+                val str = elem.contentOrNull
+                if (str != null && str.contains(":")) {
+                    map.remove(key)
+                }
+            }
+            else -> return
         }
-        map[key] = JsonArray(filtered)
     }
 }

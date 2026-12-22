@@ -115,15 +115,20 @@ object YamlJsonCodec {
     }
 
     fun parseConfigToJsonObject(content: String): JsonObject {
-        val trimmed = content.trimStart()
+        val withoutBom = content.removePrefix("\uFEFF")
+        val trimmed = withoutBom.trimStart()
         if (trimmed.isEmpty()) {
             return JsonObject(emptyMap())
         }
-        val element = if (trimmed.startsWith("{")) {
-            val cleaned = stripJsonCommentsAndTrailingCommas(content)
+        val cleaned = if (trimmed.startsWith("{") || trimmed.startsWith("//") || trimmed.startsWith("/*")) {
+            stripJsonCommentsAndTrailingCommas(withoutBom)
+        } else {
+            null
+        }
+        val element = if (cleaned != null && cleaned.trimStart().startsWith("{")) {
             json.parseToJsonElement(cleaned)
         } else {
-            yamlToJsonElement(content)
+            yamlToJsonElement(withoutBom)
         }
         return element as? JsonObject
             ?: error("Configuration root must be a JSON/YAML object")

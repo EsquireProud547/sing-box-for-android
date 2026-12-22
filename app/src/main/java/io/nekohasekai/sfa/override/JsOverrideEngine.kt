@@ -67,6 +67,7 @@ object JsOverrideEngine {
         if (scriptContent.isBlank()) return ScriptMetadata()
         val wrapper = """
             (function() {
+              var console = { log: function(){}, info: function(){}, warn: function(){}, error: function(){}, debug: function(){} };
               try {
                 $scriptContent
                 var opts = {};
@@ -118,9 +119,13 @@ object JsOverrideEngine {
         if (scriptContent.isBlank()) {
             return ScriptExecutionResult(config = config)
         }
-        val configLiteral = JsonObject(config).toString()
-        val userOptsLiteral = userOptionsJson.ifBlank { "{}" }
-        val contextLiteral = YamlJsonCodec.anyToJsonElement(contextMeta).toString()
+        val configJsonString = JsonPrimitive(JsonObject(config).toString()).toString()
+        val sanitizedUserOpts = runCatching {
+            val elem = json.parseToJsonElement(userOptionsJson.ifBlank { "{}" })
+            if (elem is JsonObject) elem.toString() else "{}"
+        }.getOrDefault("{}")
+        val userOptsJsonString = JsonPrimitive(sanitizedUserOpts).toString()
+        val contextJsonString = JsonPrimitive(YamlJsonCodec.anyToJsonElement(contextMeta).toString()).toString()
 
         val wrapper = """
             (function() {
@@ -161,7 +166,7 @@ object JsOverrideEngine {
               }
               try {
                 $scriptContent
-                var __userOpts = $userOptsLiteral;
+                var __userOpts = JSON.parse($userOptsJsonString);
                 if (typeof NARABOX_OPTIONS !== 'undefined' && NARABOX_OPTIONS && typeof NARABOX_OPTIONS === 'object') {
                   Object.assign(NARABOX_OPTIONS, __userOpts);
                 }
@@ -171,8 +176,8 @@ object JsOverrideEngine {
                 if (typeof main !== 'function') {
                   return JSON.stringify({ ok: false, logs: __logs, error: 'Override script must define main(config, ctx)' });
                 }
-                var __cfg = $configLiteral;
-                var __ctx = $contextLiteral;
+                var __cfg = JSON.parse($configJsonString);
+                var __ctx = JSON.parse($contextJsonString);
                 var __res = main(__cfg, __ctx);
                 if (__res === undefined || __res === null) {
                   __res = __cfg;

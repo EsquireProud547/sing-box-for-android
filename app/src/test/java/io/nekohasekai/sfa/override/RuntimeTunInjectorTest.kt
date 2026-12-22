@@ -357,4 +357,40 @@ class RuntimeTunInjectorTest {
         assertEquals(7890, httpProxy["server_port"]!!.jsonPrimitive.int)
         assertEquals(2, vpnOut["inbounds"]!!.jsonArray.size)
     }
+
+    @Test
+    fun `VPN mode skips auth or TLS mixed inbound for http_proxy and strips default_fallback_delay on hybrid`() {
+        val cfg = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            {
+              "inbounds": [
+                { "type": "tun", "tag": "tun-in", "address": ["172.19.0.1/30"], "route_address": "fdfe::/64" },
+                { "type": "mixed", "tag": "auth-in", "listen": "127.0.0.1", "listen_port": 7890, "users": [{"username": "u", "password": "p"}] },
+                { "type": "http", "tag": "tls-in", "listen": "127.0.0.1", "listen_port": 7891, "tls": {"enabled": true} }
+              ],
+              "route": {
+                "default_fallback_delay": "300ms"
+              }
+            }
+            """.trimIndent(),
+        )
+        val out = RuntimeTunInjector.inject(
+            cfg,
+            RuntimeTunParams(
+                runMode = ServiceMode.VPN,
+                ipv6Enabled = false,
+                appendHttpProxy = true,
+                networkStrategy = "hybrid",
+                fallbackDelay = "500ms",
+            ),
+        )
+        val tun = out["inbounds"]!!.jsonArray[0].jsonObject
+        assertNull(tun["route_address"])
+        val httpProxy = tun["platform"]!!.jsonObject["http_proxy"]!!.jsonObject
+        assertEquals(2080, httpProxy["server_port"]!!.jsonPrimitive.int)
+        assertEquals(4, out["inbounds"]!!.jsonArray.size)
+        val route = out["route"]!!.jsonObject
+        assertEquals("hybrid", route["default_network_strategy"]!!.jsonPrimitive.content)
+        assertNull(route["default_fallback_delay"])
+    }
 }

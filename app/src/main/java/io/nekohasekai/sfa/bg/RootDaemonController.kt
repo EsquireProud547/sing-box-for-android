@@ -15,6 +15,7 @@ object RootDaemonController {
     private const val CONFIG_FILE_NAME = "runtime-root.json"
     private const val STDERR_FILE_NAME = "root-stderr.log"
     private const val PID_FILE_NAME = "root-tun.pid"
+    private const val DNS_PRIO_FILE_NAME = "root-tun-dns.prio"
     private const val BOOT_SCRIPT_PATH = "/data/adb/service.d/narabox_start.sh"
 
     private data class DaemonState(
@@ -36,6 +37,8 @@ object RootDaemonController {
     private fun stderrFile(): File = File(filesDir(), STDERR_FILE_NAME)
 
     private fun pidFile(): File = File(filesDir(), PID_FILE_NAME)
+
+    private fun dnsPrioFile(): File = File(filesDir(), DNS_PRIO_FILE_NAME)
 
     private fun commandSockFile(): File = File(filesDir(), "command.sock")
 
@@ -186,6 +189,14 @@ object RootDaemonController {
                 Shell.cmd("kill -KILL ${state.pid}").exec()
             }
         }
+        val dnsPrios = linkedSetOf(8999)
+        runCatching { dnsPrioFile().readText().trim().toIntOrNull() }
+            .getOrNull()
+            ?.takeIf { it in 100..32765 }
+            ?.let { dnsPrios.add(it) }
+        val prioCleanup = dnsPrios.joinToString("; ") { prio ->
+            "ip rule del prio $prio 2>/dev/null || true; ip -6 rule del prio $prio 2>/dev/null || true"
+        }
         Shell.cmd(
             "iptables -w 2 -t nat -D OUTPUT -j narabox-dns-out 2>/dev/null || true; " +
                 "iptables -w 2 -t nat -F narabox-dns-out 2>/dev/null || true; " +
@@ -196,12 +207,12 @@ object RootDaemonController {
                 "ip6tables -w 2 -t filter -D OUTPUT -j narabox-dns-v6blk 2>/dev/null || true; " +
                 "ip6tables -w 2 -t filter -F narabox-dns-v6blk 2>/dev/null || true; " +
                 "ip6tables -w 2 -t filter -X narabox-dns-v6blk 2>/dev/null || true; " +
-                "ip rule del prio 8999 2>/dev/null || true; " +
-                "ip -6 rule del prio 8999 2>/dev/null || true; " +
+                "$prioCleanup; " +
                 "ndc resolver flushdefaultif 2>/dev/null || true",
         ).exec()
         stateFile().delete()
         pidFile().delete()
+        dnsPrioFile().delete()
         configFile().delete()
         commandSockFile().delete()
 
@@ -219,9 +230,13 @@ object RootDaemonController {
             val pkg = Application.application.packageName
             val script = """
                 #!/system/bin/sh
-                until [ "$(getprop sys.boot_completed)" = "1" ]; do sleep 2; done
-                sleep 3
-                am start-foreground-service -n $pkg/io.nekohasekai.sfa.bg.RootTunService
+                until [ "${'$'}(getprop sys.boot_completed)" = "1" ]; do sleep 2; done
+                # Wait for user 0 credential-encrypted storage (FBE unlock) before accessing Room DB/filesDir.
+                until [ -d "/data/user/0/$pkg/files" ] && [ -r "/data/user/0/$pkg/files" ]; do sleep 2; done
+                sleep 2
+                if [ ! -S "/data/user/0/$pkg/files/command.sock" ]; then
+                  am start-foreground-service -n $pkg/io.nekohasekai.sfa.bg.RootTunService
+                fi
             """.trimIndent()
             val res = Shell.cmd(
                 "mkdir -p /data/adb/service.d && printf '%s\\n' ${shellQuote(script)} > ${shellQuote(BOOT_SCRIPT_PATH)} && chmod 755 ${shellQuote(BOOT_SCRIPT_PATH)}",

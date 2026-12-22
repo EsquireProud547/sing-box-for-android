@@ -55,11 +55,23 @@ object OverrideManager {
     }
 
     suspend fun update(item: OverrideItem, content: String? = null): Int {
+        val desiredFile = fileFor(item.id, item.type)
+        val oldPath = item.path
         if (content != null) {
-            val targetFile = if (item.path.isNotBlank()) File(item.path) else fileFor(item.id, item.type)
-            targetFile.parentFile?.mkdirs()
-            targetFile.writeText(content)
-            item.path = targetFile.absolutePath
+            desiredFile.parentFile?.mkdirs()
+            desiredFile.writeText(content)
+            if (oldPath.isNotBlank() && oldPath != desiredFile.absolutePath) {
+                runCatching { File(oldPath).delete() }
+            }
+            item.path = desiredFile.absolutePath
+        } else if (oldPath.isNotBlank() && oldPath != desiredFile.absolutePath) {
+            val oldFile = File(oldPath)
+            if (oldFile.exists()) {
+                desiredFile.parentFile?.mkdirs()
+                if (oldFile.renameTo(desiredFile)) {
+                    item.path = desiredFile.absolutePath
+                }
+            }
         }
         val res = dao().update(item)
         notifyChanged()

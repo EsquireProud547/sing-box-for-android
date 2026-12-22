@@ -3,12 +3,22 @@ package io.nekohasekai.sfa.utils
 import io.nekohasekai.libbox.newHTTPClient
 import io.nekohasekai.libbox.version
 import io.nekohasekai.sfa.Application
+import io.nekohasekai.sfa.database.ProfileManager
 import io.nekohasekai.sfa.database.Settings
+import io.nekohasekai.sfa.override.YamlJsonCodec
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
+import java.io.ByteArrayOutputStream
 import java.io.Closeable
+import java.io.File
 import java.net.HttpURLConnection
 import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.URL
+import java.nio.charset.StandardCharsets
 import java.util.Locale
 
 data class SubscriptionUserInfo(
@@ -25,6 +35,8 @@ data class HttpFetchResult(
 
 class HTTPClient : Closeable {
     companion object {
+        private const val DEFAULT_MAX_BYTES = 16 * 1024 * 1024
+        private const val MAX_REDIRECTS = 5
         private val coreVersion by lazy { version() }
 
         val defaultUserAgent: String
@@ -61,15 +73,54 @@ class HTTPClient : Closeable {
             if (upload < 0 && download < 0 && total < 0 && expire < 0) return null
             return SubscriptionUserInfo(upload, download, total, expire)
         }
+
+        private fun resolveLocalProxyPort(explicitPort: Int?): Int {
+            if (explicitPort != null && explicitPort in 1..65535) {
+                return explicitPort
+            }
+            val candidateFiles = buildList {
+                add(File(Application.application.filesDir, "runtime-root.json"))
+                val selectedId = Settings.selectedProfile
+                if (selectedId != -1L) {
+                    runCatching { ProfileManager.getBlocking(selectedId) }
+                        .getOrNull()
+                        ?.typed
+                        ?.path
+                        ?.takeIf { it.isNotBlank() }
+                        ?.let { add(File(it)) }
+                }
+            }
+            for (file in candidateFiles) {
+                if (!file.exists()) continue
+                val port = runCatching {
+                    val obj = YamlJsonCodec.parseConfigToJsonObject(file.readText())
+                    val inbounds = obj["inbounds"] as? JsonArray ?: return@runCatching null
+                    inbounds.firstNotNullOfOrNull { elem ->
+                        val inb = elem as? JsonObject ?: return@firstNotNullOfOrNull null
+                        val type = (inb["type"] as? JsonPrimitive)?.contentOrNull
+                        val listenPort = (inb["listen_port"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull() ?: 0
+                        val hasUsers = (inb["users"] as? JsonArray)?.isNotEmpty() == true
+                        val tlsEnabled = ((inb["tls"] as? JsonObject)?.get("enabled") as? JsonPrimitive)?.booleanOrNull == true
+                        if ((type == "mixed" || type == "http") && listenPort in 1..65535 && !hasUsers && !tlsEnabled) {
+                            listenPort
+                        } else {
+                            null
+                        }
+                    }
+                }.getOrNull()
+                if (port != null) return port
+            }
+            return 2080
+        }
     }
 
-    private val client = checkNotNull(newHTTPClient())
-
-    init {
-        client.modernTLS()
+    private val libboxClientLazy = lazy {
+        checkNotNull(newHTTPClient()).apply {
+            modernTLS()
+        }
     }
 
-    fun getString(url: String): String = checkNotNull(client.newRequest()).use { request ->
+    fun getString(url: String): String = checkNotNull(libboxClientLazy.value.newRequest()).use { request ->
         request.setUserAgent(userAgent)
         request.setURL(url)
         checkNotNull(request.execute()).use { it.getContent() }
@@ -79,40 +130,78 @@ class HTTPClient : Closeable {
         url: String,
         customUserAgent: String? = null,
         useProxy: Boolean = false,
-        proxyPort: Int = 2080,
+        proxyPort: Int? = null,
+        maxBytes: Int = DEFAULT_MAX_BYTES,
     ): HttpFetchResult {
         val ua = customUserAgent?.takeIf { it.isNotBlank() } ?: userAgent
-        val parsedUrl = URL(url)
-        val connection = if (useProxy) {
-            val proxy = Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", proxyPort))
-            parsedUrl.openConnection(proxy) as HttpURLConnection
+        val effectiveProxy = if (useProxy) {
+            val port = resolveLocalProxyPort(proxyPort)
+            Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", port))
         } else {
-            parsedUrl.openConnection() as HttpURLConnection
+            null
         }
-        return try {
-            connection.connectTimeout = 15_000
-            connection.readTimeout = 20_000
-            connection.instanceFollowRedirects = true
-            connection.setRequestProperty("User-Agent", ua)
-            connection.connect()
-            val code = connection.responseCode
-            val stream = if (code in 200..299) connection.inputStream else connection.errorStream
-            val body = stream?.bufferedReader()?.use { it.readText() } ?: ""
-            if (code !in 200..299) {
-                error("HTTP $code: ${body.take(200)}")
+
+        var currentUrl = URL(url)
+        var redirects = 0
+        while (true) {
+            val connection = if (effectiveProxy != null) {
+                currentUrl.openConnection(effectiveProxy) as HttpURLConnection
+            } else {
+                currentUrl.openConnection() as HttpURLConnection
             }
-            val headerVal = connection.getHeaderField("subscription-userinfo")
-                ?: connection.getHeaderField("Subscription-Userinfo")
-            HttpFetchResult(
-                body = body,
-                userInfo = parseSubscriptionUserInfo(headerVal),
-            )
-        } finally {
-            connection.disconnect()
+            try {
+                connection.connectTimeout = 15_000
+                connection.readTimeout = 20_000
+                connection.instanceFollowRedirects = false
+                connection.setRequestProperty("User-Agent", ua)
+                connection.connect()
+                val code = connection.responseCode
+                if (code in listOf(301, 302, 303, 307, 308)) {
+                    val location = connection.getHeaderField("Location")
+                        ?: error("HTTP $code redirect missing Location header")
+                    if (redirects >= MAX_REDIRECTS) {
+                        error("Too many HTTP redirects (>$MAX_REDIRECTS)")
+                    }
+                    redirects++
+                    currentUrl = URL(currentUrl, location)
+                    continue
+                }
+                val stream = if (code in 200..299) connection.inputStream else connection.errorStream
+                val body = stream?.use { readStreamLimited(it, maxBytes) } ?: ""
+                if (code !in 200..299) {
+                    error("HTTP $code: ${body.take(200)}")
+                }
+                val headerVal = connection.getHeaderField("subscription-userinfo")
+                    ?: connection.getHeaderField("Subscription-Userinfo")
+                return HttpFetchResult(
+                    body = body,
+                    userInfo = parseSubscriptionUserInfo(headerVal),
+                )
+            } finally {
+                connection.disconnect()
+            }
         }
     }
 
+    private fun readStreamLimited(stream: java.io.InputStream, maxBytes: Int): String {
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        var total = 0
+        while (true) {
+            val read = stream.read(buf)
+            if (read < 0) break
+            total += read
+            if (total > maxBytes) {
+                throw IllegalArgumentException("Response exceeds maximum size limit ($maxBytes bytes)")
+            }
+            out.write(buf, 0, read)
+        }
+        return String(out.toByteArray(), StandardCharsets.UTF_8)
+    }
+
     override fun close() {
-        client.use { it.goClose() }
+        if (libboxClientLazy.isInitialized()) {
+            libboxClientLazy.value.use { it.goClose() }
+        }
     }
 }

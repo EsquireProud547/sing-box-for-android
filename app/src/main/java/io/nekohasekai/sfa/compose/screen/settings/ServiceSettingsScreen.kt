@@ -142,12 +142,12 @@ fun ServiceSettingsScreen(
                 BoxService.stop()
                 if (serviceConnection != null) {
                     var waited = 0L
-                    while (waited < 4_000L && serviceConnection.status != Status.Stopped) {
+                    while (waited < 6_000L && serviceConnection.status != Status.Stopped) {
                         delay(150L)
                         waited += 150L
                     }
                 } else {
-                    delay(800L)
+                    delay(1_500L)
                 }
             }
             runMode = targetMode
@@ -724,7 +724,16 @@ fun ServiceSettingsScreen(
             confirmButton = {
                 TextButton(
                     onClick = {
-                        val parsed = if (selectedPreset >= 0) selectedPreset else (mtuInput.toIntOrNull() ?: 0)
+                        val parsed = if (selectedPreset >= 0) {
+                            selectedPreset
+                        } else {
+                            val custom = mtuInput.toIntOrNull()
+                            if (custom == null || custom !in 1280..65535) {
+                                Toast.makeText(context, "MTU must be between 1280 and 65535", Toast.LENGTH_SHORT).show()
+                                return@TextButton
+                            }
+                            custom
+                        }
                         tunMtu = parsed
                         showMtuDialog = false
                         scope.launch(Dispatchers.IO) {

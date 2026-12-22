@@ -46,6 +46,8 @@ object ProfileManager {
 
     suspend fun get(id: Long): Profile? = instance.profileDao().get(id)
 
+    fun getBlocking(id: Long): Profile? = instance.profileDao().get(id)
+
     suspend fun create(profile: Profile, andSelect: Boolean = false): Profile {
         profile.id = instance.profileDao().insert(profile)
         if (andSelect) {

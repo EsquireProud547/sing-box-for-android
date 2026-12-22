@@ -28,6 +28,13 @@ class YamlJsonCodecTest {
     }
 
     @Test
+    fun `parseConfigToJsonObject handles UTF-8 BOM and leading comments in JSONC`() {
+        val raw = "\uFEFF// header comment\n/* block */\n{ \"log\": { \"level\": \"debug\", } }"
+        val obj = YamlJsonCodec.parseConfigToJsonObject(raw)
+        assertEquals("debug", obj["log"]?.jsonObject?.get("level")?.jsonPrimitive?.content)
+    }
+
+    @Test
     fun `parseConfigToJsonObject parses YAML into JsonObject`() {
         val yaml = """
             log:

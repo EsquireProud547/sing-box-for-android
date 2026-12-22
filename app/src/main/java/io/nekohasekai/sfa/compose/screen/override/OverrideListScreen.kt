@@ -240,8 +240,9 @@ fun OverrideListScreen(
                                 disableAll = checked
                                 scope.launch(Dispatchers.IO) {
                                     Settings.disableAllOverrides = checked
+                                    Settings.rebuildServiceMode()
                                     withContext(Dispatchers.Main) {
-                                        notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload)
+                                        notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Restart)
                                     }
                                 }
                             },
@@ -564,7 +565,9 @@ fun OverrideListScreen(
                         errorText = null
                         scope.launch(Dispatchers.IO) {
                             val res = runCatching {
-                                HTTPClient().use { it.getWithHeaders(trimmed).body }
+                                HTTPClient().use {
+                                    it.getWithHeaders(trimmed, maxBytes = MAX_OVERRIDE_IMPORT_BYTES).body
+                                }
                             }
                             withContext(Dispatchers.Main) {
                                 isLoading = false

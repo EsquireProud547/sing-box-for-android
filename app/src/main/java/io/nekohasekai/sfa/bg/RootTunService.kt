@@ -23,10 +23,16 @@ import io.nekohasekai.sfa.database.Settings
 import io.nekohasekai.sfa.override.ConfigCompiler
 import io.nekohasekai.sfa.override.OverrideEntry
 import io.nekohasekai.sfa.override.RuntimeTunParams
-import kotlinx.coroutines.DelicateCoroutinesApi
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.GlobalScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 
@@ -38,6 +44,10 @@ class RootTunService : Service() {
     private val status = MutableLiveData(Status.Stopped)
     private val binder = ServiceBinder(status)
     private val notification = ServiceNotification(status, this)
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val lifecycleMutex = Mutex()
+    @Volatile
+    private var startJob: Job? = null
     private var receiverRegistered = false
     private var lastProfileName = ""
 
@@ -56,10 +66,12 @@ class RootTunService : Service() {
         notification.show(lastProfileName, R.string.status_starting)
         registerReceiversIfNeeded()
 
-        @OptIn(DelicateCoroutinesApi::class)
-        GlobalScope.launch(Dispatchers.IO) {
-            Settings.startedByUser = true
-            startInternal()
+        startJob = serviceScope.launch {
+            lifecycleMutex.withLock {
+                if (!isActive || status.value != Status.Starting) return@withLock
+                Settings.startedByUser = true
+                startInternal()
+            }
         }
         return START_NOT_STICKY
     }
@@ -67,14 +79,9 @@ class RootTunService : Service() {
     override fun onBind(intent: Intent): IBinder {
         registerReceiversIfNeeded()
         if (status.value == Status.Stopped) {
-            @OptIn(DelicateCoroutinesApi::class)
-            GlobalScope.launch(Dispatchers.IO) {
-                if (RootDaemonController.probeRunning()) {
+            serviceScope.launch {
+                if (RootDaemonController.probeRunning() && status.value == Status.Stopped) {
                     status.postValue(Status.Started)
-                    withContext(Dispatchers.Main) {
-                        notification.show(lastProfileName.ifBlank { "NaraBox" }, R.string.status_started)
-                    }
-                    notification.start()
                 }
             }
         }
@@ -86,6 +93,8 @@ class RootTunService : Service() {
             runCatching { unregisterReceiver(receiver) }
             receiverRegistered = false
         }
+        runCatching { notification.close() }
+        serviceScope.cancel()
         binder.close()
         super.onDestroy()
     }
@@ -188,6 +197,10 @@ class RootTunService : Service() {
             stopAndAlert(Alert.StartService, startRes.exceptionOrNull()?.message)
             return
         }
+        if (status.value != Status.Starting) {
+            RootDaemonController.stop()
+            return
+        }
 
         status.postValue(Status.Started)
         withContext(Dispatchers.Main) {
@@ -196,31 +209,32 @@ class RootTunService : Service() {
         notification.start()
     }
 
-    @OptIn(DelicateCoroutinesApi::class)
     private fun reloadService() {
         if (status.value != Status.Started) return
-        GlobalScope.launch(Dispatchers.IO) {
-            val compileResult = compileActiveProfile()
-            val (profileName, compiledJson) = compileResult.getOrElse { err ->
-                Log.e(TAG, "Reload compile failed: ${err.message}")
-                binder.broadcast { it.onServiceAlert(Alert.CreateService.ordinal, err.message) }
-                return@launch
-            }
-            lastProfileName = profileName
-            val reloadRes = RootDaemonController.reload(compiledJson)
-            if (reloadRes.isFailure) {
-                val msg = reloadRes.exceptionOrNull()?.message
-                Log.e(TAG, "Reload failed: $msg")
-                binder.broadcast { it.onServiceAlert(Alert.StartService.ordinal, msg) }
-            } else {
-                withContext(Dispatchers.Main) {
-                    notification.show(lastProfileName, R.string.status_started)
+        serviceScope.launch {
+            lifecycleMutex.withLock {
+                if (status.value != Status.Started) return@withLock
+                val compileResult = compileActiveProfile()
+                val (profileName, compiledJson) = compileResult.getOrElse { err ->
+                    Log.e(TAG, "Reload compile failed: ${err.message}")
+                    binder.broadcast { it.onServiceAlert(Alert.CreateService.ordinal, err.message) }
+                    return@withLock
+                }
+                lastProfileName = profileName
+                val reloadRes = RootDaemonController.reload(compiledJson)
+                if (reloadRes.isFailure) {
+                    val msg = reloadRes.exceptionOrNull()?.message
+                    Log.e(TAG, "Reload failed: $msg")
+                    binder.broadcast { it.onServiceAlert(Alert.StartService.ordinal, msg) }
+                } else {
+                    withContext(Dispatchers.Main) {
+                        notification.show(lastProfileName, R.string.status_started)
+                    }
                 }
             }
         }
     }
 
-    @OptIn(DelicateCoroutinesApi::class)
     private fun stopService() {
         if (status.value != Status.Started && status.value != Status.Starting) return
         status.value = Status.Stopping
@@ -229,13 +243,18 @@ class RootTunService : Service() {
             receiverRegistered = false
         }
         notification.close()
-        GlobalScope.launch(Dispatchers.IO) {
-            RootDaemonController.stop()
-            Settings.startedByUser = false
-            Settings.dataStore.flush()
-            withContext(Dispatchers.Main) {
-                status.value = Status.Stopped
-                stopSelf()
+        val pendingStart = startJob
+        startJob = null
+        serviceScope.launch {
+            pendingStart?.cancelAndJoin()
+            lifecycleMutex.withLock {
+                RootDaemonController.stop()
+                Settings.startedByUser = false
+                Settings.dataStore.flush()
+                withContext(Dispatchers.Main) {
+                    status.value = Status.Stopped
+                    stopSelf()
+                }
             }
         }
     }

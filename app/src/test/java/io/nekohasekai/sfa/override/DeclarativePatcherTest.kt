@@ -73,4 +73,29 @@ class DeclarativePatcherTest {
         assertEquals("direct", rules[2].jsonObject["outbound"]!!.jsonPrimitive.content)
         assertFalse(result["route"]!!.jsonObject.containsKey("-nonexistent"))
     }
+
+    @Test
+    fun `prepend and append preserve existing single-value Listable fields`() {
+        val base = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            {
+              "inbounds": [
+                { "type": "tun", "tag": "tun-in", "address": "172.19.0.1/30" }
+              ]
+            }
+            """.trimIndent(),
+        )
+        val patch = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            inbounds:
+              - tag: tun-in
+                address+:
+                  - "fdfe:dcba:9876::1/126"
+            """.trimIndent(),
+        )
+        val result = DeclarativePatcher.applyPatch(base, patch)
+        val addrs = result["inbounds"]!!.jsonArray[0].jsonObject["address"]!!.jsonArray
+            .map { it.jsonPrimitive.content }
+        assertEquals(listOf("172.19.0.1/30", "fdfe:dcba:9876::1/126"), addrs)
+    }
 }

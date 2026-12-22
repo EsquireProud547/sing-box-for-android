@@ -991,6 +991,7 @@ class MainActivity :
                     NavHost(
                         navController = navController,
                         serviceStatus = currentServiceStatus,
+                        serviceConnection = connection,
                         showStartFab = showStartFab,
                         showStatusBar = showStatusBar,
                         newProfileArgs = newProfileArgs,
