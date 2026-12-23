@@ -58,6 +58,9 @@ class RuntimeTunInjectorTest {
         assertEquals(listOf("wlan0"), tun["include_interface"]!!.jsonArray.map { it.jsonPrimitive.content })
         assertEquals(listOf("172.19.0.1/30"), tun["address"]!!.jsonArray.map { it.jsonPrimitive.content })
         assertTrue(tun["route_exclude_address"]!!.jsonArray.any { it.jsonPrimitive.content == "192.168.0.0/16" })
+        val excludeCidrs = tun["route_exclude_address"]!!.jsonArray.map { it.jsonPrimitive.content }
+        assertFalse("loopback route makes VpnService.Builder throw Bad address", excludeCidrs.contains("127.0.0.0/8"))
+        assertFalse("loopback route makes VpnService.Builder throw Bad address", excludeCidrs.contains("::1/128"))
         assertEquals(listOf("com.tencent.mm"), tun["exclude_package"]!!.jsonArray.map { it.jsonPrimitive.content })
         assertNull(out["route"]?.jsonObject?.get("default_mark"))
     }

@@ -75,18 +75,18 @@ class VPNService :
 
         val inet4Address = options.inet4Address
         for (address in inet4Address) {
-            builder.addAddress(address.address, address.prefix)
+            builder.tryAddAddress(address)
         }
 
         val inet6Address = options.inet6Address
         for (address in inet6Address) {
-            builder.addAddress(address.address, address.prefix)
+            builder.tryAddAddress(address)
         }
 
         if (options.autoRoute) {
             if (options.dnsMode != DNSModeDisabled) {
                 for (dnsServer in options.dnsServerAddress) {
-                    builder.addDnsServer(dnsServer)
+                    builder.tryAddDnsServer(dnsServer)
                 }
             }
 
@@ -94,7 +94,7 @@ class VPNService :
                 val inet4RouteAddress = options.inet4RouteAddress
                 if (inet4RouteAddress.isNotEmpty()) {
                     for (address in inet4RouteAddress) {
-                        builder.addRoute(address.toIpPrefix())
+                        builder.tryAddRoute(address)
                     }
                 } else if (inet4Address.isNotEmpty()) {
                     builder.addRoute("0.0.0.0", 0)
@@ -103,26 +103,26 @@ class VPNService :
                 val inet6RouteAddress = options.inet6RouteAddress
                 if (inet6RouteAddress.isNotEmpty()) {
                     for (address in inet6RouteAddress) {
-                        builder.addRoute(address.toIpPrefix())
+                        builder.tryAddRoute(address)
                     }
                 } else if (inet6Address.isNotEmpty()) {
                     builder.addRoute("::", 0)
                 }
 
                 for (address in options.inet4RouteExcludeAddress) {
-                    builder.excludeRoute(address.toIpPrefix())
+                    builder.tryAddRoute(address, exclude = true)
                 }
 
                 for (address in options.inet6RouteExcludeAddress) {
-                    builder.excludeRoute(address.toIpPrefix())
+                    builder.tryAddRoute(address, exclude = true)
                 }
             } else {
                 for (address in options.inet4RouteRange) {
-                    builder.addRoute(address.address, address.prefix)
+                    builder.tryAddRouteLegacy(address)
                 }
 
                 for (address in options.inet6RouteRange) {
-                    builder.addRoute(address.address, address.prefix)
+                    builder.tryAddRouteLegacy(address)
                 }
             }
 
@@ -170,6 +170,43 @@ class VPNService :
 
     @RequiresApi(Build.VERSION_CODES.TIRAMISU)
     private fun RoutePrefix.toIpPrefix() = IpPrefix(InetAddress.getByName(address), prefix)
+
+    // VpnService.Builder throws IllegalArgumentException("Bad address") for loopback/any
+    // addresses or invalid prefixes. Skip offending entries with a log instead of aborting
+    // the whole VPN start (e.g. a profile route_exclude_address containing 127.0.0.0/8).
+    private fun VpnService.Builder.tryAddAddress(address: RoutePrefix) {
+        try {
+            addAddress(address.address, address.prefix)
+        } catch (e: IllegalArgumentException) {
+            Log.w(TAG, "skip invalid tun address ${address.address}/${address.prefix}: ${e.message}")
+        }
+    }
+
+    private fun VpnService.Builder.tryAddDnsServer(dnsServer: String) {
+        try {
+            addDnsServer(dnsServer)
+        } catch (e: IllegalArgumentException) {
+            Log.w(TAG, "skip invalid tun dns server $dnsServer: ${e.message}")
+        }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
+    private fun VpnService.Builder.tryAddRoute(address: RoutePrefix, exclude: Boolean = false) {
+        try {
+            val prefix = address.toIpPrefix()
+            if (exclude) excludeRoute(prefix) else addRoute(prefix)
+        } catch (e: IllegalArgumentException) {
+            Log.w(TAG, "skip invalid tun route ${address.address}/${address.prefix}: ${e.message}")
+        }
+    }
+
+    private fun VpnService.Builder.tryAddRouteLegacy(address: RoutePrefix) {
+        try {
+            addRoute(address.address, address.prefix)
+        } catch (e: IllegalArgumentException) {
+            Log.w(TAG, "skip invalid tun route ${address.address}/${address.prefix}: ${e.message}")
+        }
+    }
 
     override fun sendNotification(notification: Notification) = service.sendNotification(notification)
 

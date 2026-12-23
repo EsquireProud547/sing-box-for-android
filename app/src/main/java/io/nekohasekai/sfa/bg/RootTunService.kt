@@ -68,7 +68,9 @@ class RootTunService : Service() {
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             when (intent.action) {
-                Action.SERVICE_CLOSE -> stopService()
+                Action.SERVICE_CLOSE -> {
+                    if (!intent.getBooleanExtra(Action.EXTRA_SKIP_ROOT, false)) stopService()
+                }
                 Action.SERVICE_RELOAD -> reloadService()
             }
         }
@@ -238,7 +240,8 @@ class RootTunService : Service() {
         }
 
         // Ensure any Android VpnService / NORMAL libbox service is stopped before kernel TUN comes up.
-        BoxService.stop()
+        // Use the box-only broadcast so this service does not receive SERVICE_CLOSE and cancel its own start.
+        BoxService.stopBoxOnly()
         ServiceTransitions.awaitLibboxStopped(4_000L)
 
         val startRes = RootDaemonController.start(compiledJson = compiledJson)

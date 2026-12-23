@@ -86,6 +86,15 @@ class BoxService(private val service: Service, private val platformInterface: Pl
             )
         }
 
+        /** Stops only the libbox foreground service; RootTunService ignores this broadcast. */
+        fun stopBoxOnly() {
+            Application.application.sendBroadcast(
+                Intent(Action.SERVICE_CLOSE).setPackage(
+                    Application.application.packageName,
+                ).putExtra(Action.EXTRA_SKIP_ROOT, true),
+            )
+        }
+
         fun reload() {
             if (Settings.serviceMode == ServiceMode.ROOT_TUN) {
                 Application.application.sendBroadcast(
