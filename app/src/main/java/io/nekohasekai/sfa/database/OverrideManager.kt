@@ -47,9 +47,16 @@ object OverrideManager {
         item.userOrder = nextOrder()
         item.id = dao().insert(item)
         val file = fileFor(item.id, item.type)
-        file.writeText(content)
-        item.path = file.absolutePath
-        dao().update(item)
+        try {
+            file.parentFile?.mkdirs()
+            file.writeText(content)
+            item.path = file.absolutePath
+            dao().update(item)
+        } catch (e: Throwable) {
+            runCatching { file.delete() }
+            runCatching { dao().delete(item) }
+            throw e
+        }
         notifyChanged()
         return item
     }

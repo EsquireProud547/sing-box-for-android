@@ -137,13 +137,28 @@ object RootDaemonController {
             val pid = launchRes.out.firstOrNull()?.trim()?.toIntOrNull()
                 ?: error("Failed to capture narabox-root PID")
 
-            val ticks = readStartTimeTicks(pid) ?: 0L
-            val state = DaemonState(pid, ticks)
+            var ticks = readStartTimeTicks(pid) ?: 0L
+            var state = DaemonState(pid, ticks)
             writeState(state)
 
             val deadline = System.currentTimeMillis() + 15_000L
             while (System.currentTimeMillis() < deadline) {
+                if (ticks == 0L) {
+                    val refreshed = readStartTimeTicks(pid)
+                    if (refreshed != null && refreshed != 0L) {
+                        ticks = refreshed
+                        state = DaemonState(pid, ticks)
+                        writeState(state)
+                    }
+                }
                 if (isCommandSocketReady()) {
+                    if (ticks == 0L) {
+                        val refreshed = readStartTimeTicks(pid)
+                        if (refreshed != null && refreshed != 0L) {
+                            state = DaemonState(pid, refreshed)
+                            writeState(state)
+                        }
+                    }
                     return@withContext Result.success(Unit)
                 }
                 val alive = if (ticks != 0L) isProcessAlive(state) else readStartTimeTicks(pid) != null
@@ -171,7 +186,13 @@ object RootDaemonController {
                 error("Root TUN daemon process is gone")
             }
             val cfg = configFile()
-            cfg.writeText(compiledJson)
+            val tmpCfg = File(cfg.parentFile, "$CONFIG_FILE_NAME.tmp")
+            tmpCfg.writeText(compiledJson)
+            Shell.cmd("chmod 600 ${shellQuote(tmpCfg.absolutePath)}").exec()
+            if (!tmpCfg.renameTo(cfg)) {
+                tmpCfg.delete()
+                error("Failed to atomically replace runtime config")
+            }
             val res = Shell.cmd("kill -HUP ${state.pid}").exec()
             if (!res.isSuccess) {
                 error("Failed to signal SIGHUP: ${res.err.joinToString("\n")}")
@@ -196,7 +217,7 @@ object RootDaemonController {
                 Shell.cmd("kill -KILL ${state.pid}").exec()
             }
         }
-        val dnsPrios = linkedSetOf(8999)
+        val dnsPrios = linkedSetOf<Int>()
         runCatching { dnsPrioFile().readText().trim().toIntOrNull() }
             .getOrNull()
             ?.takeIf { it in 100..32765 }
@@ -204,6 +225,7 @@ object RootDaemonController {
         val prioCleanup = dnsPrios.joinToString("; ") { prio ->
             "ip rule del prio $prio 2>/dev/null || true; ip -6 rule del prio $prio 2>/dev/null || true"
         }
+        val prioSuffix = if (prioCleanup.isNotEmpty()) "$prioCleanup; " else ""
         Shell.cmd(
             "iptables -w 2 -t nat -D OUTPUT -j narabox-dns-out 2>/dev/null || true; " +
                 "iptables -w 2 -t nat -F narabox-dns-out 2>/dev/null || true; " +
@@ -214,7 +236,7 @@ object RootDaemonController {
                 "ip6tables -w 2 -t filter -D OUTPUT -j narabox-dns-v6blk 2>/dev/null || true; " +
                 "ip6tables -w 2 -t filter -F narabox-dns-v6blk 2>/dev/null || true; " +
                 "ip6tables -w 2 -t filter -X narabox-dns-v6blk 2>/dev/null || true; " +
-                "$prioCleanup; " +
+                prioSuffix +
                 "ndc resolver flushdefaultif 2>/dev/null || true",
         ).exec()
         stateFile().delete()
