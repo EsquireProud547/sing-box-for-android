@@ -68,6 +68,7 @@ import io.nekohasekai.sfa.bg.BoxService
 import io.nekohasekai.sfa.bg.RootClient
 import io.nekohasekai.sfa.bg.RootDaemonController
 import io.nekohasekai.sfa.bg.ServiceConnection
+import io.nekohasekai.sfa.bg.ServiceTransitions
 import io.nekohasekai.sfa.compose.base.UiEvent
 import io.nekohasekai.sfa.compose.base.rememberApplyServiceChangeNotifier
 import io.nekohasekai.sfa.compose.topbar.LocalScaffoldPadding
@@ -160,17 +161,10 @@ fun ServiceSettingsScreen(
                 return@launch
             }
             val wasRunning = serviceStatus == Status.Started || serviceStatus == Status.Starting
-            if (wasRunning) {
-                BoxService.stop()
-                if (serviceConnection != null) {
-                    var waited = 0L
-                    while (waited < 6_000L && serviceConnection.status != Status.Stopped) {
-                        delay(150L)
-                        waited += 150L
-                    }
-                } else {
-                    delay(1_500L)
-                }
+            // Synchronously stop the old mode (root daemon + iptables cleanup + libbox CommandServer)
+            // and await its completion before starting the target mode.
+            withContext(Dispatchers.IO) {
+                ServiceTransitions.prepareForSwitch(wasRunning)
             }
             runMode = targetMode
             withContext(Dispatchers.IO) {

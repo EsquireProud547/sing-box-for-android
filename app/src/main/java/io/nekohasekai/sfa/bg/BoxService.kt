@@ -70,6 +70,9 @@ class BoxService(private val service: Service, private val platformInterface: Pl
             Settings.dataStore.initialize()
             withContext(Dispatchers.IO) {
                 Settings.rebuildServiceMode()
+                if (Settings.serviceMode != ServiceMode.ROOT_TUN) {
+                    ServiceTransitions.prepareNonRootStart()
+                }
             }
             val intent = Intent(Application.application, Settings.serviceClass())
             ContextCompat.startForegroundService(Application.application, intent)
@@ -207,13 +210,20 @@ class BoxService(private val service: Service, private val platformInterface: Pl
                 }
             }
 
+            if (status.value != Status.Starting) {
+                // Stopped/cancelled while startOrReloadService was in flight: close and do not resurrect.
+                closeCommandServer()
+                return
+            }
             status.postValue(Status.Started)
             withContext(Dispatchers.Main) {
                 notification.show(lastProfileName, R.string.status_started)
             }
             notification.start()
         } catch (e: Exception) {
-            stopAndAlert(Alert.StartService, e.message)
+            if (status.value != Status.Stopping && status.value != Status.Stopped) {
+                stopAndAlert(Alert.StartService, e.message)
+            }
             return
         }
     }
@@ -315,7 +325,7 @@ class BoxService(private val service: Service, private val platformInterface: Pl
 
     @OptIn(DelicateCoroutinesApi::class)
     private fun stopService() {
-        if (status.value != Status.Started) return
+        if (status.value != Status.Started && status.value != Status.Starting) return
         status.value = Status.Stopping
         if (receiverRegistered) {
             service.unregisterReceiver(receiver)
@@ -423,7 +433,13 @@ class BoxService(private val service: Service, private val platformInterface: Pl
                 Application.application.setupLibbox()
                 startCommandServer()
             } catch (e: Exception) {
-                stopAndAlert(Alert.StartCommandServer, e.message)
+                if (status.value != Status.Stopping && status.value != Status.Stopped) {
+                    stopAndAlert(Alert.StartCommandServer, e.message)
+                }
+                return@launch
+            }
+            if (status.value != Status.Starting) {
+                closeCommandServer()
                 return@launch
             }
             startService()
@@ -511,7 +527,8 @@ class BoxService(private val service: Service, private val platformInterface: Pl
             OverrideEntry(item, OverrideManager.readContent(item))
         }
         val fullParams = RuntimeTunParams(
-            runMode = if (Settings.serviceMode == ServiceMode.NORMAL) ServiceMode.NORMAL else ServiceMode.VPN,
+            // Use the concrete service type as ground truth rather than global DataStore state.
+            runMode = if (service is VPNService) ServiceMode.VPN else ServiceMode.NORMAL,
             mtu = Settings.tunMtu,
             ipv6Enabled = Settings.tunIpv6Enabled,
             strictRoute = Settings.tunStrictRoute,

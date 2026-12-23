@@ -82,6 +82,10 @@ class RootTunService : Service() {
         startJob = serviceScope.launch {
             lifecycleMutex.withLock {
                 if (!isActive || status.value != Status.Starting) return@withLock
+                // Keep DataStore mode flags aligned even when launched directly (e.g. boot script),
+                // so ServiceConnection, BoxService.reload(), and UI target RootTunService.
+                Settings.runMode = ServiceMode.ROOT_TUN
+                Settings.serviceMode = ServiceMode.ROOT_TUN
                 Settings.startedByUser = true
                 startInternal()
             }
@@ -228,6 +232,10 @@ class RootTunService : Service() {
         withContext(Dispatchers.Main) {
             notification.show(lastProfileName, R.string.status_starting)
         }
+
+        // Ensure any Android VpnService / NORMAL libbox service is stopped before kernel TUN comes up.
+        BoxService.stop()
+        ServiceTransitions.awaitLibboxStopped(4_000L)
 
         val startRes = RootDaemonController.start(compiledJson = compiledJson)
         if (startRes.isFailure) {

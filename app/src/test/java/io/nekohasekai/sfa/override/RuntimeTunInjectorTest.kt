@@ -597,6 +597,32 @@ class RuntimeTunInjectorTest {
     }
 
     @Test
+    fun `VPN mode ignores root-only parameters even when non-default values are passed`() {
+        val out = RuntimeTunInjector.inject(
+            baseConfig,
+            RuntimeTunParams(
+                runMode = ServiceMode.VPN,
+                autoRedirect = false,
+                rootBypassDirect = true,
+                overrideAndroidVpn = true,
+                sharedInterfaces = listOf("eth0"),
+                bypassRuleSetTags = listOf("geoip-cn"),
+                myUid = 10234,
+            ),
+        )
+        val tun = out["inbounds"]!!.jsonArray[0].jsonObject
+        val route = out["route"]!!.jsonObject
+        assertNull(route["default_mark"])
+        assertNull(route["override_android_vpn"])
+        assertEquals(listOf("wlan0"), tun["include_interface"]!!.jsonArray.map { it.jsonPrimitive.content })
+        assertNull(tun["route_exclude_address_set"])
+        assertNull(tun["exclude_uid"])
+        assertEquals(listOf(1000), tun["include_uid"]!!.jsonArray.map { it.jsonPrimitive.int })
+        // Must not add applyRootBypassDirect rules into profile route rules
+        assertTrue(route["rules"] == null)
+    }
+
+    @Test
     fun `hasNonDefaultTuning ignores libbox native overrides and detects explicit tuning`() {
         assertTrue(!RuntimeTunParams().hasNonDefaultTuning())
         assertTrue(

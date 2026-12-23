@@ -44,9 +44,12 @@ object RootDaemonController {
 
     private fun pidFile(): File = File(filesDir(), PID_FILE_NAME)
 
-    private fun dnsRulesFile(): File = File(filesDir(), DNS_RULES_FILE_NAME)
+    // Dedicated directory for the root daemon: NEVER share filesDir/command.sock with libbox CommandServer.
+    private fun rootBaseDir(): File = File(filesDir(), "root-tun")
 
-    private fun commandSockFile(): File = File(filesDir(), "command.sock")
+    private fun dnsRulesFile(): File = File(rootBaseDir(), DNS_RULES_FILE_NAME)
+
+    private fun commandSockFile(): File = File(rootBaseDir(), "command.sock")
 
     private fun readState(): DaemonState? {
         val file = stateFile()
@@ -133,16 +136,21 @@ object RootDaemonController {
         if (state != null && isProcessAlive(state)) {
             return@withContext isCommandSocketReady()
         }
-        // Only run root cleanup when leftovers actually exist (avoid spawning root shells on idle probes).
-        val hasLeftovers = state != null || stateFile().exists() || pidFile().exists() ||
-            commandSockFile().exists() || dnsRulesFile().exists()
-        if (hasLeftovers) {
-            runResidualCleanupShell()
+        // Only clean narabox-owned artifacts when leftovers exist; never touch shared sing-box/table 2022.
+        if (hasLeftoverState()) {
+            runResidualCleanupShell(includeSharedSingTun = false)
             stateFile().delete()
             pidFile().delete()
             commandSockFile().delete()
         }
         false
+    }
+
+    /** Pure file check (no root shell spawned): detects leftover Root TUN state before VPN starts. */
+    fun hasLeftoverState(): Boolean {
+        val legacyRules = File(filesDir(), DNS_RULES_FILE_NAME)
+        return stateFile().exists() || pidFile().exists() ||
+            commandSockFile().exists() || dnsRulesFile().exists() || legacyRules.exists()
     }
 
     suspend fun start(compiledJson: String): Result<Unit> = withContext(Dispatchers.IO) {
@@ -167,7 +175,7 @@ object RootDaemonController {
             val myUid = Process.myUid()
             val workDir = workingDir().apply { mkdirs() }
             val tempDir = Application.application.cacheDir.apply { mkdirs() }
-            val baseDir = filesDir().apply { mkdirs() }
+            val baseDir = rootBaseDir().apply { mkdirs() }
             val pidPath = pidFile().absolutePath
 
             val cmd = buildString {
@@ -321,9 +329,23 @@ object RootDaemonController {
         LibsuConfig.job("chown -h -R $myUid:$myUid ${shellQuote(workDir.absolutePath)} 2>/dev/null || true").exec()
     }
 
-    private fun runResidualCleanupShell() {
+    private fun runResidualCleanupShell(includeSharedSingTun: Boolean = true) {
         val rulesPath = shellQuote(dnsRulesFile().absolutePath)
+        val legacyRulesPath = shellQuote(File(filesDir(), DNS_RULES_FILE_NAME).absolutePath)
         val legacyPrioPath = shellQuote(File(filesDir(), "root-tun-dns.prio").absolutePath)
+        val sharedCleanScript = if (includeSharedSingTun) {
+            """
+            clean_singtun_iptables "${'$'}IPT"
+            clean_singtun_iptables "${'$'}IP6T"
+
+            i=0
+            while [ "${'$'}i" -lt 32 ] && ip rule del table 2022 >/dev/null 2>&1; do i=${'$'}((i + 1)); done
+            i=0
+            while [ "${'$'}i" -lt 32 ] && ip -6 rule del table 2022 >/dev/null 2>&1; do i=${'$'}((i + 1)); done
+            """
+        } else {
+            ""
+        }
         val script = """
             IPT=/system/bin/iptables
             [ -x "${'$'}IPT" ] || IPT=iptables
@@ -359,26 +381,23 @@ object RootDaemonController {
                 done
               done
             }
-            clean_singtun_iptables "${'$'}IPT"
-            clean_singtun_iptables "${'$'}IP6T"
 
-            RF=$rulesPath
-            if [ -r "${'$'}RF" ]; then
-              while read -r fam prio tbl dst; do
-                case "${'$'}fam" in
-                  inet6) ip -6 rule del prio "${'$'}prio" table "${'$'}tbl" to "${'$'}dst" >/dev/null 2>&1 || true ;;
-                  inet) ip rule del prio "${'$'}prio" table "${'$'}tbl" to "${'$'}dst" >/dev/null 2>&1 || true ;;
-                esac
-              done < "${'$'}RF"
-              rm -f "${'$'}RF"
-            fi
+            cleanup_rules_file() {
+              RF="${'$'}1"
+              if [ -r "${'$'}RF" ]; then
+                while read -r fam prio tbl dst; do
+                  case "${'$'}fam" in
+                    inet6) ip -6 rule del prio "${'$'}prio" table "${'$'}tbl" to "${'$'}dst" >/dev/null 2>&1 || true ;;
+                    inet) ip rule del prio "${'$'}prio" table "${'$'}tbl" to "${'$'}dst" >/dev/null 2>&1 || true ;;
+                  esac
+                done < "${'$'}RF"
+                rm -f "${'$'}RF"
+              fi
+            }
+            cleanup_rules_file $rulesPath
+            cleanup_rules_file $legacyRulesPath
             rm -f $legacyPrioPath
-
-            i=0
-            while [ "${'$'}i" -lt 32 ] && ip rule del table 2022 >/dev/null 2>&1; do i=${'$'}((i + 1)); done
-            i=0
-            while [ "${'$'}i" -lt 32 ] && ip -6 rule del table 2022 >/dev/null 2>&1; do i=${'$'}((i + 1)); done
-
+            $sharedCleanScript
             ndc resolver flushdefaultif >/dev/null 2>&1 || true
         """.trimIndent()
         LibsuConfig.job(script).exec()

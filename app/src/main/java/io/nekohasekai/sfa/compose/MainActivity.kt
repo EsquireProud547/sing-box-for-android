@@ -106,6 +106,7 @@ import io.nekohasekai.sfa.bg.PowerReportManager
 import io.nekohasekai.sfa.bg.RootClient
 import io.nekohasekai.sfa.bg.ServiceConnection
 import io.nekohasekai.sfa.bg.ServiceNotification
+import io.nekohasekai.sfa.bg.ServiceTransitions
 import io.nekohasekai.sfa.compat.WindowSizeClassCompat
 import io.nekohasekai.sfa.compat.isWidthAtLeastBreakpointCompat
 import io.nekohasekai.sfa.compose.base.GlobalEventBus
@@ -346,6 +347,9 @@ class MainActivity :
     private fun startService0() {
         lifecycleScope.launch(Dispatchers.IO) {
             Settings.rebuildServiceMode()
+            if (Settings.serviceMode != ServiceMode.ROOT_TUN) {
+                ServiceTransitions.prepareNonRootStart()
+            }
             if (Settings.serviceMode == ServiceMode.VPN) {
                 if (prepare()) {
                     return@launch

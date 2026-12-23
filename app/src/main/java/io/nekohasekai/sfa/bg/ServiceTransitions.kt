@@ -1,0 +1,93 @@
+package io.nekohasekai.sfa.bg
+
+import io.nekohasekai.libbox.newStandaloneCommandClient
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+
+/**
+ * Serializes mode transitions between Root TUN and VPN/NORMAL services so old daemons,
+ * iptables routes, and command sockets are fully cleaned up before a new service starts.
+ */
+object ServiceTransitions {
+    private val transitionMutex = Mutex()
+
+    /**
+     * Called before starting a non-Root (VPN / NORMAL) service. Avoids spawning a root shell
+     * unless Root TUN state files actually exist on disk (no `su` prompt for VPN-only users).
+     */
+    suspend fun prepareNonRootStart() {
+        transitionMutex.withLock {
+            if (RootDaemonController.hasLeftoverState() || RootDaemonController.probeRunning()) {
+                withTimeoutOrNull(15_000L) {
+                    stopEverythingLocked()
+                }
+            }
+        }
+    }
+
+    /** Used by explicit UI mode switches. */
+    suspend fun prepareForSwitch(wasRunning: Boolean) {
+        transitionMutex.withLock {
+            if (wasRunning || RootDaemonController.hasLeftoverState()) {
+                withTimeoutOrNull(15_000L) {
+                    stopEverythingLocked()
+                }
+            } else {
+                prepareNonRootStartLocked()
+            }
+        }
+    }
+
+    /** Stops all foreground services and root daemon and awaits completion. */
+    suspend fun stopEverything(timeoutMs: Long = 15_000L) {
+        transitionMutex.withLock {
+            withTimeoutOrNull(timeoutMs) {
+                stopEverythingLocked()
+            }
+        }
+    }
+
+    /** Awaits the libbox CommandServer control plane to stop responding. */
+    suspend fun awaitLibboxStopped(timeoutMs: Long = 5_000L) {
+        awaitLibboxStoppedInternal(timeoutMs)
+    }
+
+    private suspend fun prepareNonRootStartLocked() {
+        if (RootDaemonController.hasLeftoverState() || RootDaemonController.probeRunning()) {
+            withTimeoutOrNull(15_000L) {
+                stopEverythingLocked()
+            }
+        }
+    }
+
+    private suspend fun stopEverythingLocked() {
+        // Broadcast stops BoxService (VPN/NORMAL) and RootTunService foreground services.
+        BoxService.stop()
+        // Await root daemon SIGTERM/SIGKILL and residual cleanup synchronously (never fire-and-forget).
+        RootDaemonController.stop()
+        // Await libbox CommandServer control socket closure so old daemon cannot answer reloads.
+        awaitLibboxStoppedInternal(5_000L)
+    }
+
+    private suspend fun awaitLibboxStoppedInternal(timeoutMs: Long) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            val alive = withContext(Dispatchers.IO) {
+                withTimeoutOrNull(1_000L) {
+                    runCatching {
+                        checkNotNull(newStandaloneCommandClient()).use { client ->
+                            client.getStartedAt()
+                        }
+                        true
+                    }.getOrDefault(false)
+                } ?: false
+            }
+            if (!alive) return
+            delay(200L)
+        }
+    }
+}
