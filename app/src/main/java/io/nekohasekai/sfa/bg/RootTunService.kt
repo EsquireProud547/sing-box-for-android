@@ -115,7 +115,7 @@ class RootTunService : Service() {
             // the root TUN daemon and its global DNS rules. The daemon's own App-UID watchdog
             // is a second safety net if this blocking call times out.
             runBlocking(Dispatchers.IO) {
-                withTimeoutOrNull(4_000L) {
+                withTimeoutOrNull(10_000L) {
                     runCatching { RootDaemonController.stop() }
                 }
             }

@@ -4,6 +4,7 @@ import android.net.LocalSocket
 import android.net.LocalSocketAddress
 import android.os.Process
 import io.nekohasekai.libbox.newStandaloneCommandClient
+import io.nekohasekai.libbox.setCommandSocketPath
 import io.nekohasekai.sfa.Application
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -50,6 +51,11 @@ object RootDaemonController {
     private fun dnsRulesFile(): File = File(rootBaseDir(), DNS_RULES_FILE_NAME)
 
     private fun commandSockFile(): File = File(rootBaseDir(), "command.sock")
+
+    /** Point libbox standalone command clients at the root daemon socket while Root TUN is active. */
+    private fun applyCommandSocketPath(active: Boolean) {
+        runCatching { setCommandSocketPath(if (active) commandSockFile().absolutePath else "") }
+    }
 
     private fun readState(): DaemonState? {
         val file = stateFile()
@@ -134,7 +140,9 @@ object RootDaemonController {
     suspend fun probeRunning(): Boolean = withContext(Dispatchers.IO) {
         val state = readState()
         if (state != null && isProcessAlive(state)) {
-            return@withContext isCommandSocketReady()
+            val ready = isCommandSocketReady()
+            applyCommandSocketPath(ready)
+            return@withContext ready
         }
         // Only clean narabox-owned artifacts when leftovers exist; never touch shared sing-box/table 2022.
         if (hasLeftoverState()) {
@@ -143,6 +151,7 @@ object RootDaemonController {
             pidFile().delete()
             commandSockFile().delete()
         }
+        applyCommandSocketPath(false)
         false
     }
 
@@ -222,15 +231,13 @@ object RootDaemonController {
                             writeState(state)
                         }
                     }
+                    applyCommandSocketPath(true)
                     return@withContext Result.success(Unit)
                 }
                 val alive = if (ticks != 0L) isProcessAlive(state) else isPidAliveNonZombie(pid)
                 if (!alive) {
                     val tail = runCatching { logFile.readText().lines().takeLast(12).joinToString("\n") }.getOrDefault("")
-                    runResidualCleanupShell()
-                    stateFile().delete()
-                    pidFile().delete()
-                    commandSockFile().delete()
+                    stopInternal()
                     error("narabox-root exited early:\n$tail")
                 }
                 delay(150L)
@@ -252,6 +259,8 @@ object RootDaemonController {
             if (!isProcessAlive(state)) {
                 error("Root TUN daemon process is gone")
             }
+            // Point standalone command clients at <filesDir>/root-tun/command.sock while the root daemon runs.
+            applyCommandSocketPath(true)
             val cfg = configFile()
             val oldContent = if (cfg.exists()) cfg.readText() else null
             val tmpCfg = File(cfg.parentFile, "$CONFIG_FILE_NAME.tmp")
@@ -302,7 +311,8 @@ object RootDaemonController {
         val target = resolveTargetDaemon()
         if (target != null) {
             LibsuConfig.job("kill -TERM ${target.pid} 2>/dev/null || true").exec()
-            val deadline = System.currentTimeMillis() + 3_000L
+            // Daemon cleanup is bounded (~5s iptables teardown budget); wait past it before SIGKILL.
+            val deadline = System.currentTimeMillis() + 6_000L
             while (System.currentTimeMillis() < deadline) {
                 if (!isPidAliveNonZombie(target.pid)) break
                 Thread.sleep(100L)
@@ -318,6 +328,7 @@ object RootDaemonController {
         }
         // Clean up residual iptables/ip rule state (covers SIGKILL, crash, or leftover auto_redirect chains).
         runResidualCleanupShell()
+        applyCommandSocketPath(false)
         stateFile().delete()
         pidFile().delete()
         configFile().delete()
