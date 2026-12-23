@@ -24,10 +24,6 @@ import io.nekohasekai.sfa.override.ConfigCompiler
 import io.nekohasekai.sfa.override.OverrideEntry
 import io.nekohasekai.sfa.override.RuntimeTunParams
 import io.nekohasekai.sfa.override.YamlJsonCodec
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.contentOrNull
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -43,6 +39,10 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import java.io.File
 
 class RootTunService : Service() {
@@ -55,8 +55,10 @@ class RootTunService : Service() {
     private val notification = ServiceNotification(status, this)
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val lifecycleMutex = Mutex()
+
     @Volatile
     private var startJob: Job? = null
+
     @Volatile
     private var stoppedIntentionally = false
     private var receiverRegistered = false

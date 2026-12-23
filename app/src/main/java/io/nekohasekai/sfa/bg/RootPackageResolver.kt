@@ -30,21 +30,20 @@ object RootPackageResolver {
         return pkg to userId
     }
 
-    suspend fun listAllUserPackages(forceRefresh: Boolean = false): List<MultiUserPackageEntry> =
-        withContext(Dispatchers.IO) {
-            val now = System.currentTimeMillis()
-            if (!forceRefresh && cachedEntries.isNotEmpty() && now - cachedAtMs < CACHE_TTL_MS) {
-                return@withContext cachedEntries
-            }
-            val result = Shell.cmd("cmd package list packages --user all -U").exec()
-            if (!result.isSuccess) {
-                return@withContext cachedEntries
-            }
-            val parsed = parsePackageListOutput(result.out)
-            cachedEntries = parsed
-            cachedAtMs = now
-            parsed
+    suspend fun listAllUserPackages(forceRefresh: Boolean = false): List<MultiUserPackageEntry> = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        if (!forceRefresh && cachedEntries.isNotEmpty() && now - cachedAtMs < CACHE_TTL_MS) {
+            return@withContext cachedEntries
         }
+        val result = Shell.cmd("cmd package list packages --user all -U").exec()
+        if (!result.isSuccess) {
+            return@withContext cachedEntries
+        }
+        val parsed = parsePackageListOutput(result.out)
+        cachedEntries = parsed
+        cachedAtMs = now
+        parsed
+    }
 
     suspend fun resolveUids(specs: Set<String>): List<Int> {
         if (specs.isEmpty()) return emptyList()

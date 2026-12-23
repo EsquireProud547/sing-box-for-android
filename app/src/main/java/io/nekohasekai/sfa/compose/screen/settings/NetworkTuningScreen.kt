@@ -558,8 +558,7 @@ private data class OptionDialogSpec(
     val onSelect: (String) -> Unit,
 )
 
-private fun labelFor(options: List<Pair<String, String>>, value: String, fallback: String): String =
-    options.firstOrNull { it.first == value }?.second ?: fallback
+private fun labelFor(options: List<Pair<String, String>>, value: String, fallback: String): String = options.firstOrNull { it.first == value }?.second ?: fallback
 
 @Composable
 private fun SectionHeader(text: String) {

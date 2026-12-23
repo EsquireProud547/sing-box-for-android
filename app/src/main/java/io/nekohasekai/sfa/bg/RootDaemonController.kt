@@ -35,8 +35,7 @@ object RootDaemonController {
 
     private fun workingDir(): File = Application.application.getExternalFilesDir(null) ?: filesDir()
 
-    private fun binaryFile(): File =
-        File(Application.application.applicationInfo.nativeLibraryDir, "libboxcore.so")
+    private fun binaryFile(): File = File(Application.application.applicationInfo.nativeLibraryDir, "libboxcore.so")
 
     private fun stateFile(): File = File(filesDir(), STATE_FILE_NAME)
 

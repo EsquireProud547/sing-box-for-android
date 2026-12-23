@@ -40,8 +40,7 @@ object OverrideManager {
 
     suspend fun list(): List<OverrideItem> = dao().list()
 
-    suspend fun listEnabledForProfile(profileId: Long): List<OverrideItem> =
-        dao().listEnabledForProfile(profileId)
+    suspend fun listEnabledForProfile(profileId: Long): List<OverrideItem> = dao().listEnabledForProfile(profileId)
 
     suspend fun create(item: OverrideItem, content: String): OverrideItem {
         item.userOrder = nextOrder()

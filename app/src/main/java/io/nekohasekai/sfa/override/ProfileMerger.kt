@@ -10,6 +10,7 @@ import java.security.MessageDigest
 
 object ProfileMerger {
     private val groupTypes = setOf("selector", "urltest")
+
     // dns outbound was removed in sing-box 1.13.0.
     private val builtInTypes = setOf("direct", "block")
 
