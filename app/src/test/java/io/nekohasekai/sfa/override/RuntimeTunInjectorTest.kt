@@ -441,4 +441,49 @@ class RuntimeTunInjectorTest {
         val direct = out["outbounds"]!!.jsonArray[0].jsonObject
         assertNull(direct["routing_mark"])
     }
+
+    @Test
+    fun `ROOT_TUN explicit zero default_mark falls back to DEFAULT_ROOT_TUN_MARK`() {
+        val cfg = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            {
+              "inbounds": [
+                { "type": "tun", "tag": "tun-in", "address": "172.19.0.1/30" }
+              ],
+              "route": { "default_mark": 0 }
+            }
+            """.trimIndent(),
+        )
+        val out = RuntimeTunInjector.inject(
+            cfg,
+            RuntimeTunParams(
+                runMode = ServiceMode.ROOT_TUN,
+                autoRedirect = false,
+                myUid = 10234,
+            ),
+        )
+        assertEquals(
+            RuntimeTunInjector.DEFAULT_ROOT_TUN_MARK,
+            out["route"]!!.jsonObject["default_mark"]!!.jsonPrimitive.int,
+        )
+
+        val cfgHex = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            {
+              "inbounds": [
+                { "type": "tun", "tag": "tun-in", "address": "172.19.0.1/30" }
+              ],
+              "route": { "default_mark": "0x0" }
+            }
+            """.trimIndent(),
+        )
+        val outHex = RuntimeTunInjector.inject(
+            cfgHex,
+            RuntimeTunParams(runMode = ServiceMode.ROOT_TUN, autoRedirect = false, myUid = 10234),
+        )
+        assertEquals(
+            RuntimeTunInjector.DEFAULT_ROOT_TUN_MARK,
+            outHex["route"]!!.jsonObject["default_mark"]!!.jsonPrimitive.int,
+        )
+    }
 }

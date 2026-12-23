@@ -119,7 +119,6 @@ object Settings {
     var tunBypassPrivateNetwork by dataStore.boolean(SettingsKey.TUN_BYPASS_PRIVATE_NETWORK) { false }
     var tunAutoRedirect by dataStore.boolean(SettingsKey.TUN_AUTO_REDIRECT) { true }
     var tunRootBypassDirect by dataStore.boolean(SettingsKey.TUN_ROOT_BYPASS_DIRECT) { false }
-    var tunDisableNftables by dataStore.boolean(SettingsKey.TUN_DISABLE_NFTABLES) { false }
     var tunOverrideAndroidVpn by dataStore.boolean(SettingsKey.TUN_OVERRIDE_ANDROID_VPN) { false }
     var tunSharedInterfaces by dataStore.stringSet(SettingsKey.TUN_SHARED_INTERFACES) { emptySet() }
     var tunBypassRuleSetTags by dataStore.stringSet(SettingsKey.TUN_BYPASS_RULE_SET_TAGS) { emptySet() }

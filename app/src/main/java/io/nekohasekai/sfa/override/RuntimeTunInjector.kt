@@ -284,8 +284,16 @@ object RuntimeTunInjector {
                 // sing-box v1.15 forbids route.default_mark and outbound.routing_mark when tun.auto_redirect is enabled.
                 routeObj.remove("default_mark")
                 stripOutboundRoutingMarks(root)
-            } else if (!routeObj.containsKey("default_mark")) {
-                routeObj["default_mark"] = JsonPrimitive(DEFAULT_ROOT_TUN_MARK)
+            } else {
+                // Keep Kotlin and root daemon mark semantics aligned: an explicit 0 falls back
+                // to DEFAULT_ROOT_TUN_MARK (Go parseOptionalMark treats 0 as unset).
+                val currentMark = (routeObj["default_mark"] as? JsonPrimitive)?.contentOrNull
+                val parsedMark = currentMark?.trim()?.let { raw ->
+                    raw.toLongOrNull() ?: raw.removePrefix("0x").removePrefix("0X").toLongOrNull(16)
+                }
+                if (!routeObj.containsKey("default_mark") || parsedMark == 0L) {
+                    routeObj["default_mark"] = JsonPrimitive(DEFAULT_ROOT_TUN_MARK)
+                }
             }
             if (params.overrideAndroidVpn) {
                 routeObj["override_android_vpn"] = JsonPrimitive(true)

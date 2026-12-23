@@ -746,8 +746,6 @@
     <string name="tun_auto_redirect_desc">iptables / NFQUEUE 转发（降低 TUN 开销）</string>
     <string name="tun_root_bypass_direct">直连内核绕过</string>
     <string name="tun_root_bypass_direct_desc">直连规则转为内核 bypass（需开启自动重定向）</string>
-    <string name="tun_disable_nftables">禁用 nftables</string>
-    <string name="tun_disable_nftables_desc">内核不支持 nftables 时开启</string>
     <string name="tun_override_android_vpn">覆盖系统 VPN</string>
     <string name="tun_override_android_vpn_desc">穿透已有的 Android VPN</string>
     <string name="tun_shared_interfaces">热点接口</string>

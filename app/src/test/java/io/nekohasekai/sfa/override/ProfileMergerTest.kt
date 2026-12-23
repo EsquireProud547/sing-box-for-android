@@ -125,4 +125,48 @@ class ProfileMergerTest {
         assertEquals("[S1] nodeA", route["rule_set"]!!.jsonArray[0].jsonObject["download_detour"]!!.jsonPrimitive.content)
         assertEquals("[S1] nodeA", merged["dns"]!!.jsonObject["servers"]!!.jsonArray[0].jsonObject["detour"]!!.jsonPrimitive.content)
     }
+
+    @Test
+    fun `merge remaps outbound references inside nested logical rules`() {
+        val p1 = """
+            {
+              "outbounds": [
+                { "type": "socks", "tag": "nodeA", "server": "1.1.1.1", "server_port": 1080 }
+              ],
+              "route": {
+                "rules": [
+                  {
+                    "type": "logical",
+                    "mode": "and",
+                    "rules": [
+                      { "domain_suffix": ["example.com"], "outbound": "nodeA" },
+                      {
+                        "type": "logical",
+                        "mode": "or",
+                        "rules": [
+                          { "port": [443], "outbound": "nodeA" }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
+        """.trimIndent()
+        val p2 = """
+            {
+              "outbounds": [
+                { "type": "socks", "tag": "nodeB", "server": "2.2.2.2", "server_port": 1080 }
+              ]
+            }
+        """.trimIndent()
+        val merged = YamlJsonCodec.parseConfigToJsonObject(
+            ProfileMerger.merge(listOf("S1" to p1, "S2" to p2), addPrefix = true, deduplicate = true),
+        )
+        val outer = merged["route"]!!.jsonObject["rules"]!!.jsonArray[0].jsonObject
+        val inner = outer["rules"]!!.jsonArray[0].jsonObject
+        assertEquals("[S1] nodeA", inner["outbound"]!!.jsonPrimitive.content)
+        val deep = outer["rules"]!!.jsonArray[1].jsonObject["rules"]!!.jsonArray[0].jsonObject
+        assertEquals("[S1] nodeA", deep["outbound"]!!.jsonPrimitive.content)
+    }
 }

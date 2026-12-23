@@ -69,6 +69,11 @@ android {
 
     defaultConfig {
         applicationId = "io.narabox.android"
+        // All bundled native binaries (libbox, libboxcore) are arm64-only; also filter third-party .so
+        // libraries so the universal APK never advertises an ABI lacking libbox/libboxcore.
+        ndk {
+            abiFilters += "arm64-v8a"
+        }
         minSdk = 24
         targetSdk = 37
         versionCode = getVersionProps("VERSION_CODE").toInt()
@@ -108,7 +113,8 @@ android {
         create("play")
         create("other")
         create("otherLegacy") {
-            minSdk = 21
+            // quickjs-kt-android (override engine) requires minSdk 23; legacy libbox AAR supports >=21.
+            minSdk = 23
         }
     }
 
@@ -132,7 +138,8 @@ android {
             isEnable = true
             isUniversalApk = true
             reset()
-            include("armeabi-v7a", "arm64-v8a", "x86", "x86_64")
+            // Both bundled libbox AARs and Root libboxcore.so are built for arm64-v8a (scripts/build_core.sh).
+            include("arm64-v8a")
         }
     }
 

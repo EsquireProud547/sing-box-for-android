@@ -55,25 +55,25 @@ object DeclarativePatcher {
                     val targetKey = rawKey.substring(1)
                     val existing = asJsonArray(result[targetKey])
                     val toPrepend = patchValue as? JsonArray ?: JsonArray(listOf(patchValue))
-                    result[targetKey] = JsonArray(toPrepend + existing)
+                    result[targetKey] = combineArray(targetKey, existing, toPrepend, prepend = true)
                 }
                 rawKey.endsWith("-start") && rawKey.length > 6 -> {
                     val targetKey = rawKey.removeSuffix("-start")
                     val existing = asJsonArray(result[targetKey])
                     val toPrepend = patchValue as? JsonArray ?: JsonArray(listOf(patchValue))
-                    result[targetKey] = JsonArray(toPrepend + existing)
+                    result[targetKey] = combineArray(targetKey, existing, toPrepend, prepend = true)
                 }
                 rawKey.endsWith("+") && rawKey.length > 1 -> {
                     val targetKey = rawKey.dropLast(1)
                     val existing = asJsonArray(result[targetKey])
                     val toAppend = patchValue as? JsonArray ?: JsonArray(listOf(patchValue))
-                    result[targetKey] = JsonArray(existing + toAppend)
+                    result[targetKey] = combineArray(targetKey, existing, toAppend, prepend = false)
                 }
                 rawKey.endsWith("-end") && rawKey.length > 4 -> {
                     val targetKey = rawKey.removeSuffix("-end")
                     val existing = asJsonArray(result[targetKey])
                     val toAppend = patchValue as? JsonArray ?: JsonArray(listOf(patchValue))
-                    result[targetKey] = JsonArray(existing + toAppend)
+                    result[targetKey] = combineArray(targetKey, existing, toAppend, prepend = false)
                 }
                 else -> {
                     val existing = result[rawKey]
@@ -98,6 +98,26 @@ object DeclarativePatcher {
             return mergeTagKeyedArray(existing, patchValue)
         }
         return patchValue
+    }
+
+    private fun combineArray(
+        key: String,
+        existing: JsonArray,
+        patchItems: JsonArray,
+        prepend: Boolean,
+    ): JsonArray {
+        if (!shouldMergeByTag(key, patchItems)) {
+            return if (prepend) JsonArray(patchItems + existing) else JsonArray(existing + patchItems)
+        }
+        val patchTags = patchItems.mapNotNull {
+            ((it as? JsonObject)?.get("tag") as? JsonPrimitive)?.contentOrNull
+        }.toSet()
+        // Patch items win on tag collisions so prepending/appending cannot create duplicate tags.
+        val filteredExisting = existing.filter { elem ->
+            val tag = ((elem as? JsonObject)?.get("tag") as? JsonPrimitive)?.contentOrNull
+            tag == null || tag !in patchTags
+        }
+        return JsonArray(if (prepend) patchItems + filteredExisting else filteredExisting + patchItems)
     }
 
     private fun shouldMergeByTag(key: String, patchArray: JsonArray): Boolean {

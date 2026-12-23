@@ -24,6 +24,7 @@ import io.nekohasekai.libbox.Notification
 import io.nekohasekai.libbox.OverrideOptions
 import io.nekohasekai.libbox.PlatformInterface
 import io.nekohasekai.libbox.SystemProxyStatus
+import io.nekohasekai.libbox.checkConfig
 import io.nekohasekai.libbox.discardPowerReportDraft
 import io.nekohasekai.libbox.newCommandServer
 import io.nekohasekai.libbox.newStandaloneCommandClient
@@ -533,6 +534,7 @@ class BoxService(private val service: Service, private val platformInterface: Pl
             overrides = overrides,
             tunParams = tunParams,
             disableAllOverrides = Settings.disableAllOverrides,
+            validator = { checkConfig(it) },
         )
         if (result.error != null) {
             error(result.error)

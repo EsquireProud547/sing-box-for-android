@@ -165,6 +165,39 @@ object ProfileMerger {
         return YamlJsonCodec.prettyJson(JsonObject(base))
     }
 
+    private fun remapRuleOutbounds(
+        rules: JsonArray,
+        renameMap: Map<String, String>,
+    ): Pair<JsonArray, Boolean> {
+        var changed = false
+        val updated = rules.map { elem ->
+            val obj = elem as? JsonObject ?: return@map elem
+            var map: MutableMap<String, JsonElement>? = null
+            val oldOut = (obj["outbound"] as? JsonPrimitive)?.contentOrNull
+            val newOut = oldOut?.let { renameMap[it] }
+            if (newOut != null && newOut != oldOut) {
+                map = LinkedHashMap(obj)
+                map["outbound"] = JsonPrimitive(newOut)
+            }
+            // Logical / nested rules carry child rules under "rules".
+            val childRules = obj["rules"] as? JsonArray
+            if (childRules != null) {
+                val (remappedChildren, childChanged) = remapRuleOutbounds(childRules, renameMap)
+                if (childChanged) {
+                    if (map == null) map = LinkedHashMap(obj)
+                    map["rules"] = remappedChildren
+                }
+            }
+            if (map != null) {
+                changed = true
+                JsonObject(map)
+            } else {
+                elem
+            }
+        }
+        return JsonArray(updated) to changed
+    }
+
     private fun remapBaseReferences(
         base: LinkedHashMap<String, JsonElement>,
         renameMap: Map<String, String>,
@@ -181,22 +214,9 @@ object ProfileMerger {
             }
             val rules = routeMap["rules"] as? JsonArray
             if (rules != null) {
-                var rulesChanged = false
-                val updatedRules = rules.map { elem ->
-                    val obj = elem as? JsonObject ?: return@map elem
-                    val oldOut = (obj["outbound"] as? JsonPrimitive)?.contentOrNull
-                    val newOut = oldOut?.let { renameMap[it] }
-                    if (newOut != null && newOut != oldOut) {
-                        rulesChanged = true
-                        val map = LinkedHashMap<String, JsonElement>(obj)
-                        map["outbound"] = JsonPrimitive(newOut)
-                        JsonObject(map)
-                    } else {
-                        elem
-                    }
-                }
+                val (updatedRules, rulesChanged) = remapRuleOutbounds(rules, renameMap)
                 if (rulesChanged) {
-                    routeMap["rules"] = JsonArray(updatedRules)
+                    routeMap["rules"] = updatedRules
                     routeChanged = true
                 }
             }

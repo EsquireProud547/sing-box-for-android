@@ -126,6 +126,20 @@ fun ServiceSettingsScreen(
 
     val notifyApplyChange = rememberApplyServiceChangeNotifier(serviceStatus)
 
+    val vpnPermissionLauncher =
+        rememberLauncherForActivityResult(
+            ActivityResultContracts.StartActivityForResult(),
+        ) { result ->
+            if (result.resultCode == android.app.Activity.RESULT_OK) {
+                scope.launch {
+                    withContext(Dispatchers.IO) { Settings.startedByUser = true }
+                    BoxService.start()
+                }
+            } else {
+                Toast.makeText(context, R.string.error_missing_vpn_permission, Toast.LENGTH_SHORT).show()
+            }
+        }
+
     fun switchRunMode(targetMode: String) {
         if (runMode == targetMode) return
         scope.launch {
@@ -155,8 +169,13 @@ fun ServiceSettingsScreen(
                 Settings.rebuildServiceMode()
             }
             if (wasRunning) {
-                if (targetMode == ServiceMode.VPN && VpnService.prepare(context) != null) {
-                    Toast.makeText(context, R.string.action_start, Toast.LENGTH_SHORT).show()
+                if (targetMode == ServiceMode.VPN) {
+                    val prepareIntent = VpnService.prepare(context)
+                    if (prepareIntent != null) {
+                        vpnPermissionLauncher.launch(prepareIntent)
+                    } else {
+                        BoxService.start()
+                    }
                 } else {
                     BoxService.start()
                 }

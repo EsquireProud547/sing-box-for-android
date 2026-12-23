@@ -49,14 +49,55 @@ object RootPackageResolver {
     suspend fun resolveUids(specs: Set<String>): List<Int> {
         if (specs.isEmpty()) return emptyList()
         val all = listAllUserPackages()
-        val uidMap = HashMap<Pair<String, Int>, Int>(all.size)
-        for (entry in all) {
+        return mapSpecsToUids(all, specs).first
+    }
+
+    /**
+     * Strict resolution for starting/reloading root TUN: always queries a fresh package list
+     * and fails loudly if the shell query fails or any requested package/user cannot be resolved.
+     * Falling back silently here would invert per-app include/exclude scopes.
+     */
+    suspend fun resolveUidsStrict(specs: Set<String>): List<Int> {
+        if (specs.isEmpty()) return emptyList()
+        val result = withContext(Dispatchers.IO) {
+            Shell.cmd("cmd package list packages --user all -U").exec()
+        }
+        check(result.isSuccess) {
+            "Failed to query packages for per-app UID resolution: ${result.err.joinToString("\n")}"
+        }
+        val parsed = parsePackageListOutput(result.out)
+        check(parsed.isNotEmpty()) { "Package query returned no packages for per-app UID resolution" }
+        synchronized(this) {
+            cachedEntries = parsed
+            cachedAtMs = System.currentTimeMillis()
+        }
+        val (uids, missing) = mapSpecsToUids(parsed, specs)
+        require(missing.isEmpty()) {
+            "Cannot resolve UIDs for per-app packages (uninstalled for user or unavailable): ${missing.joinToString(", ")}"
+        }
+        return uids
+    }
+
+    internal fun mapSpecsToUids(
+        entries: List<MultiUserPackageEntry>,
+        specs: Set<String>,
+    ): Pair<List<Int>, List<String>> {
+        val uidMap = HashMap<Pair<String, Int>, Int>(entries.size)
+        for (entry in entries) {
             uidMap[entry.packageName to entry.userId] = entry.uid
         }
-        return specs.mapNotNull { spec ->
+        val missing = ArrayList<String>()
+        val uids = ArrayList<Int>()
+        for (spec in specs.sorted()) {
             val (pkg, userId) = parseSpec(spec)
-            uidMap[pkg to userId]
-        }.distinct()
+            val uid = uidMap[pkg to userId]
+            if (uid == null) {
+                missing.add(spec)
+            } else {
+                uids.add(uid)
+            }
+        }
+        return uids.distinct().sorted() to missing
     }
 
     internal fun parsePackageListOutput(lines: List<String>): List<MultiUserPackageEntry> {

@@ -38,9 +38,11 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 
 class RootTunService : Service() {
@@ -55,6 +57,8 @@ class RootTunService : Service() {
     private val lifecycleMutex = Mutex()
     @Volatile
     private var startJob: Job? = null
+    @Volatile
+    private var stoppedIntentionally = false
     private var receiverRegistered = false
     private var lastProfileName = ""
 
@@ -100,6 +104,16 @@ class RootTunService : Service() {
             runCatching { unregisterReceiver(receiver) }
             receiverRegistered = false
         }
+        if (!stoppedIntentionally) {
+            // Service is being torn down by the system without stopService(): do not leak
+            // the root TUN daemon and its global DNS rules. The daemon's own App-UID watchdog
+            // is a second safety net if this blocking call times out.
+            runBlocking(Dispatchers.IO) {
+                withTimeoutOrNull(4_000L) {
+                    runCatching { RootDaemonController.stop() }
+                }
+            }
+        }
         runCatching { notification.close() }
         serviceScope.cancel()
         binder.close()
@@ -131,7 +145,7 @@ class RootTunService : Service() {
             OverrideEntry(item, OverrideManager.readContent(item))
         }
         val resolvedUids = if (Settings.perAppProxyEnabled) {
-            RootPackageResolver.resolveUids(Settings.getEffectivePerAppProxyList())
+            RootPackageResolver.resolveUidsStrict(Settings.getEffectivePerAppProxyList())
         } else {
             emptyList()
         }
@@ -259,6 +273,7 @@ class RootTunService : Service() {
 
     private fun stopService() {
         if (status.value != Status.Started && status.value != Status.Starting) return
+        stoppedIntentionally = true
         status.value = Status.Stopping
         if (receiverRegistered) {
             runCatching { unregisterReceiver(receiver) }
@@ -282,6 +297,7 @@ class RootTunService : Service() {
     }
 
     private suspend fun stopAndAlert(type: Alert, message: String? = null) {
+        stoppedIntentionally = true
         Settings.startedByUser = false
         Settings.dataStore.flush()
         RootDaemonController.stop()

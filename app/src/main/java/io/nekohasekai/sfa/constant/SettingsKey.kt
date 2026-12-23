@@ -34,7 +34,6 @@ object SettingsKey {
     const val TUN_STRICT_ROUTE = "tun_strict_route"
     const val TUN_BYPASS_PRIVATE_NETWORK = "tun_bypass_private_network"
     const val TUN_AUTO_REDIRECT = "tun_auto_redirect"
-    const val TUN_DISABLE_NFTABLES = "tun_disable_nftables"
     const val TUN_OVERRIDE_ANDROID_VPN = "tun_override_android_vpn"
     const val TUN_SHARED_INTERFACES = "tun_shared_interfaces"
     const val TUN_BYPASS_RULE_SET_TAGS = "tun_bypass_rule_set_tags"

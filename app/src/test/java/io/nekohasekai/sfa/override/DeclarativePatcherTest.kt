@@ -98,4 +98,40 @@ class DeclarativePatcherTest {
             .map { it.jsonPrimitive.content }
         assertEquals(listOf("172.19.0.1/30", "fdfe:dcba:9876::1/126"), addrs)
     }
+
+    @Test
+    fun `prepend and append deduplicate by tag with patch winning`() {
+        val base = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            {
+              "outbounds": [
+                { "type": "socks", "tag": "nodeA", "server": "1.1.1.1", "server_port": 1080 },
+                { "type": "socks", "tag": "nodeB", "server": "2.2.2.2", "server_port": 1080 }
+              ]
+            }
+            """.trimIndent(),
+        )
+        val patch = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            +outbounds:
+              - type: direct
+                tag: nodeA
+            """.trimIndent(),
+        )
+        val result = DeclarativePatcher.applyPatch(base, patch)
+        val outbounds = result["outbounds"]!!.jsonArray.map { it.jsonObject }
+        assertEquals(listOf("nodeA", "nodeB"), outbounds.map { it["tag"]!!.jsonPrimitive.content })
+        assertEquals("direct", outbounds[0]["type"]!!.jsonPrimitive.content)
+
+        val appendPatch = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            outbounds-start:
+              - type: block
+                tag: nodeB
+            """.trimIndent(),
+        )
+        val result2 = DeclarativePatcher.applyPatch(base, appendPatch)
+        val tags2 = result2["outbounds"]!!.jsonArray.map { it.jsonObject["tag"]!!.jsonPrimitive.content }
+        assertEquals(listOf("nodeB", "nodeA"), tags2)
+    }
 }

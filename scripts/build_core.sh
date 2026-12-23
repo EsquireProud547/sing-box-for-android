@@ -7,10 +7,10 @@ VERSION="${VERSION:-1.15.0-beta.5}"
 
 export JAVA_HOME="${JAVA_HOME:-/usr/lib/jvm/java-21-openjdk}"
 export ANDROID_HOME="${ANDROID_HOME:-$HOME/Android/Sdk}"
-if [ -z "${ANDROID_NDK_HOME:-}" ] && [ -d "$ANDROID_HOME/ndk" ]; then
+if [ -z "${ANDROID_NDK_HOME:-}" ] || [ ! -d "${ANDROID_NDK_HOME:-}" ]; then
   if [ -d "$ANDROID_HOME/ndk/28.0.13004108" ]; then
     export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.0.13004108"
-  else
+  elif [ -d "$ANDROID_HOME/ndk" ]; then
     LATEST_NDK="$(ls -1 "$ANDROID_HOME/ndk" | sort -V | tail -n 1)"
     if [ -n "$LATEST_NDK" ]; then
       export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$LATEST_NDK"
@@ -25,10 +25,19 @@ fi
 
 cd "$ROOT_DIR"
 
+# All bundled AARs and Root libboxcore.so target arm64-v8a (matching app/build.gradle.kts splits.abi).
 echo "==> Building libbox.aar via sing-ffi (non-Root VPN Service, NDK $NDK_VERSION)"
 mkdir -p "$ANDROID_DIR/app/libs"
 go tool sing-ffi build experimental/libbox/ffi.json \
   --platform android-main \
+  --target android/arm64 \
+  --set "VERSION=$VERSION" \
+  --set "NDK_VERSION=$NDK_VERSION" \
+  --set "OUT=$ANDROID_DIR/app/libs"
+
+echo "==> Building libbox-legacy.aar (flavor otherLegacy, minSdk 21)"
+go tool sing-ffi build experimental/libbox/ffi.json \
+  --platform android-legacy \
   --target android/arm64 \
   --set "VERSION=$VERSION" \
   --set "NDK_VERSION=$NDK_VERSION" \
