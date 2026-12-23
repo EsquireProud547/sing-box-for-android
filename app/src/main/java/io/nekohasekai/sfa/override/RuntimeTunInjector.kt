@@ -7,7 +7,6 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
@@ -52,6 +51,37 @@ data class RuntimeTunParams(
     val connectTimeout: String = "",
     val tcpKeepAliveMode: String = "",
 ) {
+    /**
+     * Whether any explicit non-default tuning option is set (for VPN / NORMAL compilation).
+     * Used to skip JSON round-trip compilation entirely when everything is at defaults.
+     * Per-app and autoRedirect are intentionally excluded because upstream libbox
+     * OverrideOptions applies them natively on the VPN path.
+     */
+    fun hasNonDefaultTuning(): Boolean = mtu > 0 ||
+        !ipv6Enabled ||
+        strictRoute ||
+        bypassPrivateNetwork ||
+        stack.isNotBlank() ||
+        udpMapping.isNotBlank() ||
+        udpFiltering.isNotBlank() ||
+        udpTimeout.isNotBlank() ||
+        udpNatMax > 0 ||
+        appendHttpProxy ||
+        dnsOptimisticEnabled ||
+        cacheStoreDns ||
+        dnsStrategy.isNotBlank() ||
+        dnsTimeout.isNotBlank() ||
+        dnsCacheCapacity >= 1024 ||
+        networkStrategy.isNotBlank() ||
+        findProcess.isNotBlank() ||
+        sniffMode.isNotBlank() ||
+        sniffTimeout.isNotBlank() ||
+        tcpFastOpen ||
+        tcpMultiPath ||
+        udpFragment ||
+        connectTimeout.isNotBlank() ||
+        tcpKeepAliveMode.isNotBlank()
+
     companion object {
         const val PER_APP_EXCLUDE = 1
         const val PER_APP_INCLUDE = 2
@@ -94,7 +124,8 @@ object RuntimeTunInjector {
         "fe80::/10",
     )
 
-    // Only UID-scoped / root-route keys that do not apply to VpnService platform TUN.
+    // Keys stripped only in ROOT_TUN mode, where package/interface selection is resolved
+    // from app settings into UID/interface rules. VPN mode never strips them from user profiles.
     // Keep route_exclude_address_set: sing-box resolves it into Inet4/6RouteExcludeAddress
     // and VPNService.openTun passes those prefixes to VpnService.Builder.excludeRoute.
     private val rootOnlyTunKeys = setOf(
@@ -189,9 +220,8 @@ object RuntimeTunInjector {
             // Match upstream daemon OverrideOptions: AutoRedirect = override && AutoRoute.
             val autoRoute = (tunMap["auto_route"] as? JsonPrimitive)?.booleanOrNull ?: false
             tunMap["auto_redirect"] = JsonPrimitive(params.autoRedirect && autoRoute)
-            for (key in rootOnlyTunKeys) {
-                tunMap.remove(key)
-            }
+            // Never strip profile TUN fields (include_uid, exclude_interface, etc.) in VPN mode:
+            // upstream libbox only overrides auto_redirect and package lists via OverrideOptions.
             if (params.perAppEnabled) {
                 val pkgs = params.perAppPackages
                     .map { it.substringBefore('#') }
@@ -347,10 +377,12 @@ object RuntimeTunInjector {
         val updatedTun = JsonObject(tunMap)
         if (tunIndex >= 0) {
             inboundsList[tunIndex] = updatedTun
-        } else {
+            root["inbounds"] = JsonArray(inboundsList)
+        } else if (params.runMode == ServiceMode.ROOT_TUN) {
+            // ROOT_TUN guarantees a TUN inbound; VPN mode must never fabricate one upstream would not create.
             inboundsList.add(0, updatedTun)
+            root["inbounds"] = JsonArray(inboundsList)
         }
-        root["inbounds"] = JsonArray(inboundsList)
 
         return JsonObject(root)
     }

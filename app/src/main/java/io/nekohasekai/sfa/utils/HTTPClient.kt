@@ -139,6 +139,18 @@ class HTTPClient : Closeable {
         maxBytes: Int = DEFAULT_MAX_BYTES,
     ): HttpFetchResult {
         val ua = customUserAgent?.takeIf { it.isNotBlank() } ?: userAgent
+        if (!useProxy) {
+            // Default subscription updates use the upstream libbox HTTP client (modernTLS, HTTP/2,
+            // Go redirect & dialer stack) instead of HttpURLConnection to avoid regressing upstream
+            // network behavior. libbox HTTPResponse does not expose response headers, so userInfo
+            // is only populated on the explicit useProxy path below.
+            val body = checkNotNull(libboxClientLazy.value.newRequest()).use { request ->
+                request.setUserAgent(ua)
+                request.setURL(url)
+                checkNotNull(request.execute()).use { it.getContent() }
+            }
+            return HttpFetchResult(body = body, userInfo = null)
+        }
         val effectiveProxy = if (useProxy) {
             val (host, port) = resolveLocalProxyEndpoint(proxyPort)
             Proxy(Proxy.Type.HTTP, InetSocketAddress(host, port))

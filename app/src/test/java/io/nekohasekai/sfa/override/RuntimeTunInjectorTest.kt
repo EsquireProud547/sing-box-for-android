@@ -3,8 +3,8 @@ package io.nekohasekai.sfa.override
 import io.nekohasekai.sfa.constant.ServiceMode
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.boolean
-import kotlinx.serialization.json.int
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -38,7 +38,7 @@ class RuntimeTunInjectorTest {
     )
 
     @Test
-    fun `VPN mode strips root-only fields and sets package list`() {
+    fun `VPN mode preserves profile UID and interface fields and merges package list`() {
         val params = RuntimeTunParams(
             runMode = ServiceMode.VPN,
             mtu = 1500,
@@ -54,8 +54,8 @@ class RuntimeTunInjectorTest {
 
         assertEquals(1500, tun["mtu"]!!.jsonPrimitive.int)
         assertFalse(tun["auto_redirect"]!!.jsonPrimitive.boolean)
-        assertNull(tun["include_uid"])
-        assertNull(tun["include_interface"])
+        assertEquals(listOf(1000), tun["include_uid"]!!.jsonArray.map { it.jsonPrimitive.int })
+        assertEquals(listOf("wlan0"), tun["include_interface"]!!.jsonArray.map { it.jsonPrimitive.content })
         assertEquals(listOf("172.19.0.1/30"), tun["address"]!!.jsonArray.map { it.jsonPrimitive.content })
         assertTrue(tun["route_exclude_address"]!!.jsonArray.any { it.jsonPrimitive.content == "192.168.0.0/16" })
         assertEquals(listOf("com.tencent.mm"), tun["exclude_package"]!!.jsonArray.map { it.jsonPrimitive.content })
@@ -265,7 +265,7 @@ class RuntimeTunInjectorTest {
         assertEquals("endpoint_independent", tun["udp_filtering"]!!.jsonPrimitive.content)
         assertEquals("3m", tun["udp_timeout"]!!.jsonPrimitive.content)
         assertEquals(8192, tun["udp_nat_max"]!!.jsonPrimitive.int)
-        assertNull(tun["exclude_mptcp"])
+        assertTrue(tun["exclude_mptcp"]!!.jsonPrimitive.boolean)
         val httpProxy = tun["platform"]!!.jsonObject["http_proxy"]!!.jsonObject
         assertTrue(httpProxy["enabled"]!!.jsonPrimitive.boolean)
         assertEquals("127.0.0.1", httpProxy["server"]!!.jsonPrimitive.content)
@@ -554,5 +554,39 @@ class RuntimeTunInjectorTest {
             false,
             outNoRoute["inbounds"]!!.jsonArray[0].jsonObject["auto_redirect"]!!.jsonPrimitive.booleanOrNull,
         )
+    }
+
+    @Test
+    fun `VPN mode never fabricates a TUN inbound for non-TUN profiles`() {
+        val nonTunCfg = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            {
+              "inbounds": [
+                { "type": "mixed", "tag": "mixed-in", "listen": "127.0.0.1", "listen_port": 7890 }
+              ]
+            }
+            """.trimIndent(),
+        )
+        val defaultOut = RuntimeTunInjector.inject(nonTunCfg, RuntimeTunParams(runMode = ServiceMode.VPN))
+        assertEquals(1, defaultOut["inbounds"]!!.jsonArray.size)
+        assertEquals("mixed", defaultOut["inbounds"]!!.jsonArray[0].jsonObject["type"]!!.jsonPrimitive.content)
+
+        val tunedOut = RuntimeTunInjector.inject(
+            nonTunCfg,
+            RuntimeTunParams(runMode = ServiceMode.VPN, mtu = 1500, tcpFastOpen = true),
+        )
+        assertEquals(1, tunedOut["inbounds"]!!.jsonArray.size)
+        assertEquals("mixed", tunedOut["inbounds"]!!.jsonArray[0].jsonObject["type"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun `hasNonDefaultTuning ignores libbox native overrides and detects explicit tuning`() {
+        assertTrue(!RuntimeTunParams().hasNonDefaultTuning())
+        assertTrue(
+            !RuntimeTunParams(autoRedirect = true, perAppEnabled = true, perAppPackages = setOf("com.example")).hasNonDefaultTuning(),
+        )
+        assertTrue(RuntimeTunParams(findProcess = "disabled").hasNonDefaultTuning())
+        assertTrue(RuntimeTunParams(stack = "system").hasNonDefaultTuning())
+        assertTrue(RuntimeTunParams(ipv6Enabled = false).hasNonDefaultTuning())
     }
 }

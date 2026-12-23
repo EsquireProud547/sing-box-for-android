@@ -281,7 +281,21 @@ class BoxService(private val service: Service, private val platformInterface: Pl
         }
     }
 
-    private fun overrideOptions(): OverrideOptions = OverrideOptions(false, emptyList(), emptyList())
+    private fun overrideOptions(): OverrideOptions {
+        var includePackage = emptyList<String>()
+        var excludePackage = emptyList<String>()
+        if (Vendor.isPerAppProxyAvailable() && Settings.perAppProxyEnabled) {
+            // Strip any "#userId" multi-user suffix left in shared settings from ROOT_TUN mode;
+            // VpnService per-app package APIs only accept plain package names on Android.
+            val appList = Settings.getEffectivePerAppProxyList().map { it.substringBefore('#') }.distinct()
+            if (Settings.getEffectivePerAppProxyMode() == Settings.PER_APP_PROXY_INCLUDE) {
+                includePackage = (appList + Application.application.packageName).toList()
+            } else {
+                excludePackage = (appList - Application.application.packageName).toList()
+            }
+        }
+        return OverrideOptions(Settings.autoRedirect, includePackage, excludePackage)
+    }
 
     override fun getSystemProxyStatus(): SystemProxyStatus = if (service is VPNService) {
         SystemProxyStatus(service.systemProxyAvailable, service.systemProxyEnabled)
@@ -495,17 +509,12 @@ class BoxService(private val service: Service, private val platformInterface: Pl
         val overrides = OverrideManager.listEnabledForProfile(profileId).map { item ->
             OverrideEntry(item, OverrideManager.readContent(item))
         }
-        val tunParams = RuntimeTunParams(
+        val fullParams = RuntimeTunParams(
             runMode = if (Settings.serviceMode == ServiceMode.NORMAL) ServiceMode.NORMAL else ServiceMode.VPN,
             mtu = Settings.tunMtu,
             ipv6Enabled = Settings.tunIpv6Enabled,
             strictRoute = Settings.tunStrictRoute,
             bypassPrivateNetwork = Settings.tunBypassPrivateNetwork,
-            autoRedirect = Settings.autoRedirect,
-            perAppEnabled = Vendor.isPerAppProxyAvailable() && Settings.perAppProxyEnabled,
-            perAppMode = Settings.getEffectivePerAppProxyMode(),
-            perAppPackages = Settings.getEffectivePerAppProxyList(),
-            myPackageName = Application.application.packageName,
             stack = Settings.tunStack,
             udpMapping = Settings.tunUdpMapping,
             udpFiltering = Settings.tunUdpFiltering,
@@ -528,6 +537,16 @@ class BoxService(private val service: Service, private val platformInterface: Pl
             udpFragment = Settings.dialerUdpFragment,
             connectTimeout = Settings.dialerConnectTimeout,
             tcpKeepAliveMode = Settings.dialerTcpKeepAliveMode,
+        )
+        // Fast path (upstream default behavior): pass the original profile bytes straight to libbox.
+        // auto_redirect and per-app package lists are always applied natively by libbox via overrideOptions(),
+        // matching upstream daemon/instance.go without JSON round-trips or double-appending.
+        if (Settings.disableAllOverrides || (overrides.isEmpty() && !fullParams.hasNonDefaultTuning())) {
+            return rawContent
+        }
+        val tunParams = fullParams.copy(
+            autoRedirect = false,
+            perAppEnabled = false,
         )
         val result = ConfigCompiler.compile(
             rawConfig = rawContent,
