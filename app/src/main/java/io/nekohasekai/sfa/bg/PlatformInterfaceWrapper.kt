@@ -537,6 +537,8 @@ interface PlatformInterfaceWrapper : PlatformInterface {
     ) : ShellSession {
         override fun masterFD(): Int = session.masterFD()
 
+        override fun stderrFD(): Int = session.stderrFD()
+
         override fun resize(rows: Int, cols: Int) {
             session.resize(rows, cols)
         }
@@ -559,6 +561,8 @@ interface PlatformInterfaceWrapper : PlatformInterface {
         private val stderrPfd: ParcelFileDescriptor? = rootSession.stderrFD
 
         override fun masterFD(): Int = masterPfd.fd
+
+        override fun stderrFD(): Int = stderrPfd?.fd ?: -1
 
         override fun resize(rows: Int, cols: Int) {
             rootSession.resize(rows, cols)
