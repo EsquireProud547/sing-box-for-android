@@ -26,6 +26,7 @@ import io.nekohasekai.libbox.PlatformInterface
 import io.nekohasekai.libbox.SystemProxyStatus
 import io.nekohasekai.libbox.checkConfig
 import io.nekohasekai.libbox.discardPowerReportDraft
+import io.nekohasekai.libbox.hasTunInbound
 import io.nekohasekai.libbox.newCommandServer
 import io.nekohasekai.libbox.newStandaloneCommandClient
 import io.nekohasekai.libbox.promoteOOMDraft
@@ -538,15 +539,20 @@ class BoxService(private val service: Service, private val platformInterface: Pl
             connectTimeout = Settings.dialerConnectTimeout,
             tcpKeepAliveMode = Settings.dialerTcpKeepAliveMode,
         )
-        // Fast path (upstream default behavior): pass the original profile bytes straight to libbox.
-        // auto_redirect and per-app package lists are always applied natively by libbox via overrideOptions(),
-        // matching upstream daemon/instance.go without JSON round-trips or double-appending.
-        if (Settings.disableAllOverrides || (overrides.isEmpty() && !fullParams.hasNonDefaultTuning())) {
+        // If the user explicitly runs VPN Service on a profile that lacks a tun inbound,
+        // a TUN inbound must be provided or VpnService will have no tunnel fd (0 traffic).
+        val needEnsureTun = fullParams.runMode == ServiceMode.VPN &&
+            runCatching { hasTunInbound(rawContent) }.getOrDefault(false).not()
+
+        // Fast path (upstream default behavior): pass the original profile bytes straight to libbox
+        // when the profile already has TUN and no custom overrides / explicit tuning are active.
+        if (!needEnsureTun && (Settings.disableAllOverrides || (overrides.isEmpty() && !fullParams.hasNonDefaultTuning()))) {
             return rawContent
         }
         val tunParams = fullParams.copy(
             autoRedirect = false,
             perAppEnabled = false,
+            ensureTunInbound = needEnsureTun,
         )
         val result = ConfigCompiler.compile(
             rawConfig = rawContent,

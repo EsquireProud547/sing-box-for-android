@@ -317,7 +317,7 @@ fun ServiceSettingsScreen(
                     supportingContent = { Text(stringResource(R.string.run_mode_vpn_desc)) },
                     leadingContent = {
                         RadioButton(
-                            selected = runMode != ServiceMode.ROOT_TUN,
+                            selected = runMode == ServiceMode.VPN,
                             onClick = null,
                         )
                     },

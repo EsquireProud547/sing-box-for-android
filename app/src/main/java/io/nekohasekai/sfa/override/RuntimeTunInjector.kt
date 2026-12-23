@@ -50,6 +50,8 @@ data class RuntimeTunParams(
     val udpFragment: Boolean = false,
     val connectTimeout: String = "",
     val tcpKeepAliveMode: String = "",
+    // Explicit opt-in to add a default VPN TUN inbound when runMode is VPN and none exists.
+    val ensureTunInbound: Boolean = false,
 ) {
     /**
      * Whether any explicit non-default tuning option is set (for VPN / NORMAL compilation).
@@ -378,8 +380,9 @@ object RuntimeTunInjector {
         if (tunIndex >= 0) {
             inboundsList[tunIndex] = updatedTun
             root["inbounds"] = JsonArray(inboundsList)
-        } else if (params.runMode == ServiceMode.ROOT_TUN) {
-            // ROOT_TUN guarantees a TUN inbound; VPN mode must never fabricate one upstream would not create.
+        } else if (params.runMode == ServiceMode.ROOT_TUN || params.ensureTunInbound) {
+            // ROOT_TUN always needs a TUN; VPN injects one only when explicitly requested
+            // (user selected VPN Service on a profile without a tun inbound).
             inboundsList.add(0, updatedTun)
             root["inbounds"] = JsonArray(inboundsList)
         }

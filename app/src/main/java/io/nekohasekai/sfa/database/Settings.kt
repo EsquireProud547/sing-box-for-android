@@ -2,7 +2,6 @@ package io.nekohasekai.sfa.database
 
 import android.os.Build
 import androidx.room.Room
-import io.nekohasekai.libbox.hasTunInbound
 import io.nekohasekai.sfa.Application
 import io.nekohasekai.sfa.BuildConfig
 import io.nekohasekai.sfa.bg.ProxyService
@@ -23,7 +22,6 @@ import io.nekohasekai.sfa.update.FDroidMirror
 import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.GlobalScope
 import kotlinx.coroutines.launch
-import java.io.File
 
 object Settings {
     @OptIn(DelicateCoroutinesApi::class)
@@ -40,7 +38,7 @@ object Settings {
     }
     val dataStore = RoomPreferenceDataStore { instance.keyValuePairDao() }
     var selectedProfile by dataStore.long(SettingsKey.SELECTED_PROFILE) { -1L }
-    var serviceMode by dataStore.string(SettingsKey.SERVICE_MODE) { ServiceMode.NORMAL }
+    var serviceMode by dataStore.string(SettingsKey.SERVICE_MODE) { ServiceMode.VPN }
     var startedByUser by dataStore.boolean(SettingsKey.STARTED_BY_USER)
 
     var updateSource by dataStore.string(SettingsKey.UPDATE_SOURCE) { "github" }
@@ -227,24 +225,13 @@ object Settings {
     }
 
     suspend fun detectServiceMode(): String {
-        if (runMode == ServiceMode.ROOT_TUN) {
-            return ServiceMode.ROOT_TUN
+        // NaraBox exposes an explicit Run Mode switch (VPN Service / TUN Root); honor it
+        // instead of silently downgrading VPN selection to NORMAL ProxyService when a
+        // profile lacks a tun inbound (BoxService injects a TUN inbound in that case).
+        return when (runMode) {
+            ServiceMode.ROOT_TUN -> ServiceMode.ROOT_TUN
+            ServiceMode.NORMAL -> ServiceMode.NORMAL
+            else -> ServiceMode.VPN
         }
-        // Match upstream mode selection: TUN profiles use VpnService, non-TUN profiles
-        // keep using the upstream NORMAL ProxyService unless ROOT_TUN is selected.
-        try {
-            if (needVPNService()) {
-                return ServiceMode.VPN
-            }
-        } catch (_: Exception) {
-        }
-        return ServiceMode.NORMAL
-    }
-
-    private suspend fun needVPNService(): Boolean {
-        val selectedProfileId = selectedProfile
-        if (selectedProfileId == -1L) return false
-        val profile = ProfileManager.get(selectedProfileId) ?: return false
-        return hasTunInbound(File(profile.typed.path).readText())
     }
 }

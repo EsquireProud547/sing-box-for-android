@@ -557,7 +557,7 @@ class RuntimeTunInjectorTest {
     }
 
     @Test
-    fun `VPN mode never fabricates a TUN inbound for non-TUN profiles`() {
+    fun `VPN mode only injects TUN inbound when ensureTunInbound is requested`() {
         val nonTunCfg = YamlJsonCodec.parseConfigToJsonObject(
             """
             {
@@ -571,12 +571,29 @@ class RuntimeTunInjectorTest {
         assertEquals(1, defaultOut["inbounds"]!!.jsonArray.size)
         assertEquals("mixed", defaultOut["inbounds"]!!.jsonArray[0].jsonObject["type"]!!.jsonPrimitive.content)
 
-        val tunedOut = RuntimeTunInjector.inject(
+        val ensuredOut = RuntimeTunInjector.inject(
             nonTunCfg,
-            RuntimeTunParams(runMode = ServiceMode.VPN, mtu = 1500, tcpFastOpen = true),
+            RuntimeTunParams(runMode = ServiceMode.VPN, ensureTunInbound = true, autoRedirect = false),
         )
-        assertEquals(1, tunedOut["inbounds"]!!.jsonArray.size)
-        assertEquals("mixed", tunedOut["inbounds"]!!.jsonArray[0].jsonObject["type"]!!.jsonPrimitive.content)
+        assertEquals(2, ensuredOut["inbounds"]!!.jsonArray.size)
+        val tun = ensuredOut["inbounds"]!!.jsonArray[0].jsonObject
+        assertEquals("tun", tun["type"]!!.jsonPrimitive.content)
+        assertEquals(true, tun["auto_route"]!!.jsonPrimitive.boolean)
+        assertEquals(false, tun["auto_redirect"]!!.jsonPrimitive.booleanOrNull)
+        assertNull(tun["include_package"])
+        assertNull(tun["exclude_package"])
+        assertEquals(
+            listOf("172.19.0.1/30", "fdfe:dcba:9876::1/126"),
+            tun["address"]!!.jsonArray.map { it.jsonPrimitive.content },
+        )
+        assertEquals("mixed", ensuredOut["inbounds"]!!.jsonArray[1].jsonObject["type"]!!.jsonPrimitive.content)
+
+        val ipv4OnlyOut = RuntimeTunInjector.inject(
+            nonTunCfg,
+            RuntimeTunParams(runMode = ServiceMode.VPN, ensureTunInbound = true, ipv6Enabled = false),
+        )
+        val tun4 = ipv4OnlyOut["inbounds"]!!.jsonArray[0].jsonObject
+        assertEquals(listOf("172.19.0.1/30"), tun4["address"]!!.jsonArray.map { it.jsonPrimitive.content })
     }
 
     @Test
