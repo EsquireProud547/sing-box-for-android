@@ -40,12 +40,19 @@ interface JsRuntime {
 }
 
 object QuickJsRuntime : JsRuntime {
-    override suspend fun eval(script: String, timeoutMs: Long): String = withTimeout(timeoutMs) {
-        quickJs(Dispatchers.Default) {
-            memoryLimit = 64L * 1024L * 1024L
-            maxStackSize = 512L * 1024L
-            evaluate<String>(script)
+    override suspend fun eval(script: String, timeoutMs: Long): String {
+        // quickJs(dispatcher, block) is a non-suspend block; coroutine withTimeout alone cannot
+        // preempt a blocking native JS_Eval. Setting native evaluationTimeoutMillis makes QuickJS's
+        // own interrupt handler abort runaway scripts on the engine thread.
+        val result = withTimeout(timeoutMs + 1_000L) {
+            quickJs(Dispatchers.Default) {
+                memoryLimit = 64L * 1024L * 1024L
+                maxStackSize = 512L * 1024L
+                evaluationTimeoutMillis = timeoutMs
+                evaluate<String>(script)
+            }
         }
+        return result
     }
 }
 
