@@ -48,6 +48,7 @@ import java.io.File
 class RootTunService : Service() {
     companion object {
         private const val TAG = "RootTunService"
+        private const val ON_DESTROY_STOP_TIMEOUT_MS = 15_000L
     }
 
     private val status = MutableLiveData(Status.Stopped)
@@ -112,13 +113,16 @@ class RootTunService : Service() {
         }
         if (!stoppedIntentionally) {
             // Service is being torn down by the system without stopService(): do not leak
-            // the root TUN daemon and its global DNS rules. The daemon's own App-UID watchdog
-            // is a second safety net if this blocking call times out.
-            runBlocking(Dispatchers.IO) {
-                withTimeoutOrNull(10_000L) {
-                    runCatching { RootDaemonController.stop() }
+            // the root TUN daemon and its global DNS rules. Run the blocking stop off the main
+            // thread (Thread.sleep + libsu cleanup can take seconds; blocking onDestroy risks ANR).
+            // The daemon's own App-UID watchdog is a second safety net if this is interrupted.
+            Thread({
+                runBlocking(Dispatchers.IO) {
+                    withTimeoutOrNull(ON_DESTROY_STOP_TIMEOUT_MS) {
+                        runCatching { RootDaemonController.stop() }
+                    }
                 }
-            }
+            }, "root-tun-stop").start()
         }
         runCatching { notification.close() }
         serviceScope.cancel()

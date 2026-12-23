@@ -20,9 +20,11 @@ import io.nekohasekai.sfa.bg.CrashReportManager
 import io.nekohasekai.sfa.bg.LibsuConfig
 import io.nekohasekai.sfa.bg.OOMReportManager
 import io.nekohasekai.sfa.bg.PowerReportManager
+import io.nekohasekai.sfa.bg.RootDaemonController
 import io.nekohasekai.sfa.bg.UpdateProfileWork
 import io.nekohasekai.sfa.compose.screen.tools.TaildropFiles
 import io.nekohasekai.sfa.constant.Bugs
+import io.nekohasekai.sfa.constant.ServiceMode
 import io.nekohasekai.sfa.database.Settings
 import io.nekohasekai.sfa.utils.AppLanguage
 import io.nekohasekai.sfa.utils.AppLifecycleObserver
@@ -109,6 +111,10 @@ class Application : Application() {
         val dir = installWorkingDir() ?: error("android: external storage unavailable")
         setup(createSetupOptions(filesDir, dir, cacheDir))
         setupCompleted = true
+        if (Settings.runMode == ServiceMode.ROOT_TUN) {
+            runCatching { RootDaemonController.syncCommandSocketPathFromState() }
+                .onFailure { Log.w("Application", "sync root command socket path: ${it.message}") }
+        }
     }
 
     fun reloadSetupOptions() {

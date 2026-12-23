@@ -3,6 +3,7 @@ package io.nekohasekai.sfa.bg
 import android.net.LocalSocket
 import android.net.LocalSocketAddress
 import android.os.Process
+import android.util.Log
 import io.nekohasekai.libbox.newStandaloneCommandClient
 import io.nekohasekai.libbox.setCommandSocketPath
 import io.nekohasekai.sfa.Application
@@ -20,6 +21,8 @@ object RootDaemonController {
     private const val PID_FILE_NAME = "root-tun.pid"
     private const val DNS_RULES_FILE_NAME = "root-tun-dns.rules"
     private const val BOOT_SCRIPT_PATH = "/data/adb/service.d/narabox_start.sh"
+    private const val TERM_WAIT_MS = 9_000L
+    private const val KILL_WAIT_MS = 3_000L
 
     private data class ProcStat(
         val ticks: Long,
@@ -53,8 +56,25 @@ object RootDaemonController {
     private fun commandSockFile(): File = File(rootBaseDir(), "command.sock")
 
     /** Point libbox standalone command clients at the root daemon socket while Root TUN is active. */
+    private val commandSocketPathLock = Any()
+    private var commandSocketPathState: String? = null
+
     private fun applyCommandSocketPath(active: Boolean) {
-        runCatching { setCommandSocketPath(if (active) commandSockFile().absolutePath else "") }
+        val target = if (active) commandSockFile().absolutePath else ""
+        synchronized(commandSocketPathLock) {
+            if (commandSocketPathState == target) return
+            val ok = runCatching { setCommandSocketPath(target) }
+                .onFailure { Log.w("RootDaemonController", "setCommandSocketPath failed: ${it.message}") }
+                .isSuccess
+            commandSocketPathState = if (ok) target else null
+        }
+    }
+
+    /** Sync client socket path from on-disk daemon state (e.g. after a fresh process start). */
+    fun syncCommandSocketPathFromState() {
+        val state = readState()
+        val alive = state != null && isProcessAlive(state)
+        applyCommandSocketPath(alive && commandSockFile().exists())
     }
 
     private fun readState(): DaemonState? {
@@ -141,7 +161,7 @@ object RootDaemonController {
         val state = readState()
         if (state != null && isProcessAlive(state)) {
             val ready = isCommandSocketReady()
-            applyCommandSocketPath(ready)
+            if (ready) applyCommandSocketPath(true)
             return@withContext ready
         }
         // Only clean narabox-owned artifacts when leftovers exist; never touch shared sing-box/table 2022.
@@ -257,6 +277,7 @@ object RootDaemonController {
         try {
             val state = readState() ?: error("Root TUN daemon is not running")
             if (!isProcessAlive(state)) {
+                applyCommandSocketPath(false)
                 error("Root TUN daemon process is gone")
             }
             // Point standalone command clients at <filesDir>/root-tun/command.sock while the root daemon runs.
@@ -308,36 +329,42 @@ object RootDaemonController {
     }
 
     private fun stopInternal() {
-        val target = resolveTargetDaemon()
-        if (target != null) {
-            LibsuConfig.job("kill -TERM ${target.pid} 2>/dev/null || true").exec()
-            // Daemon cleanup is bounded (~5s iptables teardown budget); wait past it before SIGKILL.
-            val deadline = System.currentTimeMillis() + 6_000L
-            while (System.currentTimeMillis() < deadline) {
-                if (!isPidAliveNonZombie(target.pid)) break
-                Thread.sleep(100L)
-            }
-            if (isPidAliveNonZombie(target.pid)) {
-                LibsuConfig.job("kill -KILL ${target.pid} 2>/dev/null || true").exec()
-                val killDeadline = System.currentTimeMillis() + 3_000L
-                while (System.currentTimeMillis() < killDeadline) {
+        // Restore the default client socket path first so VPN/NORMAL standalone clients never dial root-tun.
+        applyCommandSocketPath(false)
+        try {
+            val target = resolveTargetDaemon()
+            if (target != null) {
+                LibsuConfig.job("kill -TERM ${target.pid} 2>/dev/null || true").exec()
+                // Daemon cleanup timeout is at most ~5s iptables + 1s gRPC + 2s ndc; wait past it before SIGKILL.
+                val deadline = System.currentTimeMillis() + TERM_WAIT_MS
+                while (System.currentTimeMillis() < deadline) {
                     if (!isPidAliveNonZombie(target.pid)) break
                     Thread.sleep(100L)
                 }
+                if (isPidAliveNonZombie(target.pid)) {
+                    LibsuConfig.job("kill -KILL ${target.pid} 2>/dev/null || true").exec()
+                    val killDeadline = System.currentTimeMillis() + KILL_WAIT_MS
+                    while (System.currentTimeMillis() < killDeadline) {
+                        if (!isPidAliveNonZombie(target.pid)) break
+                        Thread.sleep(100L)
+                    }
+                }
+            }
+            // Clean up residual iptables/ip rule state (covers SIGKILL, crash, or leftover auto_redirect chains).
+            runCatching { runResidualCleanupShell() }
+        } finally {
+            stateFile().delete()
+            pidFile().delete()
+            configFile().delete()
+            commandSockFile().delete()
+
+            val myUid = Process.myUid()
+            val workDir = workingDir()
+            // -h prevents chown from dereferencing symlinks pointing outside workingDir.
+            runCatching {
+                LibsuConfig.job("chown -h -R $myUid:$myUid ${shellQuote(workDir.absolutePath)} 2>/dev/null || true").exec()
             }
         }
-        // Clean up residual iptables/ip rule state (covers SIGKILL, crash, or leftover auto_redirect chains).
-        runResidualCleanupShell()
-        applyCommandSocketPath(false)
-        stateFile().delete()
-        pidFile().delete()
-        configFile().delete()
-        commandSockFile().delete()
-
-        val myUid = Process.myUid()
-        val workDir = workingDir()
-        // -h prevents chown from dereferencing symlinks pointing outside workingDir.
-        LibsuConfig.job("chown -h -R $myUid:$myUid ${shellQuote(workDir.absolutePath)} 2>/dev/null || true").exec()
     }
 
     private fun runResidualCleanupShell(includeSharedSingTun: Boolean = true) {
@@ -366,7 +393,7 @@ object RootDaemonController {
             clean_chain() {
               bin="${'$'}1"; tbl="${'$'}2"; hk="${'$'}3"; ch="${'$'}4"
               i=0
-              while [ "${'$'}i" -lt 16 ] && "${'$'}bin" -w 2 -t "${'$'}tbl" -D "${'$'}hk" -j "${'$'}ch" >/dev/null 2>&1; do
+              while [ "${'$'}i" -lt 32 ] && "${'$'}bin" -w 2 -t "${'$'}tbl" -D "${'$'}hk" -j "${'$'}ch" >/dev/null 2>&1; do
                 i=${'$'}((i + 1))
               done
               "${'$'}bin" -w 2 -t "${'$'}tbl" -F "${'$'}ch" >/dev/null 2>&1
@@ -407,7 +434,7 @@ object RootDaemonController {
             }
             cleanup_rules_file $rulesPath
             cleanup_rules_file $legacyRulesPath
-            rm -f $legacyPrioPath
+            rm -f "${'$'}{rulesPath}.tmp" "${'$'}{legacyRulesPath}.tmp" $legacyPrioPath
             $sharedCleanScript
             ndc resolver flushdefaultif >/dev/null 2>&1 || true
         """.trimIndent()
