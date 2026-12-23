@@ -280,22 +280,7 @@ class BoxService(private val service: Service, private val platformInterface: Pl
         }
     }
 
-    private fun overrideOptions(): OverrideOptions {
-        var includePackage = emptyList<String>()
-        var excludePackage = emptyList<String>()
-        if (Vendor.isPerAppProxyAvailable() && Settings.perAppProxyEnabled) {
-            val appList = Settings.getEffectivePerAppProxyList()
-                .map { it.substringBefore('#') }
-                .filter { it.isNotBlank() }
-                .toSet()
-            if (Settings.getEffectivePerAppProxyMode() == Settings.PER_APP_PROXY_INCLUDE) {
-                includePackage = (appList + Application.application.packageName).toList()
-            } else {
-                excludePackage = (appList - Application.application.packageName).toList()
-            }
-        }
-        return OverrideOptions(false, includePackage, excludePackage)
-    }
+    private fun overrideOptions(): OverrideOptions = OverrideOptions(false, emptyList(), emptyList())
 
     override fun getSystemProxyStatus(): SystemProxyStatus = if (service is VPNService) {
         SystemProxyStatus(service.systemProxyAvailable, service.systemProxyEnabled)

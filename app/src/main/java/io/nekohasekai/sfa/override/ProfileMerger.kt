@@ -10,7 +10,8 @@ import java.security.MessageDigest
 
 object ProfileMerger {
     private val groupTypes = setOf("selector", "urltest")
-    private val builtInTypes = setOf("direct", "block", "dns")
+    // dns outbound was removed in sing-box 1.13.0.
+    private val builtInTypes = setOf("direct", "block")
 
     fun merge(
         profiles: List<Pair<String, String>>,
@@ -39,7 +40,11 @@ object ProfileMerger {
         val groupTags = existingGroups.mapNotNull {
             (it["tag"] as? JsonPrimitive)?.contentOrNull
         }.toSet()
+        val endpointTags = (parsed.first().second["endpoints"] as? JsonArray)
+            ?.mapNotNull { ((it as? JsonObject)?.get("tag") as? JsonPrimitive)?.contentOrNull }
+            ?.toSet() ?: emptySet()
         usedTags.addAll(groupTags)
+        usedTags.addAll(endpointTags)
 
         for (ob in baseOutbounds) {
             val type = (ob["type"] as? JsonPrimitive)?.contentOrNull ?: continue
@@ -127,8 +132,12 @@ object ProfileMerger {
                 val rawOldMembers = (grp["outbounds"] as? JsonArray)
                     ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
                     ?: emptyList()
-                val preservedNonNodeMembers = rawOldMembers.filter { it in groupTags || it in builtInTags }
-                val hadProxyNodes = rawOldMembers.any { it !in groupTags && it !in builtInTags }
+                val preservedNonNodeMembers = rawOldMembers.filter {
+                    it in groupTags || it in builtInTags || it in endpointTags
+                }
+                val hadProxyNodes = rawOldMembers.any {
+                    it !in groupTags && it !in builtInTags && it !in endpointTags
+                }
                 val newMembers = if (hadProxyNodes || preservedNonNodeMembers.isEmpty()) {
                     (preservedNonNodeMembers + keptNodeTags).distinct()
                 } else {
@@ -150,7 +159,97 @@ object ProfileMerger {
         }
 
         base["outbounds"] = JsonArray(mergedOutbounds)
+        if (baseTagRenameMap.isNotEmpty()) {
+            remapBaseReferences(base, baseTagRenameMap)
+        }
         return YamlJsonCodec.prettyJson(JsonObject(base))
+    }
+
+    private fun remapBaseReferences(
+        base: LinkedHashMap<String, JsonElement>,
+        renameMap: Map<String, String>,
+    ) {
+        val routeElem = base["route"] as? JsonObject
+        if (routeElem != null) {
+            val routeMap = LinkedHashMap<String, JsonElement>(routeElem)
+            var routeChanged = false
+            val oldFinal = (routeMap["final"] as? JsonPrimitive)?.contentOrNull
+            val newFinal = oldFinal?.let { renameMap[it] }
+            if (newFinal != null && newFinal != oldFinal) {
+                routeMap["final"] = JsonPrimitive(newFinal)
+                routeChanged = true
+            }
+            val rules = routeMap["rules"] as? JsonArray
+            if (rules != null) {
+                var rulesChanged = false
+                val updatedRules = rules.map { elem ->
+                    val obj = elem as? JsonObject ?: return@map elem
+                    val oldOut = (obj["outbound"] as? JsonPrimitive)?.contentOrNull
+                    val newOut = oldOut?.let { renameMap[it] }
+                    if (newOut != null && newOut != oldOut) {
+                        rulesChanged = true
+                        val map = LinkedHashMap<String, JsonElement>(obj)
+                        map["outbound"] = JsonPrimitive(newOut)
+                        JsonObject(map)
+                    } else {
+                        elem
+                    }
+                }
+                if (rulesChanged) {
+                    routeMap["rules"] = JsonArray(updatedRules)
+                    routeChanged = true
+                }
+            }
+            val ruleSets = routeMap["rule_set"] as? JsonArray
+            if (ruleSets != null) {
+                var rsChanged = false
+                val updatedRs = ruleSets.map { elem ->
+                    val obj = elem as? JsonObject ?: return@map elem
+                    val oldDetour = (obj["download_detour"] as? JsonPrimitive)?.contentOrNull
+                    val newDetour = oldDetour?.let { renameMap[it] }
+                    if (newDetour != null && newDetour != oldDetour) {
+                        rsChanged = true
+                        val map = LinkedHashMap<String, JsonElement>(obj)
+                        map["download_detour"] = JsonPrimitive(newDetour)
+                        JsonObject(map)
+                    } else {
+                        elem
+                    }
+                }
+                if (rsChanged) {
+                    routeMap["rule_set"] = JsonArray(updatedRs)
+                    routeChanged = true
+                }
+            }
+            if (routeChanged) {
+                base["route"] = JsonObject(routeMap)
+            }
+        }
+        val dnsElem = base["dns"] as? JsonObject
+        if (dnsElem != null) {
+            val servers = dnsElem["servers"] as? JsonArray
+            if (servers != null) {
+                var serversChanged = false
+                val updatedServers = servers.map { elem ->
+                    val obj = elem as? JsonObject ?: return@map elem
+                    val oldDetour = (obj["detour"] as? JsonPrimitive)?.contentOrNull
+                    val newDetour = oldDetour?.let { renameMap[it] }
+                    if (newDetour != null && newDetour != oldDetour) {
+                        serversChanged = true
+                        val map = LinkedHashMap<String, JsonElement>(obj)
+                        map["detour"] = JsonPrimitive(newDetour)
+                        JsonObject(map)
+                    } else {
+                        elem
+                    }
+                }
+                if (serversChanged) {
+                    val dnsMap = LinkedHashMap<String, JsonElement>(dnsElem)
+                    dnsMap["servers"] = JsonArray(updatedServers)
+                    base["dns"] = JsonObject(dnsMap)
+                }
+            }
+        }
     }
 
     private fun fingerprint(outbound: JsonObject): String {

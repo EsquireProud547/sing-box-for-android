@@ -393,4 +393,52 @@ class RuntimeTunInjectorTest {
         assertEquals("hybrid", route["default_network_strategy"]!!.jsonPrimitive.content)
         assertNull(route["default_fallback_delay"])
     }
+
+    @Test
+    fun `preserves single-value Listable fields, filters dns_address, falls back empty IPv6-only address, and strips outbound routing_mark on auto_redirect`() {
+        val cfg = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            {
+              "inbounds": [
+                {
+                  "type": "tun",
+                  "tag": "tun-in",
+                  "address": ["fdfe:dcba:9876::1/126"],
+                  "dns_address": ["172.19.0.2", "fdfe:dcba:9876::2"],
+                  "route_exclude_address": "198.51.100.0/24",
+                  "exclude_uid": 10050
+                }
+              ],
+              "outbounds": [
+                { "type": "direct", "tag": "direct", "routing_mark": "0x200000" }
+              ],
+              "route": {
+                "default_mark": "0x04000000"
+              }
+            }
+            """.trimIndent(),
+        )
+        val out = RuntimeTunInjector.inject(
+            cfg,
+            RuntimeTunParams(
+                runMode = ServiceMode.ROOT_TUN,
+                ipv6Enabled = false,
+                bypassPrivateNetwork = true,
+                autoRedirect = true,
+                myUid = 10234,
+            ),
+        )
+        val tun = out["inbounds"]!!.jsonArray[0].jsonObject
+        assertEquals(listOf("172.19.0.1/30"), tun["address"]!!.jsonArray.map { it.jsonPrimitive.content })
+        assertEquals(listOf("172.19.0.2"), tun["dns_address"]!!.jsonArray.map { it.jsonPrimitive.content })
+        val excludes = tun["route_exclude_address"]!!.jsonArray.map { it.jsonPrimitive.content }
+        assertTrue("198.51.100.0/24" in excludes)
+        assertTrue("10.0.0.0/8" in excludes)
+        val excludeUids = tun["exclude_uid"]!!.jsonArray.map { it.jsonPrimitive.int }
+        assertEquals(listOf(10050, 10234), excludeUids)
+        val route = out["route"]!!.jsonObject
+        assertNull(route["default_mark"])
+        val direct = out["outbounds"]!!.jsonArray[0].jsonObject
+        assertNull(direct["routing_mark"])
+    }
 }

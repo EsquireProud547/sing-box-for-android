@@ -74,9 +74,9 @@ class HTTPClient : Closeable {
             return SubscriptionUserInfo(upload, download, total, expire)
         }
 
-        private fun resolveLocalProxyPort(explicitPort: Int?): Int {
+        private fun resolveLocalProxyEndpoint(explicitPort: Int?): Pair<String, Int> {
             if (explicitPort != null && explicitPort in 1..65535) {
-                return explicitPort
+                return "127.0.0.1" to explicitPort
             }
             val candidateFiles = buildList {
                 add(File(Application.application.filesDir, "runtime-root.json"))
@@ -92,7 +92,7 @@ class HTTPClient : Closeable {
             }
             for (file in candidateFiles) {
                 if (!file.exists()) continue
-                val port = runCatching {
+                val endpoint = runCatching {
                     val obj = YamlJsonCodec.parseConfigToJsonObject(file.readText())
                     val inbounds = obj["inbounds"] as? JsonArray ?: return@runCatching null
                     inbounds.firstNotNullOfOrNull { elem ->
@@ -102,15 +102,20 @@ class HTTPClient : Closeable {
                         val hasUsers = (inb["users"] as? JsonArray)?.isNotEmpty() == true
                         val tlsEnabled = ((inb["tls"] as? JsonObject)?.get("enabled") as? JsonPrimitive)?.booleanOrNull == true
                         if ((type == "mixed" || type == "http") && listenPort in 1..65535 && !hasUsers && !tlsEnabled) {
-                            listenPort
+                            val rawListen = (inb["listen"] as? JsonPrimitive)?.contentOrNull.orEmpty().trim()
+                            val host = when (rawListen) {
+                                "", "0.0.0.0", "::", "[::]" -> "127.0.0.1"
+                                else -> rawListen.removeSurrounding("[", "]")
+                            }
+                            host to listenPort
                         } else {
                             null
                         }
                     }
                 }.getOrNull()
-                if (port != null) return port
+                if (endpoint != null) return endpoint
             }
-            return 2080
+            error("No local unauthenticated mixed/http inbound found for proxy update")
         }
     }
 
@@ -135,8 +140,8 @@ class HTTPClient : Closeable {
     ): HttpFetchResult {
         val ua = customUserAgent?.takeIf { it.isNotBlank() } ?: userAgent
         val effectiveProxy = if (useProxy) {
-            val port = resolveLocalProxyPort(proxyPort)
-            Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", port))
+            val (host, port) = resolveLocalProxyEndpoint(proxyPort)
+            Proxy(Proxy.Type.HTTP, InetSocketAddress(host, port))
         } else {
             null
         }

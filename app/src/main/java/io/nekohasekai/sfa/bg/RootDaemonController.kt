@@ -93,7 +93,7 @@ object RootDaemonController {
         isCommandSocketReady()
     }
 
-    suspend fun start(compiledJson: String, disableNftables: Boolean): Result<Unit> = withContext(Dispatchers.IO) {
+    suspend fun start(compiledJson: String): Result<Unit> = withContext(Dispatchers.IO) {
         try {
             val bin = binaryFile()
             require(bin.exists()) { "libboxcore.so missing at ${bin.absolutePath}" }
@@ -113,9 +113,7 @@ object RootDaemonController {
             val baseDir = filesDir().apply { mkdirs() }
             val pidPath = pidFile().absolutePath
 
-            val envPrefix = if (disableNftables) "DISABLE_NFTABLES=1 " else ""
             val cmd = buildString {
-                append(envPrefix)
                 append("nohup ")
                 append(shellQuote(bin.absolutePath))
                 append(" narabox-root")

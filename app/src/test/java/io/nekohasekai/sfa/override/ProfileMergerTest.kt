@@ -75,4 +75,54 @@ class ProfileMergerTest {
         // Chain detour still points to valid tag
         assertEquals("nodeA", outbounds["chainA"]!!.jsonObject["detour"]!!.jsonPrimitive.content)
     }
+
+    @Test
+    fun `merge preserves endpoint tags in groups and remaps direct node references`() {
+        val p1 = """
+            {
+              "endpoints": [
+                { "type": "wireguard", "tag": "wg-ep" }
+              ],
+              "dns": {
+                "servers": [
+                  { "type": "udp", "tag": "remote", "server": "1.1.1.1", "detour": "nodeA" }
+                ]
+              },
+              "outbounds": [
+                { "type": "selector", "tag": "proxy", "outbounds": ["wg-ep", "nodeA", "direct"] },
+                { "type": "socks", "tag": "nodeA", "server": "1.1.1.1", "server_port": 1080 },
+                { "type": "direct", "tag": "direct" }
+              ],
+              "route": {
+                "final": "nodeA",
+                "rules": [
+                  { "domain": ["example.com"], "outbound": "nodeA" }
+                ],
+                "rule_set": [
+                  { "type": "remote", "tag": "rs", "url": "https://example.com/rs.srs", "download_detour": "nodeA" }
+                ]
+              }
+            }
+        """.trimIndent()
+        val p2 = """
+            {
+              "outbounds": [
+                { "type": "socks", "tag": "nodeB", "server": "2.2.2.2", "server_port": 1080 }
+              ]
+            }
+        """.trimIndent()
+
+        val merged = YamlJsonCodec.parseConfigToJsonObject(
+            ProfileMerger.merge(listOf("S1" to p1, "S2" to p2), addPrefix = true, deduplicate = false),
+        )
+        val outbounds = merged["outbounds"]!!.jsonArray.associateBy { it.jsonObject["tag"]!!.jsonPrimitive.content }
+        val members = outbounds["proxy"]!!.jsonObject["outbounds"]!!.jsonArray.map { it.jsonPrimitive.content }
+        assertEquals(listOf("wg-ep", "direct", "[S1] nodeA", "[S2] nodeB"), members)
+
+        val route = merged["route"]!!.jsonObject
+        assertEquals("[S1] nodeA", route["final"]!!.jsonPrimitive.content)
+        assertEquals("[S1] nodeA", route["rules"]!!.jsonArray[0].jsonObject["outbound"]!!.jsonPrimitive.content)
+        assertEquals("[S1] nodeA", route["rule_set"]!!.jsonArray[0].jsonObject["download_detour"]!!.jsonPrimitive.content)
+        assertEquals("[S1] nodeA", merged["dns"]!!.jsonObject["servers"]!!.jsonArray[0].jsonObject["detour"]!!.jsonPrimitive.content)
+    }
 }

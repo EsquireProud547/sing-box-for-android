@@ -154,8 +154,13 @@ object RuntimeTunInjector {
 
         if (!params.ipv6Enabled) {
             filterOutIpv6Cidrs(tunMap, "address")
+            filterOutIpv6Cidrs(tunMap, "dns_address")
             filterOutIpv6Cidrs(tunMap, "route_address")
             filterOutIpv6Cidrs(tunMap, "route_exclude_address")
+            val remainingAddresses = asStringList(tunMap["address"])
+            if (remainingAddresses.isEmpty()) {
+                tunMap["address"] = JsonArray(listOf(JsonPrimitive("172.19.0.1/30")))
+            }
         }
 
         if (params.strictRoute) {
@@ -163,9 +168,7 @@ object RuntimeTunInjector {
         }
 
         if (params.bypassPrivateNetwork) {
-            val existingExcludes = (tunMap["route_exclude_address"] as? JsonArray)
-                ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
-                ?.toMutableList() ?: mutableListOf()
+            val existingExcludes = asStringList(tunMap["route_exclude_address"]).toMutableList()
             for (cidr in privateIpv4Cidrs) {
                 if (cidr !in existingExcludes) existingExcludes.add(cidr)
             }
@@ -253,9 +256,7 @@ object RuntimeTunInjector {
                     tunMap.remove("include_uid")
                 }
             } else if (params.myUid >= 0) {
-                val existingExclude = (tunMap["exclude_uid"] as? JsonArray)
-                    ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.toIntOrNull() }
-                    ?: emptyList()
+                val existingExclude = asIntList(tunMap["exclude_uid"])
                 val excludeUids = (existingExclude + params.myUid).distinct().sorted()
                 tunMap["exclude_uid"] = JsonArray(excludeUids.map { JsonPrimitive(it) })
             }
@@ -269,7 +270,7 @@ object RuntimeTunInjector {
             }
 
             if (params.bypassRuleSetTags.isNotEmpty()) {
-                val definedRuleSets = ((root["route"] as? JsonObject)?.get("rule_set") as? JsonArray)
+                val definedRuleSets = (routeObj["rule_set"] as? JsonArray)
                     ?.mapNotNull { ((it as? JsonObject)?.get("tag") as? JsonPrimitive)?.contentOrNull }
                     ?.toSet() ?: emptySet()
                 val validTags = params.bypassRuleSetTags.filter { it in definedRuleSets }.distinct()
@@ -280,8 +281,9 @@ object RuntimeTunInjector {
 
             routeObj["auto_detect_interface"] = JsonPrimitive(true)
             if (params.autoRedirect) {
-                // sing-box v1.15 forbids route.default_mark when tun.auto_redirect is enabled.
+                // sing-box v1.15 forbids route.default_mark and outbound.routing_mark when tun.auto_redirect is enabled.
                 routeObj.remove("default_mark")
+                stripOutboundRoutingMarks(root)
             } else if (!routeObj.containsKey("default_mark")) {
                 routeObj["default_mark"] = JsonPrimitive(DEFAULT_ROOT_TUN_MARK)
             }
@@ -591,6 +593,32 @@ object RuntimeTunInjector {
                 "auto_route" to JsonPrimitive(true),
             ),
         )
+    }
+
+    private fun asStringList(element: JsonElement?): List<String> = when (element) {
+        is JsonArray -> element.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+        is JsonPrimitive -> listOfNotNull(element.contentOrNull)
+        else -> emptyList()
+    }
+
+    private fun asIntList(element: JsonElement?): List<Int> = when (element) {
+        is JsonArray -> element.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.toIntOrNull() }
+        is JsonPrimitive -> listOfNotNull(element.contentOrNull?.toIntOrNull())
+        else -> emptyList()
+    }
+
+    private fun stripOutboundRoutingMarks(root: LinkedHashMap<String, JsonElement>) {
+        val outbounds = root["outbounds"] as? JsonArray ?: return
+        var changed = false
+        val updated = outbounds.map { elem ->
+            val obj = elem as? JsonObject ?: return@map elem
+            if (!obj.containsKey("routing_mark")) return@map elem
+            changed = true
+            JsonObject(obj.filterKeys { it != "routing_mark" })
+        }
+        if (changed) {
+            root["outbounds"] = JsonArray(updated)
+        }
     }
 
     private fun filterOutIpv6Cidrs(map: LinkedHashMap<String, JsonElement>, key: String) {

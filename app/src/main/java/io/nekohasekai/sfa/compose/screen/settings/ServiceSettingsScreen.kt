@@ -114,7 +114,6 @@ fun ServiceSettingsScreen(
     var tunBypassPrivate by remember { mutableStateOf(Settings.tunBypassPrivateNetwork) }
     var tunAutoRedirect by remember { mutableStateOf(Settings.tunAutoRedirect) }
     var tunRootBypassDirect by remember { mutableStateOf(Settings.tunRootBypassDirect) }
-    var tunDisableNftables by remember { mutableStateOf(Settings.tunDisableNftables) }
     var tunOverrideVpn by remember { mutableStateOf(Settings.tunOverrideAndroidVpn) }
     var tunSharedInterfaces by remember { mutableStateOf(Settings.tunSharedInterfaces.joinToString(", ")) }
     var tunBypassRuleSets by remember { mutableStateOf(Settings.tunBypassRuleSetTags.joinToString(", ")) }
@@ -465,23 +464,6 @@ fun ServiceSettingsScreen(
                                     scope.launch(Dispatchers.IO) {
                                         Settings.tunRootBypassDirect = checked
                                         withContext(Dispatchers.Main) { notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload) }
-                                    }
-                                },
-                            )
-                        },
-                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                    )
-                    ListItem(
-                        headlineContent = { Text(stringResource(R.string.tun_disable_nftables)) },
-                        supportingContent = { Text(stringResource(R.string.tun_disable_nftables_desc)) },
-                        trailingContent = {
-                            Switch(
-                                checked = tunDisableNftables,
-                                onCheckedChange = { checked ->
-                                    tunDisableNftables = checked
-                                    scope.launch(Dispatchers.IO) {
-                                        Settings.tunDisableNftables = checked
-                                        withContext(Dispatchers.Main) { notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Restart) }
                                     }
                                 },
                             )

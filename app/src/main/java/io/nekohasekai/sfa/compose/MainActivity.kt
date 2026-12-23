@@ -287,7 +287,7 @@ class MainActivity :
             launchCustomTab(uri.toString())
             return
         }
-        if (uri.scheme == "sing-box" && uri.host == "import-remote-profile") {
+        if ((uri.scheme == "sing-box" || uri.scheme == "narabox") && uri.host == "import-remote-profile") {
             try {
                 val profile = parseRemoteProfileImportLink(uri.toString())
                 pendingImportProfile = Triple(profile.name, profile.host, profile.url)
