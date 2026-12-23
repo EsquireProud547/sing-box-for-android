@@ -44,6 +44,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
 
 class RootTunService : Service() {
     companion object {
@@ -59,6 +60,8 @@ class RootTunService : Service() {
 
     @Volatile
     private var startJob: Job? = null
+
+    private val pendingReloads = AtomicInteger(0)
 
     @Volatile
     private var stoppedIntentionally = false
@@ -83,14 +86,23 @@ class RootTunService : Service() {
         registerReceiversIfNeeded()
 
         startJob = serviceScope.launch {
-            lifecycleMutex.withLock {
-                if (!isActive || status.value != Status.Starting) return@withLock
-                // Keep DataStore mode flags aligned even when launched directly (e.g. boot script),
-                // so ServiceConnection, BoxService.reload(), and UI target RootTunService.
-                Settings.runMode = ServiceMode.ROOT_TUN
-                Settings.serviceMode = ServiceMode.ROOT_TUN
-                Settings.startedByUser = true
-                startInternal()
+            try {
+                lifecycleMutex.withLock {
+                    if (!isActive || status.value != Status.Starting) return@withLock
+                    // Keep DataStore mode flags aligned even when launched directly (e.g. boot script),
+                    // so ServiceConnection, BoxService.reload(), and UI target RootTunService.
+                    Settings.runMode = ServiceMode.ROOT_TUN
+                    Settings.serviceMode = ServiceMode.ROOT_TUN
+                    Settings.startedByUser = true
+                    startInternal()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                Log.e(TAG, "root tun start failed", e)
+                if (currentCoroutineContext().isActive && status.value == Status.Starting) {
+                    runCatching { stopAndAlert(Alert.StartService, e.message ?: e.toString()) }
+                }
             }
         }
         return START_NOT_STICKY
@@ -264,26 +276,31 @@ class RootTunService : Service() {
 
     private fun reloadService() {
         if (status.value != Status.Started) return
+        pendingReloads.incrementAndGet()
         serviceScope.launch {
-            lifecycleMutex.withLock {
-                if (status.value != Status.Started) return@withLock
-                val compileResult = compileActiveProfile()
-                val (profileName, compiledJson) = compileResult.getOrElse { err ->
-                    Log.e(TAG, "Reload compile failed: ${err.message}")
-                    binder.broadcast { it.onServiceAlert(Alert.CreateService.ordinal, err.message) }
-                    return@withLock
-                }
-                lastProfileName = profileName
-                val reloadRes = RootDaemonController.reload(compiledJson)
-                if (reloadRes.isFailure) {
-                    val msg = reloadRes.exceptionOrNull()?.message
-                    Log.e(TAG, "Reload failed: $msg")
-                    binder.broadcast { it.onServiceAlert(Alert.StartService.ordinal, msg) }
-                } else {
-                    withContext(Dispatchers.Main) {
-                        notification.show(lastProfileName, R.string.status_started)
+            try {
+                lifecycleMutex.withLock {
+                    if (status.value != Status.Started) return@withLock
+                    val compileResult = compileActiveProfile()
+                    val (profileName, compiledJson) = compileResult.getOrElse { err ->
+                        Log.e(TAG, "Reload compile failed: ${err.message}")
+                        binder.broadcast { it.onServiceAlert(Alert.CreateService.ordinal, err.message) }
+                        return@withLock
+                    }
+                    lastProfileName = profileName
+                    val reloadRes = RootDaemonController.reload(compiledJson)
+                    if (reloadRes.isFailure) {
+                        val msg = reloadRes.exceptionOrNull()?.message
+                        Log.e(TAG, "Reload failed: $msg")
+                        binder.broadcast { it.onServiceAlert(Alert.StartService.ordinal, msg) }
+                    } else {
+                        withContext(Dispatchers.Main) {
+                            notification.show(lastProfileName, R.string.status_started)
+                        }
                     }
                 }
+            } finally {
+                pendingReloads.decrementAndGet()
             }
         }
     }
@@ -301,6 +318,11 @@ class RootTunService : Service() {
         startJob = null
         serviceScope.launch {
             pendingStart?.cancelAndJoin()
+            // A reload blocked in the synchronous command-client RPC holds lifecycleMutex.
+            // Stop the daemon first so the RPC fails promptly instead of delaying stop cleanup.
+            if (pendingReloads.get() > 0) {
+                RootDaemonController.stop()
+            }
             lifecycleMutex.withLock {
                 RootDaemonController.stop()
                 Settings.startedByUser = false

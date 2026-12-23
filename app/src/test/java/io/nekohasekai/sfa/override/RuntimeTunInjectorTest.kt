@@ -626,6 +626,60 @@ class RuntimeTunInjectorTest {
     }
 
     @Test
+    fun `loopback and unspecified tun prefixes are stripped and address falls back`() {
+        val cfg = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            {
+              "inbounds": [
+                {
+                  "type": "tun",
+                  "tag": "tun-in",
+                  "address": ["127.0.0.1/30", "::1/128", "0.0.0.0/30"],
+                  "dns_address": ["127.0.0.1", "8.8.8.8"],
+                  "route_address": ["127.0.0.0/8", "10.0.0.0/8"],
+                  "route_exclude_address": ["127.0.0.0/8", "192.168.0.0/16"],
+                  "auto_route": true
+                }
+              ]
+            }
+            """.trimIndent(),
+        )
+        for (mode in listOf(ServiceMode.VPN, ServiceMode.ROOT_TUN)) {
+            val out = RuntimeTunInjector.inject(cfg, RuntimeTunParams(runMode = mode))
+            val tun = out["inbounds"]!!.jsonArray[0].jsonObject
+            assertEquals(listOf("172.19.0.1/30"), tun["address"]!!.jsonArray.map { it.jsonPrimitive.content })
+            assertEquals(listOf("8.8.8.8"), tun["dns_address"]!!.jsonArray.map { it.jsonPrimitive.content })
+            assertEquals(listOf("10.0.0.0/8"), tun["route_address"]!!.jsonArray.map { it.jsonPrimitive.content })
+            assertEquals(
+                listOf("192.168.0.0/16"),
+                tun["route_exclude_address"]!!.jsonArray.map { it.jsonPrimitive.content },
+            )
+        }
+
+        // A profile containing only loopback route entries must drop the key entirely.
+        val onlyLoopbackRoutes = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            {
+              "inbounds": [
+                {
+                  "type": "tun",
+                  "tag": "tun-in",
+                  "address": ["172.19.0.1/30"],
+                  "route_address": ["127.0.0.0/8"],
+                  "route_exclude_address": ["127.0.0.0/8"]
+                }
+              ]
+            }
+            """.trimIndent(),
+        )
+        val cleaned = RuntimeTunInjector.inject(onlyLoopbackRoutes, RuntimeTunParams(runMode = ServiceMode.VPN))
+        val cleanedTun = cleaned["inbounds"]!!.jsonArray[0].jsonObject
+        assertNull(cleanedTun["route_address"])
+        assertNull(cleanedTun["route_exclude_address"])
+        assertEquals(listOf("172.19.0.1/30"), cleanedTun["address"]!!.jsonArray.map { it.jsonPrimitive.content })
+    }
+
+    @Test
     fun `hasNonDefaultTuning ignores libbox native overrides and detects explicit tuning`() {
         assertTrue(!RuntimeTunParams().hasNonDefaultTuning())
         assertTrue(

@@ -1,12 +1,14 @@
 package io.nekohasekai.sfa.bg
 
 import android.content.Intent
-import android.content.pm.PackageManager.NameNotFoundException
+import android.net.InetAddresses
 import android.net.IpPrefix
 import android.net.ProxyInfo
 import android.net.VpnService
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.util.Log
 import androidx.annotation.RequiresApi
 import io.nekohasekai.libbox.DNSModeDisabled
@@ -14,10 +16,6 @@ import io.nekohasekai.libbox.Notification
 import io.nekohasekai.libbox.RoutePrefix
 import io.nekohasekai.libbox.TunOptions
 import io.nekohasekai.sfa.database.Settings
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withContext
-import java.net.InetAddress
 
 class VPNService :
     VpnService(),
@@ -43,11 +41,9 @@ class VPNService :
     }
 
     override fun onRevoke() {
-        runBlocking {
-            withContext(Dispatchers.Main) {
-                service.onRevoke()
-            }
-        }
+        // May be called on a binder thread; BoxService.stopService touches LiveData on main.
+        // Post instead of runBlocking so a main-thread callback cannot deadlock.
+        Handler(Looper.getMainLooper()).post { service.onRevoke() }
     }
 
     override fun autoDetectInterfaceControl(fd: Int) {
@@ -60,10 +56,16 @@ class VPNService :
     override fun openTun(options: TunOptions): Int {
         if (prepare(this) != null) error("android: missing vpn permission")
 
-        val builder =
-            Builder()
-                .setSession("NaraBox")
-                .setMtu(options.mtu)
+        val builder = Builder().setSession("NaraBox")
+        if (options.mtu > 0) {
+            try {
+                builder.setMtu(options.mtu)
+            } catch (e: IllegalArgumentException) {
+                Log.w(TAG, "skip invalid tun mtu ${options.mtu}: ${e.message}")
+            }
+        } else {
+            Log.w(TAG, "skip invalid tun mtu ${options.mtu}")
+        }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             builder.setMetered(false)
@@ -73,14 +75,20 @@ class VPNService :
             builder.allowBypass()
         }
 
+        var addedInet4 = false
         val inet4Address = options.inet4Address
         for (address in inet4Address) {
-            builder.tryAddAddress(address)
+            if (builder.tryAddAddress(address)) addedInet4 = true
         }
 
+        var addedInet6 = false
         val inet6Address = options.inet6Address
         for (address in inet6Address) {
-            builder.tryAddAddress(address)
+            if (builder.tryAddAddress(address)) addedInet6 = true
+        }
+        if (!addedInet4 && !addedInet6) {
+            Log.w(TAG, "all tun addresses invalid, falling back to 172.19.0.1/30")
+            addedInet4 = builder.tryAddAddress("172.19.0.1", 30)
         }
 
         if (options.autoRoute) {
@@ -92,21 +100,27 @@ class VPNService :
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 val inet4RouteAddress = options.inet4RouteAddress
-                if (inet4RouteAddress.isNotEmpty()) {
-                    for (address in inet4RouteAddress) {
-                        builder.tryAddRoute(address)
+                var addedInet4Route = false
+                for (address in inet4RouteAddress) {
+                    if (builder.tryAddRoute(address)) addedInet4Route = true
+                }
+                if (!addedInet4Route && addedInet4) {
+                    if (inet4RouteAddress.isNotEmpty()) {
+                        Log.w(TAG, "all inet4 route_address entries invalid, falling back to 0.0.0.0/0")
                     }
-                } else if (inet4Address.isNotEmpty()) {
-                    builder.addRoute("0.0.0.0", 0)
+                    builder.tryAddRouteString("0.0.0.0", 0)
                 }
 
                 val inet6RouteAddress = options.inet6RouteAddress
-                if (inet6RouteAddress.isNotEmpty()) {
-                    for (address in inet6RouteAddress) {
-                        builder.tryAddRoute(address)
+                var addedInet6Route = false
+                for (address in inet6RouteAddress) {
+                    if (builder.tryAddRoute(address)) addedInet6Route = true
+                }
+                if (!addedInet6Route && addedInet6) {
+                    if (inet6RouteAddress.isNotEmpty()) {
+                        Log.w(TAG, "all inet6 route_address entries invalid, falling back to ::/0")
                     }
-                } else if (inet6Address.isNotEmpty()) {
-                    builder.addRoute("::", 0)
+                    builder.tryAddRouteString("::", 0)
                 }
 
                 for (address in options.inet4RouteExcludeAddress) {
@@ -117,45 +131,61 @@ class VPNService :
                     builder.tryAddRoute(address, exclude = true)
                 }
             } else {
+                var addedInet4Range = false
                 for (address in options.inet4RouteRange) {
-                    builder.tryAddRouteLegacy(address)
+                    if (builder.tryAddRouteLegacy(address)) addedInet4Range = true
+                }
+                if (!addedInet4Range && addedInet4) {
+                    builder.tryAddRouteString("0.0.0.0", 0)
                 }
 
+                var addedInet6Range = false
                 for (address in options.inet6RouteRange) {
-                    builder.tryAddRouteLegacy(address)
+                    if (builder.tryAddRouteLegacy(address)) addedInet6Range = true
+                }
+                if (!addedInet6Range && addedInet6) {
+                    builder.tryAddRouteString("::", 0)
                 }
             }
 
-            for (nextPackage in options.includePackage) {
-                try {
-                    builder.addAllowedApplication(nextPackage)
-                    Log.d("VPNService", "addAllowedApplication: $nextPackage")
-                } catch (e: NameNotFoundException) {
-                    Log.e("VPNService", "addAllowedApplication failed", e)
-                }
+            val packagePlan =
+                VpnPackagePolicy.resolve(options.includePackage.toList(), options.excludePackage.toList())
+            if (packagePlan.droppedDisallowed.isNotEmpty()) {
+                Log.w(
+                    TAG,
+                    "VpnService.Builder cannot mix allowed and disallowed packages; " +
+                        "ignoring exclude_package: ${packagePlan.droppedDisallowed}",
+                )
             }
-
-            for (nextPackage in options.excludePackage) {
-                try {
-                    builder.addDisallowedApplication(nextPackage)
-                    Log.d("VPNService", "addDisallowedApplication: $nextPackage")
-                } catch (e: NameNotFoundException) {
-                    Log.e("VPNService", "addDisallowedApplication failed", e)
-                }
+            for (nextPackage in packagePlan.allowed) {
+                builder.tryAddApplication(nextPackage, allow = true)
+            }
+            for (nextPackage in packagePlan.disallowed) {
+                builder.tryAddApplication(nextPackage, allow = false)
             }
         }
 
         if (options.httpProxyEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            systemProxyAvailable = true
-            systemProxyEnabled = Settings.systemProxyEnabled
+            val proxyHost = options.httpProxyServer
+            val proxyPort = options.httpProxyServerPort
+            val proxyValid = proxyHost.isNotBlank() && proxyPort in 1..65535
+            systemProxyAvailable = proxyValid
+            systemProxyEnabled = proxyValid && Settings.systemProxyEnabled
             if (systemProxyEnabled) {
-                builder.setHttpProxy(
-                    ProxyInfo.buildDirectProxy(
-                        options.httpProxyServer,
-                        options.httpProxyServerPort,
-                        options.httpProxyBypassDomain,
-                    ),
-                )
+                try {
+                    builder.setHttpProxy(
+                        ProxyInfo.buildDirectProxy(
+                            proxyHost,
+                            proxyPort,
+                            options.httpProxyBypassDomain,
+                        ),
+                    )
+                } catch (e: Exception) {
+                    Log.w(TAG, "skip invalid http proxy $proxyHost:$proxyPort: ${e.message}")
+                    systemProxyEnabled = false
+                }
+            } else if (!proxyValid) {
+                Log.w(TAG, "skip invalid http proxy $proxyHost:$proxyPort")
             }
         } else {
             systemProxyAvailable = false
@@ -169,42 +199,57 @@ class VPNService :
     }
 
     @RequiresApi(Build.VERSION_CODES.TIRAMISU)
-    private fun RoutePrefix.toIpPrefix() = IpPrefix(InetAddress.getByName(address), prefix)
+    private fun RoutePrefix.toIpPrefix() = IpPrefix(InetAddresses.parseNumericAddress(address), prefix)
 
     // VpnService.Builder throws IllegalArgumentException("Bad address") for loopback/any
-    // addresses or invalid prefixes. Skip offending entries with a log instead of aborting
+    // addresses or invalid prefixes, and UnsupportedOperationException when allowed and
+    // disallowed packages are mixed. Skip offending entries with a log instead of aborting
     // the whole VPN start (e.g. a profile route_exclude_address containing 127.0.0.0/8).
-    private fun VpnService.Builder.tryAddAddress(address: RoutePrefix) {
-        try {
-            addAddress(address.address, address.prefix)
-        } catch (e: IllegalArgumentException) {
-            Log.w(TAG, "skip invalid tun address ${address.address}/${address.prefix}: ${e.message}")
-        }
+    private fun VpnService.Builder.tryAddAddress(address: RoutePrefix): Boolean = tryAddAddress(address.address, address.prefix)
+
+    private fun VpnService.Builder.tryAddAddress(address: String, prefix: Int): Boolean = try {
+        addAddress(address, prefix)
+        true
+    } catch (e: Exception) {
+        Log.w(TAG, "skip invalid tun address $address/$prefix: ${e.message}")
+        false
     }
 
     private fun VpnService.Builder.tryAddDnsServer(dnsServer: String) {
         try {
             addDnsServer(dnsServer)
-        } catch (e: IllegalArgumentException) {
+        } catch (e: Exception) {
             Log.w(TAG, "skip invalid tun dns server $dnsServer: ${e.message}")
         }
     }
 
     @RequiresApi(Build.VERSION_CODES.TIRAMISU)
-    private fun VpnService.Builder.tryAddRoute(address: RoutePrefix, exclude: Boolean = false) {
-        try {
-            val prefix = address.toIpPrefix()
-            if (exclude) excludeRoute(prefix) else addRoute(prefix)
-        } catch (e: IllegalArgumentException) {
-            Log.w(TAG, "skip invalid tun route ${address.address}/${address.prefix}: ${e.message}")
-        }
+    private fun VpnService.Builder.tryAddRoute(address: RoutePrefix, exclude: Boolean = false): Boolean = try {
+        val prefix = address.toIpPrefix()
+        if (exclude) excludeRoute(prefix) else addRoute(prefix)
+        true
+    } catch (e: Exception) {
+        Log.w(TAG, "skip invalid tun route ${address.address}/${address.prefix}: ${e.message}")
+        false
     }
 
-    private fun VpnService.Builder.tryAddRouteLegacy(address: RoutePrefix) {
+    private fun VpnService.Builder.tryAddRouteString(address: String, prefix: Int): Boolean = try {
+        addRoute(address, prefix)
+        true
+    } catch (e: Exception) {
+        Log.w(TAG, "skip invalid tun route $address/$prefix: ${e.message}")
+        false
+    }
+
+    private fun VpnService.Builder.tryAddRouteLegacy(address: RoutePrefix): Boolean = tryAddRouteString(address.address, address.prefix)
+
+    private fun VpnService.Builder.tryAddApplication(packageName: String, allow: Boolean) {
+        val label = if (allow) "addAllowedApplication" else "addDisallowedApplication"
         try {
-            addRoute(address.address, address.prefix)
-        } catch (e: IllegalArgumentException) {
-            Log.w(TAG, "skip invalid tun route ${address.address}/${address.prefix}: ${e.message}")
+            if (allow) addAllowedApplication(packageName) else addDisallowedApplication(packageName)
+            Log.d(TAG, "$label: $packageName")
+        } catch (e: Exception) {
+            Log.e(TAG, "$label failed for $packageName", e)
         }
     }
 

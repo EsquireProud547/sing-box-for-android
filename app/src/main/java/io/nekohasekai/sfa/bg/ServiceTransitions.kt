@@ -77,6 +77,8 @@ object ServiceTransitions {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {
             val alive = withContext(Dispatchers.IO) {
+                // A timed-out probe means the command server is still busy, not stopped:
+                // treat it as alive and keep probing until the overall deadline.
                 withTimeoutOrNull(1_000L) {
                     runCatching {
                         checkNotNull(newStandaloneCommandClient()).use { client ->
@@ -84,7 +86,7 @@ object ServiceTransitions {
                         }
                         true
                     }.getOrDefault(false)
-                } ?: false
+                } ?: true
             }
             if (!alive) return
             delay(200L)

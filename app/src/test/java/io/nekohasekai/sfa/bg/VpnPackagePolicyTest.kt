@@ -1,0 +1,35 @@
+package io.nekohasekai.sfa.bg
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class VpnPackagePolicyTest {
+    @Test
+    fun `exclude list is used when include is empty`() {
+        val plan = VpnPackagePolicy.resolve(emptyList(), listOf("com.example.a", " com.example.a ", "com.example.b#0", ""))
+        assertTrue(plan.allowed.isEmpty())
+        assertEquals(listOf("com.example.a", "com.example.b"), plan.disallowed)
+        assertTrue(plan.droppedDisallowed.isEmpty())
+    }
+
+    @Test
+    fun `include list wins over exclude because Builder rejects mixing`() {
+        val plan =
+            VpnPackagePolicy.resolve(
+                includePackage = listOf("com.example.include"),
+                excludePackage = listOf("com.example.exclude"),
+            )
+        assertEquals(listOf("com.example.include"), plan.allowed)
+        assertTrue(plan.disallowed.isEmpty())
+        assertEquals(listOf("com.example.exclude"), plan.droppedDisallowed)
+    }
+
+    @Test
+    fun `blank entries are ignored`() {
+        val plan = VpnPackagePolicy.resolve(listOf("", "  "), emptyList())
+        assertTrue(plan.allowed.isEmpty())
+        assertTrue(plan.disallowed.isEmpty())
+        assertTrue(plan.droppedDisallowed.isEmpty())
+    }
+}

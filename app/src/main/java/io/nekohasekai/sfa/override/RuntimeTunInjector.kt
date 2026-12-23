@@ -92,6 +92,8 @@ data class RuntimeTunParams(
 
 object RuntimeTunInjector {
     const val DEFAULT_ROOT_TUN_MARK = 0x04000000
+    private const val DEFAULT_TUN_ADDRESS = "172.19.0.1/30"
+    private const val DEFAULT_TUN_ADDRESS_V6 = "fdfe:dcba:9876::1/126"
 
     private val DIALER_OUTBOUND_TYPES = setOf(
         "direct",
@@ -188,14 +190,20 @@ object RuntimeTunInjector {
         }
 
         if (!params.ipv6Enabled) {
-            filterOutIpv6Cidrs(tunMap, "address")
-            filterOutIpv6Cidrs(tunMap, "dns_address")
-            filterOutIpv6Cidrs(tunMap, "route_address")
-            filterOutIpv6Cidrs(tunMap, "route_exclude_address")
-            val remainingAddresses = asStringList(tunMap["address"])
-            if (remainingAddresses.isEmpty()) {
-                tunMap["address"] = JsonArray(listOf(JsonPrimitive("172.19.0.1/30")))
-            }
+            filterOutPrefixes(tunMap, "address") { it.contains(":") }
+            filterOutPrefixes(tunMap, "dns_address") { it.contains(":") }
+            filterOutPrefixes(tunMap, "route_address") { it.contains(":") }
+            filterOutPrefixes(tunMap, "route_exclude_address") { it.contains(":") }
+        }
+        // Loopback/unspecified prefixes are rejected by Android VpnService.Builder
+        // ("Bad address" / "Bad prefix") and are never valid TUN addresses, DNS servers or routes.
+        // Strip them from profile lists as well, then make sure a valid interface address remains.
+        filterOutPrefixes(tunMap, "address") { isLoopbackOrUnspecifiedPrefix(it) }
+        filterOutPrefixes(tunMap, "dns_address") { isLoopbackOrUnspecifiedPrefix(it) }
+        filterOutPrefixes(tunMap, "route_address") { isLoopbackOrUnspecifiedPrefix(it) }
+        filterOutPrefixes(tunMap, "route_exclude_address") { isLoopbackOrUnspecifiedPrefix(it) }
+        if (asStringList(tunMap["address"]).isEmpty()) {
+            tunMap["address"] = JsonArray(listOf(JsonPrimitive(DEFAULT_TUN_ADDRESS)))
         }
 
         if (params.strictRoute) {
@@ -629,9 +637,9 @@ object RuntimeTunInjector {
 
     private fun defaultTunInbound(ipv6Enabled: Boolean): JsonObject {
         val addresses = if (ipv6Enabled) {
-            listOf("172.19.0.1/30", "fdfe:dcba:9876::1/126")
+            listOf(DEFAULT_TUN_ADDRESS, DEFAULT_TUN_ADDRESS_V6)
         } else {
-            listOf("172.19.0.1/30")
+            listOf(DEFAULT_TUN_ADDRESS)
         }
         return JsonObject(
             mapOf(
@@ -669,12 +677,16 @@ object RuntimeTunInjector {
         }
     }
 
-    private fun filterOutIpv6Cidrs(map: LinkedHashMap<String, JsonElement>, key: String) {
+    private fun filterOutPrefixes(
+        map: LinkedHashMap<String, JsonElement>,
+        key: String,
+        predicate: (String) -> Boolean,
+    ) {
         when (val elem = map[key]) {
             is JsonArray -> {
                 val filtered = elem.filter { item ->
                     val str = (item as? JsonPrimitive)?.contentOrNull ?: return@filter true
-                    !str.contains(":")
+                    !predicate(str)
                 }
                 if (filtered.isEmpty() && key != "address") {
                     map.remove(key)
@@ -684,11 +696,20 @@ object RuntimeTunInjector {
             }
             is JsonPrimitive -> {
                 val str = elem.contentOrNull
-                if (str != null && str.contains(":")) {
+                if (str != null && predicate(str)) {
                     map.remove(key)
                 }
             }
             else -> return
         }
+    }
+
+    private fun isLoopbackOrUnspecifiedPrefix(cidr: String): Boolean {
+        val raw = cidr.substringBefore('/').trim().lowercase()
+        return raw == "0.0.0.0" ||
+            raw == "::" ||
+            raw.startsWith("127.") ||
+            raw == "::1" ||
+            raw.startsWith("::ffff:127.")
     }
 }

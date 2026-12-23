@@ -269,6 +269,9 @@ object RootDaemonController {
             stopInternal()
             throw e
         } catch (e: Throwable) {
+            // Never leave a half-launched daemon, config or state file behind on errors
+            // after the initial stopInternal().
+            runCatching { stopInternal() }
             Result.failure(e)
         }
     }
