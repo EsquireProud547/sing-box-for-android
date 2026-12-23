@@ -80,6 +80,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -143,12 +144,20 @@ fun ServiceSettingsScreen(
     fun switchRunMode(targetMode: String) {
         if (runMode == targetMode) return
         scope.launch {
-            if (targetMode == ServiceMode.ROOT_TUN) {
-                val hasRoot = RootClient.checkRootAvailable()
-                if (!hasRoot) {
-                    Toast.makeText(context, R.string.root_access_required, Toast.LENGTH_LONG).show()
-                    return@launch
+            try {
+                if (targetMode == ServiceMode.ROOT_TUN) {
+                    val hasRoot = withTimeoutOrNull(12_000L) {
+                        RootClient.checkRootAvailable()
+                    } ?: false
+                    if (!hasRoot) {
+                        Toast.makeText(context, R.string.root_access_required, Toast.LENGTH_LONG).show()
+                        return@launch
+                    }
                 }
+            } catch (e: Exception) {
+                val message = e.message ?: context.getString(R.string.root_access_required)
+                Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                return@launch
             }
             val wasRunning = serviceStatus == Status.Started || serviceStatus == Status.Starting
             if (wasRunning) {

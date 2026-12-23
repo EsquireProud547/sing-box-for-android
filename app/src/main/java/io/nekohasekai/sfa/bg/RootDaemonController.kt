@@ -3,7 +3,6 @@ package io.nekohasekai.sfa.bg
 import android.net.LocalSocket
 import android.net.LocalSocketAddress
 import android.os.Process
-import com.topjohnwu.superuser.Shell
 import io.nekohasekai.libbox.newStandaloneCommandClient
 import io.nekohasekai.sfa.Application
 import kotlinx.coroutines.CancellationException
@@ -72,7 +71,7 @@ object RootDaemonController {
 
     private fun readProcStat(pid: Int): ProcStat? {
         if (pid <= 0) return null
-        val res = Shell.cmd("cat /proc/$pid/stat 2>/dev/null").exec()
+        val res = LibsuConfig.job("cat /proc/$pid/stat 2>/dev/null").exec()
         if (!res.isSuccess || res.out.isEmpty()) return null
         val statLine = res.out.firstOrNull() ?: return null
         val rparen = statLine.lastIndexOf(')')
@@ -95,7 +94,7 @@ object RootDaemonController {
     }
 
     private fun isNaraboxDaemonPid(pid: Int): Boolean {
-        val res = Shell.cmd("tr '\\000' ' ' < /proc/$pid/cmdline 2>/dev/null").exec()
+        val res = LibsuConfig.job("tr '\\000' ' ' < /proc/$pid/cmdline 2>/dev/null").exec()
         if (!res.isSuccess) return false
         return res.out.joinToString(" ").contains("narabox-root")
     }
@@ -156,7 +155,7 @@ object RootDaemonController {
             val cfg = configFile()
             val tmpCfg = File(cfg.parentFile, "$CONFIG_FILE_NAME.start.tmp")
             tmpCfg.writeText(compiledJson)
-            Shell.cmd("chmod 600 ${shellQuote(tmpCfg.absolutePath)}").exec()
+            LibsuConfig.job("chmod 600 ${shellQuote(tmpCfg.absolutePath)}").exec()
             if (!tmpCfg.renameTo(cfg)) {
                 tmpCfg.delete()
                 error("Failed to write runtime root config")
@@ -186,7 +185,7 @@ object RootDaemonController {
                 append(" 2>&1 </dev/null & echo $!")
             }
 
-            val launchRes = Shell.cmd(cmd).exec()
+            val launchRes = LibsuConfig.job(cmd).exec()
             if (!launchRes.isSuccess) {
                 error("Failed to launch narabox-root: ${launchRes.err.joinToString("\n")}")
             }
@@ -249,7 +248,7 @@ object RootDaemonController {
             val oldContent = if (cfg.exists()) cfg.readText() else null
             val tmpCfg = File(cfg.parentFile, "$CONFIG_FILE_NAME.tmp")
             tmpCfg.writeText(compiledJson)
-            Shell.cmd("chmod 600 ${shellQuote(tmpCfg.absolutePath)}").exec()
+            LibsuConfig.job("chmod 600 ${shellQuote(tmpCfg.absolutePath)}").exec()
             if (!tmpCfg.renameTo(cfg)) {
                 tmpCfg.delete()
                 error("Failed to atomically replace runtime config")
@@ -274,7 +273,7 @@ object RootDaemonController {
                     val restoreTmp = File(cfg.parentFile, "$CONFIG_FILE_NAME.restore.tmp")
                     runCatching {
                         restoreTmp.writeText(oldContent)
-                        Shell.cmd("chmod 600 ${shellQuote(restoreTmp.absolutePath)}").exec()
+                        LibsuConfig.job("chmod 600 ${shellQuote(restoreTmp.absolutePath)}").exec()
                         restoreTmp.renameTo(cfg)
                     }
                 }
@@ -294,14 +293,14 @@ object RootDaemonController {
     private fun stopInternal() {
         val target = resolveTargetDaemon()
         if (target != null) {
-            Shell.cmd("kill -TERM ${target.pid} 2>/dev/null || true").exec()
+            LibsuConfig.job("kill -TERM ${target.pid} 2>/dev/null || true").exec()
             val deadline = System.currentTimeMillis() + 3_000L
             while (System.currentTimeMillis() < deadline) {
                 if (!isPidAliveNonZombie(target.pid)) break
                 Thread.sleep(100L)
             }
             if (isPidAliveNonZombie(target.pid)) {
-                Shell.cmd("kill -KILL ${target.pid} 2>/dev/null || true").exec()
+                LibsuConfig.job("kill -KILL ${target.pid} 2>/dev/null || true").exec()
                 val killDeadline = System.currentTimeMillis() + 3_000L
                 while (System.currentTimeMillis() < killDeadline) {
                     if (!isPidAliveNonZombie(target.pid)) break
@@ -319,7 +318,7 @@ object RootDaemonController {
         val myUid = Process.myUid()
         val workDir = workingDir()
         // -h prevents chown from dereferencing symlinks pointing outside workingDir.
-        Shell.cmd("chown -h -R $myUid:$myUid ${shellQuote(workDir.absolutePath)} 2>/dev/null || true").exec()
+        LibsuConfig.job("chown -h -R $myUid:$myUid ${shellQuote(workDir.absolutePath)} 2>/dev/null || true").exec()
     }
 
     private fun runResidualCleanupShell() {
@@ -382,13 +381,13 @@ object RootDaemonController {
 
             ndc resolver flushdefaultif >/dev/null 2>&1 || true
         """.trimIndent()
-        Shell.cmd(script).exec()
+        LibsuConfig.job(script).exec()
     }
 
     suspend fun syncBootScript(enabled: Boolean): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             if (!enabled) {
-                Shell.cmd("rm -f ${shellQuote(BOOT_SCRIPT_PATH)}").exec()
+                LibsuConfig.job("rm -f ${shellQuote(BOOT_SCRIPT_PATH)}").exec()
                 return@runCatching
             }
             val pkg = Application.application.packageName
@@ -413,7 +412,7 @@ object RootDaemonController {
                 sleep 2
                 am start-foreground-service -n "${'$'}PKG/io.nekohasekai.sfa.bg.RootTunService" >/dev/null 2>&1 || true
             """.trimIndent()
-            val res = Shell.cmd(
+            val res = LibsuConfig.job(
                 "mkdir -p /data/adb/service.d && printf '%s\\n' ${shellQuote(script)} > ${shellQuote(BOOT_SCRIPT_PATH)} && chmod 755 ${shellQuote(BOOT_SCRIPT_PATH)}",
             ).exec()
             if (!res.isSuccess) {

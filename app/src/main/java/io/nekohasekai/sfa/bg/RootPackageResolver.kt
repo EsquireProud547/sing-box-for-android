@@ -1,6 +1,5 @@
 package io.nekohasekai.sfa.bg
 
-import com.topjohnwu.superuser.Shell
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -35,7 +34,7 @@ object RootPackageResolver {
         if (!forceRefresh && cachedEntries.isNotEmpty() && now - cachedAtMs < CACHE_TTL_MS) {
             return@withContext cachedEntries
         }
-        val result = Shell.cmd("cmd package list packages --user all -U").exec()
+        val result = LibsuConfig.job("cmd package list packages --user all -U").exec()
         if (!result.isSuccess) {
             return@withContext cachedEntries
         }
@@ -59,7 +58,7 @@ object RootPackageResolver {
     suspend fun resolveUidsStrict(specs: Set<String>): List<Int> {
         if (specs.isEmpty()) return emptyList()
         val result = withContext(Dispatchers.IO) {
-            Shell.cmd("cmd package list packages --user all -U").exec()
+            LibsuConfig.job("cmd package list packages --user all -U").exec()
         }
         check(result.isSuccess) {
             "Failed to query packages for per-app UID resolution: ${result.err.joinToString("\n")}"

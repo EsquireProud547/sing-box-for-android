@@ -11,7 +11,6 @@ import androidx.core.content.ContextCompat
 import com.topjohnwu.superuser.Shell
 import com.topjohnwu.superuser.ipc.RootService
 import io.nekohasekai.sfa.Application
-import io.nekohasekai.sfa.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -25,12 +24,8 @@ import kotlin.coroutines.resumeWithException
 
 object RootClient {
     init {
-        Shell.enableVerboseLogging = BuildConfig.DEBUG
-        Shell.setDefaultBuilder(
-            Shell.Builder.create()
-                .setFlags(Shell.FLAG_MOUNT_MASTER)
-                .setTimeout(10),
-        )
+        // Must be non-throwing and idempotent: main shell may already be initialized.
+        LibsuConfig.ensure()
     }
 
     private val _rootAvailable = MutableStateFlow<Boolean?>(null)
