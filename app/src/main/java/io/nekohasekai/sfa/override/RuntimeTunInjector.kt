@@ -94,6 +94,9 @@ object RuntimeTunInjector {
         "fe80::/10",
     )
 
+    // Only UID-scoped / root-route keys that do not apply to VpnService platform TUN.
+    // Keep route_exclude_address_set: sing-box resolves it into Inet4/6RouteExcludeAddress
+    // and VPNService.openTun passes those prefixes to VpnService.Builder.excludeRoute.
     private val rootOnlyTunKeys = setOf(
         "include_uid",
         "exclude_uid",
@@ -102,7 +105,6 @@ object RuntimeTunInjector {
         "include_android_user",
         "include_interface",
         "exclude_interface",
-        "route_exclude_address_set",
         "exclude_mptcp",
     )
 
@@ -184,7 +186,9 @@ object RuntimeTunInjector {
         var routeModified = root.containsKey("route")
 
         if (params.runMode == ServiceMode.VPN) {
-            tunMap["auto_redirect"] = JsonPrimitive(false)
+            // Match upstream daemon OverrideOptions: AutoRedirect = override && AutoRoute.
+            val autoRoute = (tunMap["auto_route"] as? JsonPrimitive)?.booleanOrNull ?: false
+            tunMap["auto_redirect"] = JsonPrimitive(params.autoRedirect && autoRoute)
             for (key in rootOnlyTunKeys) {
                 tunMap.remove(key)
             }
@@ -193,22 +197,23 @@ object RuntimeTunInjector {
                     .map { it.substringBefore('#') }
                     .filter { it.isNotBlank() }
                     .toSet()
+                // Match upstream OverrideOptions append semantics: preserve package lists
+                // already present in the profile instead of replacing them.
                 if (params.perAppMode == RuntimeTunParams.PER_APP_INCLUDE) {
-                    val includeList = if (params.myPackageName.isNotBlank()) {
-                        (pkgs + params.myPackageName).sorted()
+                    val merged = if (params.myPackageName.isNotBlank()) {
+                        asStringList(tunMap["include_package"]) + pkgs + params.myPackageName
                     } else {
-                        pkgs.sorted()
+                        asStringList(tunMap["include_package"]) + pkgs
                     }
-                    tunMap["include_package"] = JsonArray(includeList.map { JsonPrimitive(it) })
-                    tunMap.remove("exclude_package")
+                    tunMap["include_package"] = JsonArray(merged.distinct().sorted().map { JsonPrimitive(it) })
                 } else {
+                    val baseExclude = asStringList(tunMap["exclude_package"])
                     val excludeList = if (params.myPackageName.isNotBlank()) {
-                        (pkgs - params.myPackageName).sorted()
+                        baseExclude + (pkgs - params.myPackageName)
                     } else {
-                        pkgs.sorted()
+                        baseExclude + pkgs
                     }
-                    tunMap["exclude_package"] = JsonArray(excludeList.map { JsonPrimitive(it) })
-                    tunMap.remove("include_package")
+                    tunMap["exclude_package"] = JsonArray(excludeList.distinct().sorted().map { JsonPrimitive(it) })
                 }
             }
             if (params.appendHttpProxy) {

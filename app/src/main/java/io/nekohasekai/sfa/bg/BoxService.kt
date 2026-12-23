@@ -501,7 +501,7 @@ class BoxService(private val service: Service, private val platformInterface: Pl
             ipv6Enabled = Settings.tunIpv6Enabled,
             strictRoute = Settings.tunStrictRoute,
             bypassPrivateNetwork = Settings.tunBypassPrivateNetwork,
-            autoRedirect = false,
+            autoRedirect = Settings.autoRedirect,
             perAppEnabled = Vendor.isPerAppProxyAvailable() && Settings.perAppProxyEnabled,
             perAppMode = Settings.getEffectivePerAppProxyMode(),
             perAppPackages = Settings.getEffectivePerAppProxyList(),

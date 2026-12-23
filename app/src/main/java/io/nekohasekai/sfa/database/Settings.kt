@@ -230,9 +230,8 @@ object Settings {
         if (runMode == ServiceMode.ROOT_TUN) {
             return ServiceMode.ROOT_TUN
         }
-        if (!disableAllOverrides) {
-            return ServiceMode.VPN
-        }
+        // Match upstream mode selection: TUN profiles use VpnService, non-TUN profiles
+        // keep using the upstream NORMAL ProxyService unless ROOT_TUN is selected.
         try {
             if (needVPNService()) {
                 return ServiceMode.VPN

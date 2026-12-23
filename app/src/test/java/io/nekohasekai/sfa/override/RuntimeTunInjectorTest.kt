@@ -4,6 +4,7 @@ import io.nekohasekai.sfa.constant.ServiceMode
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.int
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -484,6 +485,74 @@ class RuntimeTunInjectorTest {
         assertEquals(
             RuntimeTunInjector.DEFAULT_ROOT_TUN_MARK,
             outHex["route"]!!.jsonObject["default_mark"]!!.jsonPrimitive.int,
+        )
+    }
+
+    @Test
+    fun `VPN mode preserves upstream route_exclude_address_set and merges package lists`() {
+        val cfg = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            {
+              "inbounds": [
+                {
+                  "type": "tun",
+                  "tag": "tun-in",
+                  "address": "172.19.0.1/30",
+                  "auto_route": true,
+                  "route_exclude_address_set": ["cn-ip"],
+                  "include_package": ["com.profile.app"],
+                  "exclude_package": ["com.profile.excluded"]
+                }
+              ],
+              "route": {
+                "rule_set": [{ "tag": "cn-ip", "type": "inline", "rules": [] }]
+              }
+            }
+            """.trimIndent(),
+        )
+        val out = RuntimeTunInjector.inject(
+            cfg,
+            RuntimeTunParams(
+                runMode = ServiceMode.VPN,
+                autoRedirect = true,
+                perAppEnabled = true,
+                perAppMode = RuntimeTunParams.PER_APP_INCLUDE,
+                perAppPackages = setOf("com.user.included", "com.profile.app"),
+                myPackageName = "io.narabox.android",
+            ),
+        )
+        val tun = out["inbounds"]!!.jsonArray[0].jsonObject
+        assertEquals(
+            listOf("cn-ip"),
+            tun["route_exclude_address_set"]!!.jsonArray.map { it.jsonPrimitive.content },
+        )
+        assertEquals(
+            listOf("com.profile.app", "com.user.included", "io.narabox.android"),
+            tun["include_package"]!!.jsonArray.map { it.jsonPrimitive.content },
+        )
+        assertEquals(
+            listOf("com.profile.excluded"),
+            tun["exclude_package"]!!.jsonArray.map { it.jsonPrimitive.content },
+        )
+        assertEquals(true, tun["auto_redirect"]!!.jsonPrimitive.booleanOrNull)
+
+        // Without auto_route, upstream OverrideOptions keeps auto_redirect false.
+        val noAutoRouteCfg = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            {
+              "inbounds": [
+                { "type": "tun", "tag": "tun-in", "address": "172.19.0.1/30" }
+              ]
+            }
+            """.trimIndent(),
+        )
+        val outNoRoute = RuntimeTunInjector.inject(
+            noAutoRouteCfg,
+            RuntimeTunParams(runMode = ServiceMode.VPN, autoRedirect = true),
+        )
+        assertEquals(
+            false,
+            outNoRoute["inbounds"]!!.jsonArray[0].jsonObject["auto_redirect"]!!.jsonPrimitive.booleanOrNull,
         )
     }
 }

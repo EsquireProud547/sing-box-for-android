@@ -54,8 +54,6 @@ class VPNService :
         protect(fd)
     }
 
-    override fun usePlatformAutoRedirect(): Boolean = false
-
     var systemProxyAvailable = false
     var systemProxyEnabled = false
 

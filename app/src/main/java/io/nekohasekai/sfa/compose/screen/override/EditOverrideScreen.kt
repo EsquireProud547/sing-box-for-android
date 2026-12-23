@@ -226,7 +226,7 @@ fun EditOverrideScreen(
                     ipv6Enabled = Settings.tunIpv6Enabled,
                     strictRoute = Settings.tunStrictRoute,
                     bypassPrivateNetwork = Settings.tunBypassPrivateNetwork,
-                    autoRedirect = Settings.tunAutoRedirect,
+                    autoRedirect = if (Settings.runMode == ServiceMode.ROOT_TUN) Settings.tunAutoRedirect else Settings.autoRedirect,
                     rootBypassDirect = Settings.tunRootBypassDirect,
                     overrideAndroidVpn = Settings.tunOverrideAndroidVpn,
                     perAppEnabled = Settings.perAppProxyEnabled,

@@ -19,6 +19,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.AppShortcut
 import androidx.compose.material.icons.outlined.FilterList
+import androidx.compose.material.icons.outlined.Route
 import androidx.compose.material.icons.outlined.SmartToy
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.AlertDialog
@@ -92,6 +93,7 @@ fun ProfileOverrideScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
+    var autoRedirect by remember { mutableStateOf(Settings.autoRedirect) }
     var perAppProxyEnabled by remember { mutableStateOf(Settings.perAppProxyEnabled) }
     var managedModeEnabled by remember { mutableStateOf(Settings.perAppProxyManagedMode) }
     var isScanning by remember { mutableStateOf(false) }
@@ -243,6 +245,80 @@ fun ProfileOverrideScreen(
                     .clip(RoundedCornerShape(12.dp))
                     .clickable { navController.navigate("settings/overrides") },
                 colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+            )
+        }
+
+        // Upstream VPN Auto Redirect card (kept alongside NaraBox configuration overrides entry).
+        Card(
+            modifier =
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            colors =
+            CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceContainer,
+            ),
+        ) {
+            ListItem(
+                headlineContent = {
+                    Text(
+                        stringResource(R.string.auto_redirect),
+                        style = MaterialTheme.typography.bodyLarge,
+                    )
+                },
+                supportingContent = {
+                    Text(
+                        stringResource(R.string.auto_redirect_description),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                },
+                leadingContent = {
+                    Icon(
+                        imageVector = Icons.Outlined.Route,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                },
+                trailingContent = {
+                    Switch(
+                        checked = autoRedirect,
+                        onCheckedChange = { checked ->
+                            if (checked && !autoRedirect) {
+                                scope.launch {
+                                    val hasRoot = RootClient.checkRootAvailable()
+                                    if (hasRoot) {
+                                        autoRedirect = true
+                                        withContext(Dispatchers.IO) {
+                                            Settings.autoRedirect = true
+                                        }
+                                        notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload)
+                                    } else {
+                                        Toast.makeText(
+                                            context,
+                                            context.getString(R.string.root_access_required),
+                                            Toast.LENGTH_LONG,
+                                        ).show()
+                                    }
+                                }
+                            } else if (!checked) {
+                                autoRedirect = false
+                                scope.launch(Dispatchers.IO) {
+                                    Settings.autoRedirect = false
+                                    withContext(Dispatchers.Main) {
+                                        notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload)
+                                    }
+                                }
+                            }
+                        },
+                    )
+                },
+                modifier = Modifier.clip(RoundedCornerShape(12.dp)),
+                colors =
+                ListItemDefaults.colors(
+                    containerColor = Color.Transparent,
+                ),
             )
         }
 
