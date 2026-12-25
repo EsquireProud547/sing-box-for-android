@@ -70,6 +70,7 @@ import io.nekohasekai.libbox.checkConfig
 import io.nekohasekai.libbox.formatBytes
 import io.nekohasekai.libbox.generateRemoteProfileImportLink
 import io.nekohasekai.sfa.R
+import io.nekohasekai.sfa.bg.ServiceTransitions
 import io.nekohasekai.sfa.compose.component.qr.QRCodeDialog
 import io.nekohasekai.sfa.compose.component.qr.QRSDialog
 import io.nekohasekai.sfa.compose.component.qr.QRScanSheet
@@ -727,13 +728,14 @@ fun ProfilesCard(
                         val toMerge = selectedIds.mapNotNull { profileById[it] }
                         if (toMerge.size < 2) return@TextButton
                         showMergeDialog = false
-                        coroutineScope.launch(Dispatchers.IO) {
+                        val appContext = context.applicationContext
+                        ServiceTransitions.scope.launch {
                             runCatching {
                                 val inputs = toMerge.map { it.name to File(it.typed.path).readText() }
                                 val mergedJson = ProfileMerger.merge(inputs, addPrefix = addPrefix, deduplicate = deduplicate)
                                 checkConfig(mergedJson)
                                 val nextId = ProfileManager.nextFileID()
-                                val configDir = File(context.filesDir, "configs").apply { mkdirs() }
+                                val configDir = File(appContext.filesDir, "configs").apply { mkdirs() }
                                 val outFile = File(configDir, "config_$nextId.json")
                                 outFile.writeTextAtomically(mergedJson)
                                 try {
@@ -752,7 +754,10 @@ fun ProfilesCard(
                                 }
                             }.onFailure { err ->
                                 withContext(Dispatchers.Main) {
-                                    context.errorDialogBuilder(err).show()
+                                    runCatching { context.errorDialogBuilder(err).show() }
+                                        .onFailure {
+                                            Toast.makeText(appContext, err.message ?: err.toString(), Toast.LENGTH_LONG).show()
+                                        }
                                 }
                             }
                         }

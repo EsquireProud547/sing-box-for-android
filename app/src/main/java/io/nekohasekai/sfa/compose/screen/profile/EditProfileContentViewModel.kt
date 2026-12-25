@@ -11,6 +11,7 @@ import io.nekohasekai.sfa.compat.ProfileCodeEditor
 import io.nekohasekai.sfa.compat.ProfileEditorColors
 import io.nekohasekai.sfa.database.Profile
 import io.nekohasekai.sfa.database.ProfileManager
+import io.nekohasekai.sfa.ktx.writeTextAtomically
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -194,9 +195,9 @@ class EditProfileContentViewModel(private val profileId: Long, initialIsReadOnly
                         editor?.getText() ?: ""
                     }
 
-                // Save to file without validation
+                // Save to file atomically without validation
                 profile?.let { p ->
-                    File(p.typed.path).writeText(currentContent)
+                    File(p.typed.path).writeTextAtomically(currentContent)
                 }
 
                 _uiState.update {

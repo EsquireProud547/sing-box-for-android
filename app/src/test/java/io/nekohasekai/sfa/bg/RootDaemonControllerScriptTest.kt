@@ -128,6 +128,23 @@ class RootDaemonControllerScriptTest {
     }
 
     @Test
+    fun `buildStopAndWaitScript verifies starttime ticks before SIGTERM and SIGKILL in one shell`() {
+        val verified = RootDaemonController.buildStopAndWaitScript(pid = 4321, expectedTicks = 987654L)
+        assertTrue(verified.contains("/proc/4321/stat"))
+        assertTrue(verified.contains("set -f"))
+        assertTrue(verified.contains("\"\$1\" != \"Z\""))
+        assertTrue(verified.contains("\"\${20}\" = \"987654\""))
+        assertTrue(verified.contains("kill -TERM 4321"))
+        assertTrue(verified.contains("kill -KILL 4321"))
+        assertTrue(verified.contains("echo EXITED_CLEAN"))
+        assertTrue(verified.contains("echo KILLED"))
+
+        val fallback = RootDaemonController.buildStopAndWaitScript(pid = 4321, expectedTicks = 0L)
+        assertFalse(fallback.contains("\"\${20}\" = \"0\""))
+        assertTrue(fallback.contains("[ \"\$1\" != \"Z\" ] && true"))
+    }
+
+    @Test
     fun `readLogTail returns only bounded tail lines without loading full file`() {
         val tmp = File.createTempFile("narabox-stderr-test", ".log")
         try {

@@ -54,6 +54,8 @@ class ServiceNotification(private val status: MutableLiveData<Status>, private v
 
     @Volatile
     private var lastStatusText: String? = null
+    private var lastUplink: Long = -1L
+    private var lastDownlink: Long = -1L
 
     @Volatile
     private var channelCreated = false
@@ -103,6 +105,8 @@ class ServiceNotification(private val status: MutableLiveData<Status>, private v
         }
         val notification = synchronized(notificationBuilderLock) {
             lastStatusText = null
+            lastUplink = -1L
+            lastDownlink = -1L
             notificationBuilder
                 .setContentTitle(lastProfileName.takeIf { it.isNotBlank() } ?: "NaraBox")
                 .setContentText(service.getString(contentTextId))
@@ -143,10 +147,16 @@ class ServiceNotification(private val status: MutableLiveData<Status>, private v
 
     override fun updateStatus(status: StatusMessage) {
         if (this.status.value != Status.Started) return
-        val content =
-            formatBytes(status.uplink) + "/s ↑\t" + formatBytes(status.downlink) + "/s ↓"
+        val uplink = status.uplink
+        val downlink = status.downlink
         val notification = synchronized(notificationBuilderLock) {
-            if (this.status.value != Status.Started || content == lastStatusText) return
+            if (this.status.value != Status.Started) return
+            // Fast-path: skip 2 JNI formatBytes() calls + String/Notification allocations on unchanged speeds.
+            if (uplink == lastUplink && downlink == lastDownlink) return
+            val content = formatBytes(uplink) + "/s ↑\t" + formatBytes(downlink) + "/s ↓"
+            lastUplink = uplink
+            lastDownlink = downlink
+            if (content == lastStatusText) return
             lastStatusText = content
             notificationBuilder.setContentText(content).build()
         }
@@ -168,7 +178,11 @@ class ServiceNotification(private val status: MutableLiveData<Status>, private v
     }
 
     fun close() {
-        lastStatusText = null
+        synchronized(notificationBuilderLock) {
+            lastStatusText = null
+            lastUplink = -1L
+            lastDownlink = -1L
+        }
         commandClient.disconnect()
         ServiceCompat.stopForeground(service, ServiceCompat.STOP_FOREGROUND_REMOVE)
         if (receiverRegistered) {

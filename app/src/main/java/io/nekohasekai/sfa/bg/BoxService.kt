@@ -47,6 +47,7 @@ import io.nekohasekai.sfa.override.RuntimeTunParams
 import io.nekohasekai.sfa.override.YamlJsonCodec
 import io.nekohasekai.sfa.utils.AppLanguage
 import io.nekohasekai.sfa.vendor.Vendor
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.Dispatchers
@@ -182,7 +183,7 @@ class BoxService(private val service: Service, private val platformInterface: Pl
             commandServer.use { it.goClose() }
             throw e
         }
-        val updates = Channel<Boolean>(Channel.UNLIMITED)
+        val updates = Channel<Boolean>(Channel.CONFLATED)
         val job = idleModeScope.launch {
             for (idle in updates) {
                 if (idle) {
@@ -267,10 +268,24 @@ class BoxService(private val service: Service, private val platformInterface: Pl
             }
             if (!transitioned) {
                 // Stopped/cancelled while startOrReloadService was in flight: close and do not resurrect.
+                val pfd = fileDescriptor
+                if (pfd != null) {
+                    runCatching { pfd.close() }
+                    fileDescriptor = null
+                }
+                if (service is VPNService) {
+                    VPNService.activeHttpProxy = null
+                }
+                DefaultNetworkMonitor.stop()
                 closeCommandServer()
                 return
             }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && Application.powerManager.isDeviceIdleMode) {
+                serviceUpdateIdleMode()
+            }
             notification.start()
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             if (status.value != Status.Stopping && status.value != Status.Stopped) {
                 stopAndAlert(Alert.StartService, e.message)
@@ -321,6 +336,8 @@ class BoxService(private val service: Service, private val platformInterface: Pl
         }
         val content = try {
             compileForVpnOrNormal(profile.id, rawContent)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             stopAndAlert(Alert.CreateService, e.message)
             return
@@ -329,6 +346,8 @@ class BoxService(private val service: Service, private val platformInterface: Pl
         val server = commandServer ?: return
         try {
             server.startOrReloadService(content, overrideOptions())
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             stopAndAlert(Alert.CreateService, e.message)
             return
@@ -344,6 +363,11 @@ class BoxService(private val service: Service, private val platformInterface: Pl
             if (!service.hasPermission(wifiPermission)) {
                 stopAndAlert(Alert.RequestLocationPermission)
                 return
+            }
+        }
+        withContext(Dispatchers.Main) {
+            if (status.value == Status.Started) {
+                notification.show(lastProfileName, R.string.status_started)
             }
         }
     }
@@ -384,7 +408,7 @@ class BoxService(private val service: Service, private val platformInterface: Pl
         if (status.value != Status.Started && status.value != Status.Starting) return
         status.value = Status.Stopping
         if (receiverRegistered) {
-            service.unregisterReceiver(receiver)
+            runCatching { service.unregisterReceiver(receiver) }
             receiverRegistered = false
         }
         notification.close()
@@ -505,6 +529,8 @@ class BoxService(private val service: Service, private val platformInterface: Pl
             try {
                 Application.application.setupLibbox()
                 startCommandServer()
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 if (status.value != Status.Stopping && status.value != Status.Stopped) {
                     stopAndAlert(Alert.StartCommandServer, e.message)

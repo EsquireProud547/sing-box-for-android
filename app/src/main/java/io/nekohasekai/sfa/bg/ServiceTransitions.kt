@@ -1,6 +1,7 @@
 package io.nekohasekai.sfa.bg
 
 import io.nekohasekai.libbox.newStandaloneCommandClient
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -90,12 +91,18 @@ object ServiceTransitions {
                 // A timed-out probe means the command server is still busy, not stopped:
                 // treat it as alive and keep probing until the overall deadline.
                 withTimeoutOrNull(1_000L) {
-                    runCatching {
+                    try {
                         checkNotNull(newStandaloneCommandClient()).use { client ->
                             client.getStartedAt()
                         }
                         true
-                    }.getOrDefault(false)
+                    } catch (e: CancellationException) {
+                        // Must propagate TimeoutCancellationException so withTimeoutOrNull returns
+                        // null -> treated as alive (still busy), not stopped.
+                        throw e
+                    } catch (_: Throwable) {
+                        false
+                    }
                 } ?: true
             }
             if (!alive) return

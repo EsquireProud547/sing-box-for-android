@@ -2,6 +2,7 @@ package io.nekohasekai.sfa.bg
 
 import android.util.Log
 import io.nekohasekai.sfa.override.RuntimeTunParams
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -56,8 +57,13 @@ object RootPackageResolver {
                 return@withContext Result.success(cachedEntries)
             }
         }
-        val result = runCatching { LibsuConfig.job(PACKAGE_LIST_CMD).exec() }
-            .getOrElse { return@withContext Result.failure(it) }
+        val result = try {
+            LibsuConfig.job(PACKAGE_LIST_CMD).exec()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            return@withContext Result.failure(e)
+        }
         if (!result.isSuccess) {
             return@withContext Result.failure(
                 IllegalStateException("Package list query failed: ${result.err.joinToString("\n")}"),

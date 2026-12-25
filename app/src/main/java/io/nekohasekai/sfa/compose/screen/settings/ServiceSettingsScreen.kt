@@ -576,13 +576,24 @@ fun ServiceSettingsScreen(
                             Switch(
                                 checked = rootBootScript,
                                 onCheckedChange = { checked ->
-                                    scope.launch {
+                                    val appContext = context.applicationContext
+                                    // Run on ServiceTransitions.scope so backing out mid-su never leaves
+                                    // the Magisk boot script out-of-sync with Settings.rootBootScriptEnabled.
+                                    ServiceTransitions.scope.launch {
                                         val res = RootDaemonController.syncBootScript(checked)
                                         if (res.isSuccess) {
-                                            rootBootScript = checked
-                                            withContext(Dispatchers.IO) { Settings.rootBootScriptEnabled = checked }
+                                            Settings.rootBootScriptEnabled = checked
+                                            withContext(Dispatchers.Main) {
+                                                rootBootScript = checked
+                                            }
                                         } else {
-                                            Toast.makeText(context, res.exceptionOrNull()?.message ?: "Failed", Toast.LENGTH_LONG).show()
+                                            withContext(Dispatchers.Main) {
+                                                Toast.makeText(
+                                                    appContext,
+                                                    res.exceptionOrNull()?.message ?: "Failed",
+                                                    Toast.LENGTH_LONG,
+                                                ).show()
+                                            }
                                         }
                                     }
                                 },

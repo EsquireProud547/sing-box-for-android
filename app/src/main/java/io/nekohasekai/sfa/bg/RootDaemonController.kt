@@ -286,15 +286,8 @@ object RootDaemonController {
                 }
 
                 val deadline = System.currentTimeMillis() + 15_000L
+                var pollCount = 0
                 while (System.currentTimeMillis() < deadline) {
-                    if (ticks == 0L) {
-                        val refreshed = readProcStat(trackedPid)
-                        if (refreshed != null && refreshed.state != 'Z' && refreshed.ticks > 0L) {
-                            ticks = refreshed.ticks
-                            state = DaemonState(trackedPid, ticks)
-                            writeState(state)
-                        }
-                    }
                     if (isCommandSocketReady()) {
                         if (ticks == 0L) {
                             // Retry briefly (and check pidFile written by daemon) so we never
@@ -320,13 +313,28 @@ object RootDaemonController {
                         applyCommandSocketPath(true)
                         return@withLock Result.success(Unit)
                     }
-                    val alive = if (ticks != 0L) isProcessAlive(state) else isPidAliveNonZombie(trackedPid)
-                    if (!alive) {
-                        val tail = readLogTail(logFile)
-                        stopInternal(fallbackPid = trackedPid)
-                        error("narabox-root exited early:\n$tail")
+                    // Poll LocalSocket every 100ms (0 su forks), but only spawn su for /proc/<pid>/stat
+                    // when ticks is missing or every 4th iteration (~400ms) to cut startup shell churn.
+                    if (ticks == 0L) {
+                        val refreshed = readProcStat(trackedPid)
+                        if (refreshed != null && refreshed.state != 'Z' && refreshed.ticks > 0L) {
+                            ticks = refreshed.ticks
+                            state = DaemonState(trackedPid, ticks)
+                            writeState(state)
+                        } else if (refreshed == null || refreshed.state == 'Z') {
+                            val tail = readLogTail(logFile)
+                            stopInternal(fallbackPid = trackedPid)
+                            error("narabox-root exited early:\n$tail")
+                        }
+                    } else if (pollCount % 4 == 3) {
+                        if (!isProcessAlive(state)) {
+                            val tail = readLogTail(logFile)
+                            stopInternal(fallbackPid = trackedPid)
+                            error("narabox-root exited early:\n$tail")
+                        }
                     }
-                    delay(150L)
+                    pollCount++
+                    delay(100L)
                 }
                 val tail = readLogTail(logFile)
                 stopInternal(fallbackPid = trackedPid)
@@ -410,6 +418,7 @@ object RootDaemonController {
 
     /** Signals the running root daemon to pause/wake on Android Doze transitions (SIGUSR1/SIGUSR2). */
     suspend fun setDeviceIdle(idle: Boolean) = withContext(Dispatchers.IO) {
+        if (stopping.get()) return@withContext
         val state = readState()
         val signal = if (idle) "USR1" else "USR2"
         if (state != null) {
@@ -477,6 +486,62 @@ object RootDaemonController {
         [ "${'$'}1" != "Z" ] && [ "${'$'}{20}" = "$expectedTicks" ] && kill -$signal $pid 2>/dev/null || true
     """.trimIndent()
 
+    /**
+     * Single-shell stop script: verifies non-zombie state and starttime ticks (when expectedTicks > 0)
+     * before sending SIGTERM and before escalating to SIGKILL, avoiding PID-reuse TOCTOU and replacing
+     * up to ~120 per-100ms Java->su round-trips with one root shell invocation.
+     */
+    internal fun buildStopAndWaitScript(
+        pid: Int,
+        expectedTicks: Long,
+        termWaitTenths: Int = (TERM_WAIT_MS / 100L).toInt(),
+        killWaitTenths: Int = (KILL_WAIT_MS / 100L).toInt(),
+    ): String {
+        val ticksCheck = if (expectedTicks > 0L) {
+            """[ "${'$'}{20}" = "$expectedTicks" ]"""
+        } else {
+            "true"
+        }
+        return """
+            is_target_alive() {
+              stat_line=${'$'}(cat /proc/$pid/stat 2>/dev/null) || return 1
+              rest=${'$'}{stat_line##*) }
+              set -f
+              set -- ${'$'}rest
+              set +f
+              [ "${'$'}1" != "Z" ] && $ticksCheck
+            }
+            if ! is_target_alive; then
+              echo NOT_RUNNING
+              exit 0
+            fi
+            kill -TERM $pid 2>/dev/null || true
+            i=0
+            while [ "${'$'}i" -lt $termWaitTenths ]; do
+              if ! is_target_alive; then
+                echo EXITED_CLEAN
+                exit 0
+              fi
+              sleep 0.1 2>/dev/null || sleep 1
+              i=${'$'}((i + 1))
+            done
+            if is_target_alive; then
+              kill -KILL $pid 2>/dev/null || true
+              i=0
+              while [ "${'$'}i" -lt $killWaitTenths ]; do
+                if ! is_target_alive; then
+                  break
+                fi
+                sleep 0.1 2>/dev/null || sleep 1
+                i=${'$'}((i + 1))
+              done
+              echo KILLED
+            else
+              echo EXITED_CLEAN
+            fi
+        """.trimIndent()
+    }
+
     private fun extractConfiguredRouteTables(cfg: File): Set<Int> {
         if (!cfg.exists()) return emptySet()
         return runCatching {
@@ -534,24 +599,11 @@ object RootDaemonController {
         try {
             target = resolveTargetDaemon(fallbackPid)
             if (target != null) {
-                LibsuConfig.job("kill -TERM ${target.pid} 2>/dev/null || true").exec()
-                // Daemon cleanup timeout is at most ~5s iptables + 1s gRPC + 2s ndc; wait past it before SIGKILL.
-                val deadline = System.currentTimeMillis() + TERM_WAIT_MS
-                while (System.currentTimeMillis() < deadline) {
-                    if (!isTargetAlive(target)) {
-                        exitedCleanlyOnTerm = true
-                        break
-                    }
-                    Thread.sleep(100L)
-                }
-                if (!exitedCleanlyOnTerm && isTargetAlive(target)) {
-                    LibsuConfig.job("kill -KILL ${target.pid} 2>/dev/null || true").exec()
-                    val killDeadline = System.currentTimeMillis() + KILL_WAIT_MS
-                    while (System.currentTimeMillis() < killDeadline) {
-                        if (!isTargetAlive(target)) break
-                        Thread.sleep(100L)
-                    }
-                }
+                // Single verified root shell handles SIGTERM, wait up to TERM_WAIT_MS (~9s),
+                // and SIGKILL escalation while re-checking starttime ticks to prevent PID-reuse kills.
+                val stopRes = LibsuConfig.job(buildStopAndWaitScript(target.pid, target.startTimeTicks)).exec()
+                val outcome = stopRes.out.lastOrNull { it.isNotBlank() }?.trim()
+                exitedCleanlyOnTerm = outcome == "EXITED_CLEAN" || outcome == "NOT_RUNNING"
             }
             // On clean SIGTERM exit, narabox-root's cleanup() already tore down iptables/routes,
             // flushed DNS, removed rulesFile/pid/sock, and chowned workingDir. Run the full
@@ -700,10 +752,10 @@ object RootDaemonController {
     }
 
     suspend fun syncBootScript(enabled: Boolean): Result<Unit> = withContext(Dispatchers.IO) {
-        runCatching {
+        try {
             if (!enabled) {
                 LibsuConfig.job("rm -f ${shellQuote(BOOT_SCRIPT_PATH)}").exec()
-                return@runCatching
+                return@withContext Result.success(Unit)
             }
             val script = buildBootScript(Application.application.packageName)
             val res = LibsuConfig.job(
@@ -712,6 +764,11 @@ object RootDaemonController {
             if (!res.isSuccess) {
                 error("Failed to write boot script: ${res.err.joinToString("\n")}")
             }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            Result.failure(e)
         }
     }
 

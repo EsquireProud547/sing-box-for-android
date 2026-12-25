@@ -23,13 +23,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import io.nekohasekai.sfa.R
+import io.nekohasekai.sfa.bg.ServiceTransitions
 import io.nekohasekai.sfa.database.OverrideItem
 import io.nekohasekai.sfa.database.OverrideManager
 import io.nekohasekai.sfa.override.JsOverrideEngine
@@ -52,7 +52,6 @@ fun ScriptOptionsSheet(
     onDismiss: () -> Unit,
     onOptionsUpdated: () -> Unit,
 ) {
-    val scope = rememberCoroutineScope()
     val saveMutex = remember { Mutex() }
     val saveVersion = remember { AtomicLong(0L) }
     var metadata by remember { mutableStateOf<ScriptMetadata?>(null) }
@@ -64,7 +63,9 @@ fun ScriptOptionsSheet(
         val updatedItem = item.copy(
             scriptOptionsJson = JsonObject(snapshot.mapValues { JsonPrimitive(it.value) }).toString(),
         )
-        scope.launch(Dispatchers.IO) {
+        // Persist on ServiceTransitions.scope so immediately dismissing the sheet after toggling
+        // never cancels the database write.
+        ServiceTransitions.scope.launch {
             var persisted = false
             saveMutex.withLock {
                 // Skip superseded snapshots if concurrent coroutines enter the mutex out of order.
