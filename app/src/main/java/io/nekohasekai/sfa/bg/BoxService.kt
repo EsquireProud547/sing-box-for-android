@@ -95,6 +95,14 @@ class BoxService(private val service: Service, private val platformInterface: Pl
             )
         }
 
+        /** Returns true when VPN/NORMAL compilation can be skipped to pass raw profile bytes straight to libbox. */
+        internal fun shouldSkipCompilation(
+            needEnsureTun: Boolean,
+            disableAllOverrides: Boolean,
+            overridesEmpty: Boolean,
+            hasNonDefaultTuning: Boolean,
+        ): Boolean = !needEnsureTun && (disableAllOverrides || overridesEmpty) && !hasNonDefaultTuning
+
         fun reload() {
             if (Settings.serviceMode == ServiceMode.ROOT_TUN) {
                 Application.application.sendBroadcast(
@@ -595,7 +603,7 @@ class BoxService(private val service: Service, private val platformInterface: Pl
 
         // Fast path (upstream default behavior): pass the original profile bytes straight to libbox
         // when the profile already has TUN and no custom overrides / explicit tuning are active.
-        if (!needEnsureTun && (Settings.disableAllOverrides || (overrides.isEmpty() && !fullParams.hasNonDefaultTuning()))) {
+        if (shouldSkipCompilation(needEnsureTun, Settings.disableAllOverrides, overrides.isEmpty(), fullParams.hasNonDefaultTuning())) {
             return rawContent
         }
         val tunParams = fullParams.copy(

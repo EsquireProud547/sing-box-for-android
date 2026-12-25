@@ -603,15 +603,21 @@ object RootDaemonController {
 
             clean_singtun_iptables() {
               bin="${'$'}1"
+              restore_bin="${'$'}{bin}-restore"
               for tbl in nat mangle filter; do
-                "${'$'}bin" -w 2 -t "${'$'}tbl" -S 2>/dev/null | awk '/^-A / && /-j sing-box(-[A-Za-z0-9_.-]+)?( |${'$'})/ {print}' | while IFS= read -r line; do
-                  set -f
-                  set -- ${'$'}line
-                  set +f
-                  hk="${'$'}2"
-                  shift 2
-                  "${'$'}bin" -w 2 -t "${'$'}tbl" -D "${'$'}hk" "${'$'}@" >/dev/null 2>&1 || true
-                done
+                del_rules=${'$'}("${'$'}bin" -w 2 -t "${'$'}tbl" -S 2>/dev/null | awk '/^-A / && /-j sing-box(-[A-Za-z0-9_.-]+)?( |${'$'})/ { sub(/^-A /, "-D "); print }')
+                if [ -n "${'$'}del_rules" ]; then
+                  if [ -x "${'$'}restore_bin" ]; then
+                    printf '*%s\n%s\nCOMMIT\n' "${'$'}tbl" "${'$'}del_rules" | "${'$'}restore_bin" --noflush -w 2 >/dev/null 2>&1 || true
+                  else
+                    printf '%s\n' "${'$'}del_rules" | while IFS= read -r line; do
+                      set -f
+                      set -- ${'$'}line
+                      set +f
+                      "${'$'}bin" -w 2 -t "${'$'}tbl" "${'$'}@" >/dev/null 2>&1 || true
+                    done
+                  fi
+                fi
                 chains=${'$'}("${'$'}bin" -w 2 -t "${'$'}tbl" -S 2>/dev/null | awk '${'$'}1 == "-N" && (${'$'}2 == "sing-box" || ${'$'}2 ~ /^sing-box-/) {print ${'$'}2}')
                 for ch in ${'$'}chains; do
                   "${'$'}bin" -w 2 -t "${'$'}tbl" -F "${'$'}ch" >/dev/null 2>&1 || true

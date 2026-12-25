@@ -87,8 +87,7 @@ class UpdateProfileWork {
                             file.parentFile?.mkdirs()
                             tmp.writeText(content)
                             if (!tmp.renameTo(file)) {
-                                tmp.delete()
-                                file.writeText(content)
+                                error("Failed to atomically replace ${file.name}")
                             }
                         } catch (e: Throwable) {
                             runCatching { tmp.delete() }

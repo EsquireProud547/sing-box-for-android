@@ -162,6 +162,15 @@ class RootTunService : Service() {
         if (status.value == Status.Stopped) {
             serviceScope.launch {
                 if (RootDaemonController.probeRunning() && status.value == Status.Stopped) {
+                    val profileName = Settings.selectedProfile
+                        .takeIf { it != -1L }
+                        ?.let { runCatching { ProfileManager.get(it)?.name }.getOrNull() }
+                        .orEmpty()
+                    lastProfileName = profileName
+                    ensureIdleModeConsumer()
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && Application.powerManager.isDeviceIdleMode) {
+                        idleModeUpdates.trySend(true)
+                    }
                     status.postValue(Status.Started)
                 }
             }

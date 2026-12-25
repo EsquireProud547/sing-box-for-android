@@ -23,15 +23,6 @@ import kotlinx.serialization.json.contentOrNull
  *   - Otherwise -> replaces target value
  */
 object DeclarativePatcher {
-    private val tagKeyedSections = setOf(
-        "inbounds",
-        "outbounds",
-        "servers",
-        "rule_set",
-        "endpoints",
-        "services",
-    )
-
     fun applyPatch(base: JsonObject, patch: JsonObject): JsonObject {
         val result = LinkedHashMap<String, JsonElement>(base)
         for ((rawKey, patchValue) in patch) {
@@ -94,7 +85,7 @@ object DeclarativePatcher {
         if (existing is JsonObject && patchValue is JsonObject) {
             return applyPatch(existing, patchValue)
         }
-        if (existing is JsonArray && patchValue is JsonArray && shouldMergeByTag(key, patchValue)) {
+        if (existing is JsonArray && patchValue is JsonArray && shouldMergeByTag(patchValue)) {
             return mergeTagKeyedArray(existing, patchValue)
         }
         return patchValue
@@ -106,7 +97,7 @@ object DeclarativePatcher {
         patchItems: JsonArray,
         prepend: Boolean,
     ): JsonArray {
-        if (!shouldMergeByTag(key, patchItems)) {
+        if (!shouldMergeByTag(patchItems)) {
             return if (prepend) JsonArray(patchItems + existing) else JsonArray(existing + patchItems)
         }
         val patchTags = HashSet<String>()
@@ -139,12 +130,7 @@ object DeclarativePatcher {
         return JsonArray(if (prepend) cleanedPatchItems + filteredExisting else filteredExisting + cleanedPatchItems)
     }
 
-    private fun shouldMergeByTag(key: String, patchArray: JsonArray): Boolean {
-        if (key in tagKeyedSections) {
-            return patchArray.all { it is JsonObject && it["tag"] != null }
-        }
-        return patchArray.isNotEmpty() && patchArray.all { it is JsonObject && it["tag"] != null }
-    }
+    private fun shouldMergeByTag(patchArray: JsonArray): Boolean = patchArray.isNotEmpty() && patchArray.all { it is JsonObject && it["tag"] != null }
 
     private fun mergeTagKeyedArray(existing: JsonArray, patchArray: JsonArray): JsonArray {
         val merged = existing.toMutableList()

@@ -211,4 +211,24 @@ class DeclarativePatcherTest {
         assertNull(ob["_replace"])
         assertNull(ob["_delete"])
     }
+
+    @Test
+    fun `empty array replaces tag-keyed section while empty prepend keeps existing`() {
+        val base = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            {
+              "outbounds": [
+                { "type": "direct", "tag": "direct" }
+              ]
+            }
+            """.trimIndent(),
+        )
+        val clearPatch = YamlJsonCodec.parseConfigToJsonObject("outbounds: []")
+        val cleared = DeclarativePatcher.applyPatch(base, clearPatch)
+        assertEquals(0, cleared["outbounds"]!!.jsonArray.size)
+
+        val emptyPrepend = YamlJsonCodec.parseConfigToJsonObject("+outbounds: []")
+        val preserved = DeclarativePatcher.applyPatch(base, emptyPrepend)
+        assertEquals(1, preserved["outbounds"]!!.jsonArray.size)
+    }
 }

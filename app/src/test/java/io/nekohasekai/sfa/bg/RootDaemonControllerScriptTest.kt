@@ -24,6 +24,8 @@ class RootDaemonControllerScriptTest {
             script.contains("\${rulesPath}") || script.contains("\${legacyRulesPath}"),
         )
         assertTrue(script.contains("/-j sing-box(-[A-Za-z0-9_.-]+)?( |\$)/"))
+        assertTrue(script.contains("sub(/^-A /, \"-D \")"))
+        assertTrue(script.contains("--noflush -w 2"))
         assertTrue(script.contains("set -f"))
         assertTrue(script.contains("clean_singtun_iptables"))
         assertTrue(script.contains("table 2022"))

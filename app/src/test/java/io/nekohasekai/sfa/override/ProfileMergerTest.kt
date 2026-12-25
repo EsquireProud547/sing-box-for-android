@@ -344,4 +344,39 @@ class ProfileMergerTest {
         assertTrue(merged["outbounds"]!!.jsonArray.isEmpty())
         assertEquals(null, merged["route"]!!.jsonObject["final"])
     }
+
+    @Test
+    fun `merge remaps nested endpoint and service dialer detours`() {
+        val p1 = """
+            {
+              "outbounds": [
+                { "type": "socks", "tag": "nodeA", "server": "1.1.1.1", "server_port": 1080 }
+              ],
+              "endpoints": [
+                { "type": "tailscale", "tag": "ts", "derp_dialer": { "detour": "nodeA" } }
+              ],
+              "services": [
+                { "type": "derp", "tag": "d", "control_dialer": { "detour": "nodeA" } }
+              ]
+            }
+        """.trimIndent()
+        val p2 = """
+            {
+              "outbounds": [
+                { "type": "socks", "tag": "nodeB", "server": "2.2.2.2", "server_port": 1080 }
+              ]
+            }
+        """.trimIndent()
+        val merged = YamlJsonCodec.parseConfigToJsonObject(
+            ProfileMerger.merge(listOf("S1" to p1, "S2" to p2), addPrefix = true, deduplicate = false),
+        )
+        assertEquals(
+            "[S1] nodeA",
+            merged["endpoints"]!!.jsonArray[0].jsonObject["derp_dialer"]!!.jsonObject["detour"]!!.jsonPrimitive.content,
+        )
+        assertEquals(
+            "[S1] nodeA",
+            merged["services"]!!.jsonArray[0].jsonObject["control_dialer"]!!.jsonObject["detour"]!!.jsonPrimitive.content,
+        )
+    }
 }

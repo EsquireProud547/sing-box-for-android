@@ -109,8 +109,7 @@ object OverrideManager {
         try {
             tmp.writeText(content)
             if (!tmp.renameTo(target)) {
-                tmp.delete()
-                target.writeText(content)
+                error("Failed to atomically replace ${target.name}")
             }
         } catch (e: Throwable) {
             runCatching { tmp.delete() }
