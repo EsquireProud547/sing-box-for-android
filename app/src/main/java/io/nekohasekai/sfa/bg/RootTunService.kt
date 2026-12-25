@@ -35,6 +35,9 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -50,6 +53,16 @@ class RootTunService : Service() {
     companion object {
         private const val TAG = "RootTunService"
         private const val ON_DESTROY_STOP_TIMEOUT_MS = 15_000L
+
+        private val activeServiceStatus = MutableStateFlow(Status.Stopped)
+
+        /** Waits until any active RootTunService instance finishes stopping and reaches Stopped. */
+        suspend fun awaitStopped(timeoutMs: Long = 10_000L) {
+            if (activeServiceStatus.value == Status.Stopped) return
+            withTimeoutOrNull(timeoutMs) {
+                activeServiceStatus.first { it == Status.Stopped }
+            }
+        }
     }
 
     private val status = MutableLiveData(Status.Stopped)
@@ -57,6 +70,7 @@ class RootTunService : Service() {
     private val notification = ServiceNotification(status, this)
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val lifecycleMutex = Mutex()
+    private val idleModeLock = Any()
 
     @Volatile
     private var startJob: Job? = null
@@ -73,8 +87,16 @@ class RootTunService : Service() {
 
     @Volatile
     private var startedBySelf = false
+
+    @Volatile
+    private var activeLaunchGeneration = 0L
     private var receiverRegistered = false
     private var lastProfileName = ""
+
+    private fun setServiceStatus(newStatus: Status) {
+        status.value = newStatus
+        activeServiceStatus.value = newStatus
+    }
 
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -94,11 +116,13 @@ class RootTunService : Service() {
     }
 
     private fun ensureIdleModeConsumer() {
-        if (idleModeJob?.isActive == true) return
-        idleModeJob = serviceScope.launch {
-            for (idle in idleModeUpdates) {
-                if (status.value == Status.Started && !stoppedIntentionally) {
-                    RootDaemonController.setDeviceIdle(idle)
+        synchronized(idleModeLock) {
+            if (idleModeJob?.isActive == true) return
+            idleModeJob = serviceScope.launch {
+                for (idle in idleModeUpdates) {
+                    if (status.value == Status.Started && !stoppedIntentionally) {
+                        RootDaemonController.setDeviceIdle(idle)
+                    }
                 }
             }
         }
@@ -127,7 +151,7 @@ class RootTunService : Service() {
         // Reset on every start: a bound Service instance stays alive after stopSelf().
         stoppedIntentionally = false
         startedBySelf = true
-        status.value = Status.Starting
+        setServiceStatus(Status.Starting)
         notification.show(lastProfileName, R.string.status_starting)
         registerReceiversIfNeeded()
 
@@ -161,17 +185,32 @@ class RootTunService : Service() {
         registerReceiversIfNeeded()
         if (status.value == Status.Stopped) {
             serviceScope.launch {
-                if (RootDaemonController.probeRunning() && status.value == Status.Stopped) {
+                lifecycleMutex.withLock {
+                    if (status.value != Status.Stopped) return@withLock
+                    if (!RootDaemonController.probeRunning()) return@withLock
                     val profileName = Settings.selectedProfile
                         .takeIf { it != -1L }
                         ?.let { runCatching { ProfileManager.get(it)?.name }.getOrNull() }
                         .orEmpty()
-                    lastProfileName = profileName
-                    ensureIdleModeConsumer()
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && Application.powerManager.isDeviceIdleMode) {
-                        idleModeUpdates.trySend(true)
+                    val transitioned = withContext(Dispatchers.Main) {
+                        if (status.value != Status.Stopped) {
+                            false
+                        } else {
+                            lastProfileName = profileName
+                            activeLaunchGeneration = RootDaemonController.currentGeneration()
+                            setServiceStatus(Status.Started)
+                            // Best-effort foreground notification restore (may throw on API 31+ if app is backgrounded).
+                            runCatching { notification.show(lastProfileName, R.string.status_started) }
+                            true
+                        }
                     }
-                    status.postValue(Status.Started)
+                    if (transitioned) {
+                        ensureIdleModeConsumer()
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && Application.powerManager.isDeviceIdleMode) {
+                            idleModeUpdates.trySend(true)
+                        }
+                        runCatching { notification.start() }
+                    }
                 }
             }
         }
@@ -183,22 +222,26 @@ class RootTunService : Service() {
             runCatching { unregisterReceiver(receiver) }
             receiverRegistered = false
         }
+        val expectedGen = activeLaunchGeneration.takeIf { it > 0L }
         if (startedBySelf && !stoppedIntentionally) {
             // Service is being torn down by the system without stopService(): do not leak
             // the root TUN daemon and its global DNS rules. Run the blocking stop off the main
             // thread (Thread.sleep + libsu cleanup can take seconds; blocking onDestroy risks ANR).
             // Only run when this Service instance actually started the daemon; a bound-only
             // Stopped service (e.g. during ROOT_TUN -> VPN switch) must never trigger su cleanup.
+            // Pass expectedGeneration so a lagging onDestroy thread cannot kill a newly started daemon.
             // The daemon's own App-UID watchdog is a second safety net if this is interrupted.
             Thread({
                 runBlocking(Dispatchers.IO) {
                     withTimeoutOrNull(ON_DESTROY_STOP_TIMEOUT_MS) {
-                        runCatching { RootDaemonController.stop() }
+                        runCatching { RootDaemonController.stop(expectedGeneration = expectedGen) }
                     }
                 }
             }, "root-tun-stop").start()
         }
         startedBySelf = false
+        activeLaunchGeneration = 0L
+        activeServiceStatus.value = Status.Stopped
         runCatching { notification.close() }
         idleModeUpdates.close()
         serviceScope.cancel()
@@ -329,7 +372,8 @@ class RootTunService : Service() {
             if (status.value != Status.Starting || stoppedIntentionally) {
                 false
             } else {
-                status.value = Status.Started
+                activeLaunchGeneration = RootDaemonController.currentGeneration()
+                setServiceStatus(Status.Started)
                 notification.show(lastProfileName, R.string.status_started)
                 true
             }
@@ -395,7 +439,7 @@ class RootTunService : Service() {
     private fun stopService() {
         if (status.value != Status.Started && status.value != Status.Starting) return
         stoppedIntentionally = true
-        status.value = Status.Stopping
+        setServiceStatus(Status.Stopping)
         if (receiverRegistered) {
             runCatching { unregisterReceiver(receiver) }
             receiverRegistered = false
@@ -406,9 +450,10 @@ class RootTunService : Service() {
         serviceScope.launch {
             pendingStart?.cancelAndJoin()
             // A reload blocked in the synchronous command-client RPC holds lifecycleMutex.
-            // Stop the daemon first so the RPC fails promptly instead of delaying stop cleanup.
+            // Send SIGTERM first so the RPC fails promptly instead of delaying stop cleanup,
+            // then run the serialized stop() under lifecycleMutex.
             if (pendingReloads.get() > 0) {
-                RootDaemonController.stop()
+                RootDaemonController.signalTerminateIfRunning()
             }
             lifecycleMutex.withLock {
                 RootDaemonController.stop()
@@ -416,8 +461,9 @@ class RootTunService : Service() {
                 Settings.dataStore.flush()
                 withContext(Dispatchers.Main) {
                     startedBySelf = false
+                    activeLaunchGeneration = 0L
                     notification.close()
-                    status.value = Status.Stopped
+                    setServiceStatus(Status.Stopped)
                     stopSelf()
                 }
             }
@@ -432,6 +478,7 @@ class RootTunService : Service() {
             RootDaemonController.stop()
             withContext(Dispatchers.Main) {
                 startedBySelf = false
+                activeLaunchGeneration = 0L
                 if (receiverRegistered) {
                     runCatching { unregisterReceiver(receiver) }
                     receiverRegistered = false
@@ -440,7 +487,7 @@ class RootTunService : Service() {
                 binder.broadcast { callback ->
                     callback.onServiceAlert(type.ordinal, message)
                 }
-                status.value = Status.Stopped
+                setServiceStatus(Status.Stopped)
                 stopSelf()
             }
         }

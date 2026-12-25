@@ -152,7 +152,11 @@ fun ServiceSettingsScreen(
     fun switchRunMode(targetMode: String) {
         if (runMode == targetMode || isSwitchingMode) return
         isSwitchingMode = true
-        scope.launch {
+        val appContext = context.applicationContext
+        val wasRunning = serviceStatus == Status.Started || serviceStatus == Status.Starting
+        // Run on the Application-lived ServiceTransitions.scope so navigating away from Settings
+        // mid-switch cannot cancel the transition after stopping the old service.
+        ServiceTransitions.scope.launch {
             try {
                 try {
                     if (targetMode == ServiceMode.ROOT_TUN) {
@@ -160,49 +164,52 @@ fun ServiceSettingsScreen(
                             RootClient.checkRootAvailable()
                         } ?: false
                         if (!hasRoot) {
-                            Toast.makeText(context, R.string.root_access_required, Toast.LENGTH_LONG).show()
+                            withContext(Dispatchers.Main) {
+                                Toast.makeText(appContext, R.string.root_access_required, Toast.LENGTH_LONG).show()
+                            }
                             return@launch
                         }
                     }
                 } catch (e: Exception) {
-                    val message = e.message ?: context.getString(R.string.root_access_required)
-                    Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                    val message = e.message ?: appContext.getString(R.string.root_access_required)
+                    withContext(Dispatchers.Main) {
+                        Toast.makeText(appContext, message, Toast.LENGTH_LONG).show()
+                    }
                     return@launch
                 }
-                val wasRunning = serviceStatus == Status.Started || serviceStatus == Status.Starting
                 // Synchronously stop the old mode (root daemon + iptables cleanup + libbox CommandServer)
                 // and await its completion before starting the target mode.
-                withContext(Dispatchers.IO) {
-                    ServiceTransitions.prepareForSwitch(wasRunning)
-                    // When leaving ROOT_TUN, remove the Magisk boot script so the next reboot does not
-                    // force-launch RootTunService and overwrite the user's selected VPN mode.
-                    if (targetMode != ServiceMode.ROOT_TUN && Settings.rootBootScriptEnabled) {
-                        RootDaemonController.syncBootScript(false)
-                        Settings.rootBootScriptEnabled = false
+                ServiceTransitions.prepareForSwitch(wasRunning)
+                // When leaving ROOT_TUN, remove the Magisk boot script so the next reboot does not
+                // force-launch RootTunService and overwrite the user's selected VPN mode.
+                if (targetMode != ServiceMode.ROOT_TUN && Settings.rootBootScriptEnabled) {
+                    RootDaemonController.syncBootScript(false)
+                    Settings.rootBootScriptEnabled = false
+                }
+                Settings.runMode = targetMode
+                Settings.rebuildServiceMode()
+                withContext(Dispatchers.Main) {
+                    if (targetMode != ServiceMode.ROOT_TUN) {
+                        rootBootScript = false
                     }
-                }
-                if (targetMode != ServiceMode.ROOT_TUN) {
-                    rootBootScript = false
-                }
-                runMode = targetMode
-                withContext(Dispatchers.IO) {
-                    Settings.runMode = targetMode
-                    Settings.rebuildServiceMode()
-                }
-                if (wasRunning) {
-                    if (targetMode == ServiceMode.VPN) {
-                        val prepareIntent = VpnService.prepare(context)
-                        if (prepareIntent != null) {
-                            vpnPermissionLauncher.launch(prepareIntent)
+                    runMode = targetMode
+                    if (wasRunning) {
+                        if (targetMode == ServiceMode.VPN) {
+                            val prepareIntent = VpnService.prepare(appContext)
+                            if (prepareIntent != null) {
+                                runCatching { vpnPermissionLauncher.launch(prepareIntent) }
+                            } else {
+                                BoxService.start()
+                            }
                         } else {
                             BoxService.start()
                         }
-                    } else {
-                        BoxService.start()
                     }
                 }
             } finally {
-                isSwitchingMode = false
+                withContext(Dispatchers.Main) {
+                    isSwitchingMode = false
+                }
             }
         }
     }

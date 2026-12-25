@@ -231,4 +231,35 @@ class DeclarativePatcherTest {
         val preserved = DeclarativePatcher.applyPatch(base, emptyPrepend)
         assertEquals(1, preserved["outbounds"]!!.jsonArray.size)
     }
+
+    @Test
+    fun `null tag does not trigger tag merge and missing target strips _delete and _replace`() {
+        val base = YamlJsonCodec.parseConfigToJsonObject("{}")
+        val patchMissing = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            outbounds:
+              - tag: gone
+                _delete: true
+              - tag: kept
+                type: direct
+                _replace: true
+            """.trimIndent(),
+        )
+        val mergedMissing = DeclarativePatcher.applyPatch(base, patchMissing)
+        val outbounds = mergedMissing["outbounds"]!!.jsonArray
+        assertEquals(1, outbounds.size)
+        assertEquals("kept", outbounds[0].jsonObject["tag"]!!.jsonPrimitive.content)
+        assertNull(outbounds[0].jsonObject["_replace"])
+        assertNull(outbounds[0].jsonObject["_delete"])
+
+        val patchNullTag = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            {
+              "items": [{ "tag": null, "value": 1 }]
+            }
+            """.trimIndent(),
+        )
+        val mergedNull = DeclarativePatcher.applyPatch(base, patchNullTag)
+        assertEquals(1, mergedNull["items"]!!.jsonArray.size)
+    }
 }

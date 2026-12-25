@@ -40,23 +40,35 @@ object RootPackageResolver {
         return pkg to userId
     }
 
-    suspend fun listAllUserPackages(forceRefresh: Boolean = false): List<MultiUserPackageEntry> = withContext(Dispatchers.IO) {
+    suspend fun listAllUserPackages(forceRefresh: Boolean = false): List<MultiUserPackageEntry> = listAllUserPackagesResult(forceRefresh).getOrElse {
+        synchronized(this) { cachedEntries }
+    }
+
+    /**
+     * Queries all user packages via root shell and returns a [Result] so callers can distinguish
+     * a failed root query from a genuine empty result (preventing accidental loss of secondary-user
+     * per-app selections when root is temporarily unavailable).
+     */
+    suspend fun listAllUserPackagesResult(forceRefresh: Boolean = false): Result<List<MultiUserPackageEntry>> = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
         synchronized(this@RootPackageResolver) {
             if (!forceRefresh && cachedEntries.isNotEmpty() && now - cachedAtMs < CACHE_TTL_MS) {
-                return@withContext cachedEntries
+                return@withContext Result.success(cachedEntries)
             }
         }
-        val result = LibsuConfig.job(PACKAGE_LIST_CMD).exec()
+        val result = runCatching { LibsuConfig.job(PACKAGE_LIST_CMD).exec() }
+            .getOrElse { return@withContext Result.failure(it) }
         if (!result.isSuccess) {
-            return@withContext synchronized(this@RootPackageResolver) { cachedEntries }
+            return@withContext Result.failure(
+                IllegalStateException("Package list query failed: ${result.err.joinToString("\n")}"),
+            )
         }
         val parsed = parsePackageListOutput(result.out)
         synchronized(this@RootPackageResolver) {
             cachedEntries = parsed
             cachedAtMs = System.currentTimeMillis()
         }
-        parsed
+        Result.success(parsed)
     }
 
     suspend fun resolveUids(specs: Set<String>): List<Int> {

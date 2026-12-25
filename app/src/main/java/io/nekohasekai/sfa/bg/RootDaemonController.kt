@@ -8,11 +8,14 @@ import io.nekohasekai.libbox.newStandaloneCommandClient
 import io.nekohasekai.libbox.setCommandSocketPath
 import io.nekohasekai.sfa.Application
 import io.nekohasekai.sfa.database.Settings
+import io.nekohasekai.sfa.ktx.writeTextAtomically
 import io.nekohasekai.sfa.override.YamlJsonCodec
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonArray
@@ -23,6 +26,7 @@ import java.io.File
 import java.io.RandomAccessFile
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 object RootDaemonController {
     private const val STATE_FILE_NAME = "root-tun.state"
@@ -35,6 +39,10 @@ object RootDaemonController {
     private const val KILL_WAIT_MS = 3_000L
 
     private val stopping = AtomicBoolean(false)
+    private val operationMutex = Mutex()
+    private val launchGeneration = AtomicLong(0L)
+
+    fun currentGeneration(): Long = launchGeneration.get()
 
     private data class ProcStat(
         val ticks: Long,
@@ -84,11 +92,12 @@ object RootDaemonController {
         }
     }
 
-    /** Sync client socket path from on-disk daemon state (e.g. after a fresh process start). */
+    /**
+     * Sync client socket path from live command socket reachability (no su shell spawned, so cold
+     * startup never blocks setupAccess or prompts for root).
+     */
     fun syncCommandSocketPathFromState() {
-        val state = readState()
-        val alive = state != null && isProcessAlive(state)
-        applyCommandSocketPath(alive && commandSockFile().exists())
+        applyCommandSocketPath(isCommandSocketReady())
     }
 
     /** Restore default libbox command socket path (<filesDir>/command.sock). */
@@ -108,7 +117,7 @@ object RootDaemonController {
     }
 
     private fun writeState(state: DaemonState) {
-        writeFileAtomically(stateFile(), "${state.pid}:${state.startTimeTicks}")
+        stateFile().writeTextAtomically("${state.pid}:${state.startTimeTicks}")
     }
 
     internal fun readLogTail(file: File, maxLines: Int = 12, maxBytes: Int = 8192): String = runCatching {
@@ -194,21 +203,23 @@ object RootDaemonController {
     }
 
     suspend fun probeRunning(): Boolean = withContext(Dispatchers.IO) {
-        val state = readState()
-        if (state != null && isProcessAlive(state)) {
-            val ready = isCommandSocketReady()
-            if (ready) applyCommandSocketPath(true)
-            return@withContext ready
+        operationMutex.withLock {
+            val state = readState()
+            if (state != null && isProcessAlive(state)) {
+                val ready = isCommandSocketReady()
+                if (ready) applyCommandSocketPath(true)
+                return@withLock ready
+            }
+            // Only clean narabox-owned artifacts when leftovers exist; never touch shared sing-box/table 2022.
+            if (hasLeftoverState()) {
+                runResidualCleanupShell(includeSharedSingTun = false)
+                stateFile().delete()
+                pidFile().delete()
+                commandSockFile().delete()
+            }
+            applyCommandSocketPath(false)
+            false
         }
-        // Only clean narabox-owned artifacts when leftovers exist; never touch shared sing-box/table 2022.
-        if (hasLeftoverState()) {
-            runResidualCleanupShell(includeSharedSingTun = false)
-            stateFile().delete()
-            pidFile().delete()
-            commandSockFile().delete()
-        }
-        applyCommandSocketPath(false)
-        false
     }
 
     /** Pure file check (no root shell spawned): detects leftover Root TUN state before VPN starts. */
@@ -220,110 +231,133 @@ object RootDaemonController {
     }
 
     suspend fun start(compiledJson: String): Result<Unit> = withContext(Dispatchers.IO) {
-        var launchedPid: Int? = null
-        try {
-            val bin = binaryFile()
-            require(bin.exists()) { "libboxcore.so missing at ${bin.absolutePath}" }
+        operationMutex.withLock {
+            var launchedPid: Int? = null
+            try {
+                val bin = binaryFile()
+                require(bin.exists()) { "libboxcore.so missing at ${bin.absolutePath}" }
 
-            if (hasLeftoverState() || resolveTargetDaemon() != null) {
-                stopInternal()
-            }
-            stopping.set(false)
-
-            val cfg = configFile()
-            writeFileAtomically(cfg, compiledJson, ownerOnly = true)
-
-            val logFile = stderrFile()
-            logFile.writeText("")
-
-            val myUid = Process.myUid()
-            val workDir = workingDir().apply { mkdirs() }
-            val tempDir = Application.application.cacheDir.apply { mkdirs() }
-            val baseDir = rootBaseDir().apply { mkdirs() }
-            val pidPath = pidFile().absolutePath
-
-            val cmd = buildStartCommand(
-                binPath = bin.absolutePath,
-                configPath = cfg.absolutePath,
-                baseDirPath = baseDir.absolutePath,
-                workingDirPath = workDir.absolutePath,
-                tempDirPath = tempDir.absolutePath,
-                uid = myUid,
-                gid = myUid,
-                pidPath = pidPath,
-                logPath = logFile.absolutePath,
-                oomKillerEnabled = Settings.oomKillerEnabled,
-                oomKillerDisabled = Settings.oomKillerDisabled,
-                oomMemoryLimitMB = Settings.oomMemoryLimitMB,
-            )
-
-            val launchRes = LibsuConfig.job(cmd).exec()
-            if (!launchRes.isSuccess) {
-                error("Failed to launch narabox-root: ${launchRes.err.joinToString("\n")}")
-            }
-            val pid = launchRes.out.lastOrNull { it.trim().toIntOrNull() != null }?.trim()?.toInt()
-                ?: error("Failed to capture narabox-root PID")
-            launchedPid = pid
-
-            var ticks = readProcStat(pid)?.ticks ?: 0L
-            var state = DaemonState(pid, ticks)
-            writeState(state)
-
-            val deadline = System.currentTimeMillis() + 15_000L
-            while (System.currentTimeMillis() < deadline) {
-                if (ticks == 0L) {
-                    val refreshed = readProcStat(pid)
-                    if (refreshed != null && refreshed.state != 'Z' && refreshed.ticks != 0L) {
-                        ticks = refreshed.ticks
-                        state = DaemonState(pid, ticks)
-                        writeState(state)
-                    }
+                if (hasLeftoverState() || resolveTargetDaemon() != null) {
+                    stopInternal()
                 }
-                if (isCommandSocketReady()) {
+                stopping.set(false)
+                launchGeneration.incrementAndGet()
+
+                val cfg = configFile()
+                cfg.writeTextAtomically(compiledJson, ownerOnly = true)
+
+                val logFile = stderrFile()
+                logFile.writeText("")
+
+                val myUid = Process.myUid()
+                val workDir = workingDir().apply { mkdirs() }
+                val tempDir = Application.application.cacheDir.apply { mkdirs() }
+                val baseDir = rootBaseDir().apply { mkdirs() }
+                val pidPath = pidFile().absolutePath
+
+                val cmd = buildStartCommand(
+                    binPath = bin.absolutePath,
+                    configPath = cfg.absolutePath,
+                    baseDirPath = baseDir.absolutePath,
+                    workingDirPath = workDir.absolutePath,
+                    tempDirPath = tempDir.absolutePath,
+                    uid = myUid,
+                    gid = myUid,
+                    pidPath = pidPath,
+                    logPath = logFile.absolutePath,
+                    oomKillerEnabled = Settings.oomKillerEnabled,
+                    oomKillerDisabled = Settings.oomKillerDisabled,
+                    oomMemoryLimitMB = Settings.oomMemoryLimitMB,
+                )
+
+                val launchRes = LibsuConfig.job(cmd).exec()
+                if (!launchRes.isSuccess) {
+                    error("Failed to launch narabox-root: ${launchRes.err.joinToString("\n")}")
+                }
+                val pid = launchRes.out.lastOrNull { it.trim().toIntOrNull() != null }?.trim()?.toInt()
+                    ?: error("Failed to capture narabox-root PID")
+                launchedPid = pid
+
+                var trackedPid = pid
+                var ticks = readProcStat(trackedPid)?.ticks ?: 0L
+                var state = DaemonState(trackedPid, ticks)
+                if (ticks > 0L) {
+                    writeState(state)
+                }
+
+                val deadline = System.currentTimeMillis() + 15_000L
+                while (System.currentTimeMillis() < deadline) {
                     if (ticks == 0L) {
-                        val refreshed = readProcStat(pid)
-                        if (refreshed != null && refreshed.state != 'Z') {
-                            state = DaemonState(pid, refreshed.ticks)
+                        val refreshed = readProcStat(trackedPid)
+                        if (refreshed != null && refreshed.state != 'Z' && refreshed.ticks > 0L) {
+                            ticks = refreshed.ticks
+                            state = DaemonState(trackedPid, ticks)
                             writeState(state)
                         }
                     }
-                    applyCommandSocketPath(true)
-                    return@withContext Result.success(Unit)
+                    if (isCommandSocketReady()) {
+                        if (ticks == 0L) {
+                            // Retry briefly (and check pidFile written by daemon) so we never
+                            // succeed while persisting an unreadable "pid:0" state file.
+                            repeat(5) {
+                                val candidatePid = readPidFile() ?: trackedPid
+                                val refreshed = readProcStat(candidatePid)
+                                if (refreshed != null && refreshed.state != 'Z' && refreshed.ticks > 0L) {
+                                    trackedPid = candidatePid
+                                    ticks = refreshed.ticks
+                                    state = DaemonState(trackedPid, ticks)
+                                    writeState(state)
+                                    return@repeat
+                                }
+                                delay(50L)
+                            }
+                        }
+                        if (ticks <= 0L) {
+                            val tail = readLogTail(logFile)
+                            stopInternal(fallbackPid = trackedPid)
+                            error("Failed to record narabox-root process start time\n$tail")
+                        }
+                        applyCommandSocketPath(true)
+                        return@withLock Result.success(Unit)
+                    }
+                    val alive = if (ticks != 0L) isProcessAlive(state) else isPidAliveNonZombie(trackedPid)
+                    if (!alive) {
+                        val tail = readLogTail(logFile)
+                        stopInternal(fallbackPid = trackedPid)
+                        error("narabox-root exited early:\n$tail")
+                    }
+                    delay(150L)
                 }
-                val alive = if (ticks != 0L) isProcessAlive(state) else isPidAliveNonZombie(pid)
-                if (!alive) {
-                    val tail = readLogTail(logFile)
-                    stopInternal(fallbackPid = launchedPid)
-                    error("narabox-root exited early:\n$tail")
-                }
-                delay(150L)
+                val tail = readLogTail(logFile)
+                stopInternal(fallbackPid = trackedPid)
+                error("Timed out waiting for narabox-root command.sock\n$tail")
+            } catch (e: CancellationException) {
+                stopInternal(fallbackPid = launchedPid)
+                throw e
+            } catch (e: Throwable) {
+                // Never leave a half-launched daemon, config or state file behind on errors
+                // after the initial stopInternal().
+                runCatching { stopInternal(fallbackPid = launchedPid) }
+                Result.failure(e)
             }
-            val tail = readLogTail(logFile)
-            stopInternal(fallbackPid = launchedPid)
-            error("Timed out waiting for narabox-root command.sock\n$tail")
-        } catch (e: CancellationException) {
-            stopInternal(fallbackPid = launchedPid)
-            throw e
-        } catch (e: Throwable) {
-            // Never leave a half-launched daemon, config or state file behind on errors
-            // after the initial stopInternal().
-            runCatching { stopInternal(fallbackPid = launchedPid) }
-            Result.failure(e)
         }
     }
 
     suspend fun reload(compiledJson: String): Result<Unit> = withContext(Dispatchers.IO) {
         try {
-            val state = readState() ?: error("Root TUN daemon is not running")
-            if (!isProcessAlive(state)) {
-                applyCommandSocketPath(false)
-                error("Root TUN daemon process is gone")
-            }
-            // Point standalone command clients at <filesDir>/root-tun/command.sock while the root daemon runs.
-            applyCommandSocketPath(true)
             val cfg = configFile()
-            val oldContent = if (cfg.exists()) cfg.readText() else null
-            writeFileAtomically(cfg, compiledJson, ownerOnly = true)
+            val (state, oldContent, generation) = operationMutex.withLock {
+                val currentState = readState() ?: error("Root TUN daemon is not running")
+                if (!isProcessAlive(currentState)) {
+                    applyCommandSocketPath(false)
+                    error("Root TUN daemon process is gone")
+                }
+                // Point standalone command clients at <filesDir>/root-tun/command.sock while the root daemon runs.
+                applyCommandSocketPath(true)
+                val previous = if (cfg.exists()) cfg.readText() else null
+                cfg.writeTextAtomically(compiledJson, ownerOnly = true)
+                Triple(currentState, previous, launchGeneration.get())
+            }
 
             var rpcSucceeded = false
             try {
@@ -331,6 +365,8 @@ object RootDaemonController {
                 // so config errors or failed reloads are reported to the caller immediately.
                 // Go's naraboxroot.ServiceReload enforces a 40s server-side deadline; the 45s
                 // outer timeout guards against transport-level hangs and is converted to a failure.
+                // operationMutex is deliberately released across the blocking RPC so stop() can
+                // abort the daemon promptly instead of waiting 45s.
                 Application.application.setupLibbox()
                 withTimeout(45_000L) {
                     checkNotNull(newStandaloneCommandClient()).use { client ->
@@ -343,15 +379,19 @@ object RootDaemonController {
                 }
                 Result.success(Unit)
             } catch (e: TimeoutCancellationException) {
-                if (!rpcSucceeded && oldContent != null && !stopping.get() && stateFile().exists()) {
-                    restoreConfigFile(cfg, oldContent)
+                operationMutex.withLock {
+                    if (!rpcSucceeded && oldContent != null && !stopping.get() && launchGeneration.get() == generation && stateFile().exists()) {
+                        restoreConfigFile(cfg, oldContent)
+                    }
                 }
                 Result.failure(IllegalStateException("Timed out waiting for Root TUN reload", e))
             } catch (t: Throwable) {
                 // Daemon rolls back in memory to its last good config; restore disk config to match
-                // unless the daemon is being stopped (which deletes runtime-root.json).
-                if (!rpcSucceeded && oldContent != null && !stopping.get() && stateFile().exists()) {
-                    restoreConfigFile(cfg, oldContent)
+                // unless the daemon is being stopped (which deletes runtime-root.json) or restarted.
+                operationMutex.withLock {
+                    if (!rpcSucceeded && oldContent != null && !stopping.get() && launchGeneration.get() == generation && stateFile().exists()) {
+                        restoreConfigFile(cfg, oldContent)
+                    }
                 }
                 throw t
             }
@@ -364,32 +404,8 @@ object RootDaemonController {
 
     private fun restoreConfigFile(cfg: File, oldContent: String) {
         runCatching {
-            writeFileAtomically(cfg, oldContent, ownerOnly = true)
+            cfg.writeTextAtomically(oldContent, ownerOnly = true)
         }
-    }
-
-    private fun writeFileAtomically(target: File, content: String, ownerOnly: Boolean = false) {
-        val tmp = File(target.parentFile, "${target.name}.${System.nanoTime()}.tmp")
-        try {
-            tmp.writeText(content)
-            if (ownerOnly) {
-                setOwnerOnlyPermissions(tmp)
-            }
-            if (!tmp.renameTo(target)) {
-                error("Failed to atomically replace ${target.name}")
-            }
-        } catch (e: Throwable) {
-            runCatching { tmp.delete() }
-            throw e
-        }
-    }
-
-    private fun setOwnerOnlyPermissions(file: File) {
-        file.setReadable(false, false)
-        file.setWritable(false, false)
-        file.setExecutable(false, false)
-        file.setReadable(true, true)
-        file.setWritable(true, true)
     }
 
     /** Signals the running root daemon to pause/wake on Android Doze transitions (SIGUSR1/SIGUSR2). */
@@ -475,8 +491,36 @@ object RootDaemonController {
         }.getOrDefault(emptySet())
     }
 
-    suspend fun stop() = withContext(Dispatchers.IO) {
-        stopInternal()
+    /**
+     * Signals SIGTERM to the running daemon without deleting files or touching shared iptables,
+     * used to unblock an in-flight synchronous reload RPC promptly before serialized stop() runs.
+     */
+    suspend fun signalTerminateIfRunning() = withContext(Dispatchers.IO) {
+        stopping.set(true)
+        val state = readState()
+        if (state != null) {
+            runCatching {
+                LibsuConfig.job(buildVerifiedSignalScript(state.pid, state.startTimeTicks, "TERM")).exec()
+            }
+            return@withContext
+        }
+        val target = resolveTargetDaemon() ?: return@withContext
+        runCatching {
+            if (target.startTimeTicks > 0L) {
+                LibsuConfig.job(buildVerifiedSignalScript(target.pid, target.startTimeTicks, "TERM")).exec()
+            } else {
+                LibsuConfig.job("kill -TERM ${target.pid} 2>/dev/null || true").exec()
+            }
+        }
+    }
+
+    suspend fun stop(expectedGeneration: Long? = null) = withContext(Dispatchers.IO) {
+        operationMutex.withLock {
+            if (expectedGeneration != null && launchGeneration.get() != expectedGeneration) {
+                return@withLock
+            }
+            stopInternal()
+        }
     }
 
     private fun stopInternal(fallbackPid: Int? = null) {
@@ -616,9 +660,7 @@ object RootDaemonController {
               for tbl in nat mangle filter; do
                 del_rules=${'$'}("${'$'}bin" -w 2 -t "${'$'}tbl" -S 2>/dev/null | awk '/^-A / && /-j sing-box(-[A-Za-z0-9_.-]+)?( |${'$'})/ { sub(/^-A /, "-D "); print }')
                 if [ -n "${'$'}del_rules" ]; then
-                  if [ -x "${'$'}restore_bin" ]; then
-                    printf '*%s\n%s\nCOMMIT\n' "${'$'}tbl" "${'$'}del_rules" | "${'$'}restore_bin" --noflush -w 2 >/dev/null 2>&1 || true
-                  else
+                  if [ ! -x "${'$'}restore_bin" ] || ! printf '*%s\n%s\nCOMMIT\n' "${'$'}tbl" "${'$'}del_rules" | "${'$'}restore_bin" --noflush -w 2 >/dev/null 2>&1; then
                     printf '%s\n' "${'$'}del_rules" | while IFS= read -r line; do
                       set -f
                       set -- ${'$'}line

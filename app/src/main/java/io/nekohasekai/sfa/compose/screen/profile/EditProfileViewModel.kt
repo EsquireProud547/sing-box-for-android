@@ -14,6 +14,7 @@ import io.nekohasekai.sfa.database.Profile
 import io.nekohasekai.sfa.database.ProfileManager
 import io.nekohasekai.sfa.database.Settings
 import io.nekohasekai.sfa.database.TypedProfile
+import io.nekohasekai.sfa.ktx.writeTextAtomically
 import io.nekohasekai.sfa.utils.HTTPClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -294,7 +295,7 @@ class EditProfileViewModel(application: Application) : AndroidViewModel(applicat
                 // Check if content changed
                 val file = File(profile.typed.path)
                 if (!file.exists() || file.readText() != content) {
-                    file.writeText(content)
+                    file.writeTextAtomically(content)
                     if (profile.id == Settings.selectedProfile) {
                         selectedProfileUpdated = true
                     }

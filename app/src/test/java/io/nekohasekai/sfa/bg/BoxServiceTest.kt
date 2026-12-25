@@ -47,5 +47,38 @@ class BoxServiceTest {
                 hasNonDefaultTuning = false,
             ),
         )
+        assertFalse(
+            BoxService.shouldSkipCompilation(
+                needEnsureTun = false,
+                disableAllOverrides = true,
+                overridesEmpty = true,
+                hasNonDefaultTuning = false,
+                needsLegacyStackMigration = true,
+            ),
+        )
+    }
+
+    @Test
+    fun `hasLegacyGvisorStack detects gvisor or mixed TUN stack without matching unrelated configs`() {
+        assertTrue(
+            BoxService.hasLegacyGvisorStack(
+                """{"inbounds":[{"type":"tun","tag":"tun-in","stack":"gvisor"}]}""",
+            ),
+        )
+        assertTrue(
+            BoxService.hasLegacyGvisorStack(
+                """{"inbounds":[{"type":"tun","tag":"tun-in","stack":"mixed"}]}""",
+            ),
+        )
+        assertFalse(
+            BoxService.hasLegacyGvisorStack(
+                """{"inbounds":[{"type":"tun","tag":"tun-in","stack":"system"},{"type":"mixed","listen_port":2080}]}""",
+            ),
+        )
+        assertFalse(
+            BoxService.hasLegacyGvisorStack(
+                """{"inbounds":[{"type":"tun","tag":"tun-in"}]}""",
+            ),
+        )
     }
 }

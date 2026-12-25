@@ -44,6 +44,7 @@ import io.nekohasekai.sfa.ktx.hasPermission
 import io.nekohasekai.sfa.override.ConfigCompiler
 import io.nekohasekai.sfa.override.OverrideEntry
 import io.nekohasekai.sfa.override.RuntimeTunParams
+import io.nekohasekai.sfa.override.YamlJsonCodec
 import io.nekohasekai.sfa.utils.AppLanguage
 import io.nekohasekai.sfa.vendor.Vendor
 import kotlinx.coroutines.CoroutineScope
@@ -58,6 +59,10 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import java.io.File
 
 class BoxService(private val service: Service, private val platformInterface: PlatformInterface) : CommandServerHandler {
@@ -101,7 +106,26 @@ class BoxService(private val service: Service, private val platformInterface: Pl
             disableAllOverrides: Boolean,
             overridesEmpty: Boolean,
             hasNonDefaultTuning: Boolean,
-        ): Boolean = !needEnsureTun && (disableAllOverrides || overridesEmpty) && !hasNonDefaultTuning
+            needsLegacyStackMigration: Boolean = false,
+        ): Boolean = !needEnsureTun && !needsLegacyStackMigration && (disableAllOverrides || overridesEmpty) && !hasNonDefaultTuning
+
+        /**
+         * Detects legacy `stack: "gvisor"` or `"mixed"` in a profile's TUN inbound so VPN fast-path
+         * can migrate it to sing-tun's native Go stack (libbox.aar is built without with_gvisor).
+         */
+        internal fun hasLegacyGvisorStack(rawContent: String): Boolean {
+            if (!rawContent.contains("gvisor") && !rawContent.contains("mixed")) return false
+            return runCatching {
+                val obj = YamlJsonCodec.parseConfigToJsonObject(rawContent)
+                val inbounds = obj["inbounds"] as? JsonArray ?: return@runCatching false
+                inbounds.any { elem ->
+                    val inb = elem as? JsonObject ?: return@any false
+                    if ((inb["type"] as? JsonPrimitive)?.contentOrNull != "tun") return@any false
+                    val stack = (inb["stack"] as? JsonPrimitive)?.contentOrNull
+                    stack == "gvisor" || stack == "mixed"
+                }
+            }.getOrDefault(false)
+        }
 
         fun reload() {
             if (Settings.serviceMode == ServiceMode.ROOT_TUN) {
@@ -610,10 +634,20 @@ class BoxService(private val service: Service, private val platformInterface: Pl
         val rawHasTun = fullParams.runMode == ServiceMode.VPN &&
             runCatching { hasTunInbound(rawContent) }.getOrDefault(false)
         val needEnsureTun = fullParams.runMode == ServiceMode.VPN && !rawHasTun
+        val needsLegacyStackMigration = fullParams.runMode == ServiceMode.VPN && hasLegacyGvisorStack(rawContent)
 
         // Fast path (upstream default behavior): pass the original profile bytes straight to libbox
-        // when the profile already has TUN and no custom overrides / explicit tuning are active.
-        if (shouldSkipCompilation(needEnsureTun, Settings.disableAllOverrides, overrides.isEmpty(), fullParams.hasNonDefaultTuning())) {
+        // when the profile already has TUN, has no unsupported legacy gvisor/mixed stack, and no
+        // custom overrides / explicit tuning are active.
+        if (
+            shouldSkipCompilation(
+                needEnsureTun,
+                Settings.disableAllOverrides,
+                overrides.isEmpty(),
+                fullParams.hasNonDefaultTuning(),
+                needsLegacyStackMigration,
+            )
+        ) {
             return rawContent
         }
         val tunParams = fullParams.copy(

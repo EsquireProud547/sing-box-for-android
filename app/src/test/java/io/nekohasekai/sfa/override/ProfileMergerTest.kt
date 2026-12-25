@@ -379,4 +379,37 @@ class ProfileMergerTest {
             merged["services"]!!.jsonArray[0].jsonObject["control_dialer"]!!.jsonObject["detour"]!!.jsonPrimitive.content,
         )
     }
+
+    @Test
+    fun `merge avoids proxy selector tag collision and remaps ntp detour`() {
+        val p1 = """
+            {
+              "outbounds": [
+                { "type": "socks", "tag": "proxy", "server": "1.1.1.1", "server_port": 1080 }
+              ],
+              "ntp": { "enabled": true, "server": "time.apple.com", "detour": "proxy" }
+            }
+        """.trimIndent()
+        val p2 = """
+            {
+              "outbounds": [
+                { "type": "socks", "tag": "nodeB", "server": "2.2.2.2", "server_port": 1080 }
+              ]
+            }
+        """.trimIndent()
+        val mergedNoPrefix = YamlJsonCodec.parseConfigToJsonObject(
+            ProfileMerger.merge(listOf("S1" to p1, "S2" to p2), addPrefix = false, deduplicate = false),
+        )
+        val tags = mergedNoPrefix["outbounds"]!!.jsonArray.map { it.jsonObject["tag"]!!.jsonPrimitive.content }
+        assertEquals(tags.size, tags.distinct().size)
+        assertEquals("proxy (2)", tags.first())
+
+        val mergedWithPrefix = YamlJsonCodec.parseConfigToJsonObject(
+            ProfileMerger.merge(listOf("S1" to p1, "S2" to p2), addPrefix = true, deduplicate = false),
+        )
+        assertEquals(
+            "[S1] proxy",
+            mergedWithPrefix["ntp"]!!.jsonObject["detour"]!!.jsonPrimitive.content,
+        )
+    }
 }

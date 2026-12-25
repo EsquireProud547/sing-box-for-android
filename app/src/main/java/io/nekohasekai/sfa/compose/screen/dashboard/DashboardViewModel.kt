@@ -16,6 +16,7 @@ import io.nekohasekai.sfa.database.Profile
 import io.nekohasekai.sfa.database.ProfileManager
 import io.nekohasekai.sfa.database.Settings
 import io.nekohasekai.sfa.database.TypedProfile
+import io.nekohasekai.sfa.ktx.writeTextAtomically
 import io.nekohasekai.sfa.utils.AppLifecycleObserver
 import io.nekohasekai.sfa.utils.CommandClient
 import io.nekohasekai.sfa.utils.CommandTarget
@@ -365,7 +366,7 @@ class DashboardViewModel :
                 val file = File(profile.typed.path)
                 var contentChanged = false
                 if (!file.exists() || file.readText() != content) {
-                    file.writeText(content)
+                    file.writeTextAtomically(content)
                     contentChanged = true
                 }
 

@@ -28,6 +28,10 @@ class RootDaemonControllerScriptTest {
         assertTrue(script.contains("/-j sing-box(-[A-Za-z0-9_.-]+)?( |\$)/"))
         assertTrue(script.contains("sub(/^-A /, \"-D \")"))
         assertTrue(script.contains("--noflush -w 2"))
+        assertTrue(
+            "iptables-restore failure must fall back to per-rule deletion instead of swallowing with || true",
+            script.contains("""if [ ! -x "${'$'}restore_bin" ] || ! printf '*%s\n%s\nCOMMIT\n'"""),
+        )
         assertTrue(script.contains("set -f"))
         assertTrue(script.contains("clean_singtun_iptables"))
         assertTrue(script.contains("table 2022"))

@@ -131,228 +131,237 @@ object RuntimeTunInjector {
 
     fun inject(base: JsonObject, params: RuntimeTunParams): JsonObject {
         val root = LinkedHashMap<String, JsonElement>(base)
-        if (params.runMode == ServiceMode.NORMAL) {
-            return JsonObject(root)
-        }
-
-        val inboundsList = (root["inbounds"] as? JsonArray)?.toMutableList() ?: mutableListOf()
-        val tunIndex = inboundsList.indexOfFirst {
-            ((it as? JsonObject)?.get("type") as? JsonPrimitive)?.contentOrNull == "tun"
-        }
-
-        val existingTun = if (tunIndex >= 0) {
-            inboundsList[tunIndex].jsonObject
-        } else {
-            defaultTunInbound(params.ipv6Enabled)
-        }
-
-        val tunMap = LinkedHashMap<String, JsonElement>(existingTun)
-        normalizeLegacyTunFields(tunMap)
-
-        if (params.mtu > 0) {
-            tunMap["mtu"] = JsonPrimitive(params.mtu)
-        }
-
-        when (params.stack) {
-            // In sing-box 1.15+ (built without with_gvisor), omitting `stack` selects sing-tun's
-            // native Go stack without deprecation warnings; also auto-migrate legacy saved gvisor/mixed.
-            "go", "gvisor", "mixed" -> tunMap.remove("stack")
-            "" -> {
-                val existingStack = (tunMap["stack"] as? JsonPrimitive)?.contentOrNull
-                if (existingStack == "gvisor" || existingStack == "mixed") {
-                    tunMap.remove("stack")
-                }
-            }
-            else -> tunMap["stack"] = JsonPrimitive(params.stack)
-        }
-
-        if (params.udpMapping.isNotBlank()) {
-            tunMap["udp_mapping"] = JsonPrimitive(params.udpMapping)
-        }
-
-        if (params.udpFiltering.isNotBlank()) {
-            tunMap["udp_filtering"] = JsonPrimitive(params.udpFiltering)
-        }
-
-        if (params.udpTimeout.isNotBlank()) {
-            tunMap["udp_timeout"] = JsonPrimitive(params.udpTimeout)
-        }
-
-        if (params.udpNatMax > 0) {
-            tunMap["udp_nat_max"] = JsonPrimitive(params.udpNatMax)
-        }
-
-        if (!params.ipv6Enabled) {
-            filterOutPrefixes(tunMap, "address") { it.contains(":") }
-            filterOutPrefixes(tunMap, "dns_address") { it.contains(":") }
-            filterOutPrefixes(tunMap, "route_address") { it.contains(":") }
-            filterOutPrefixes(tunMap, "route_exclude_address") { it.contains(":") }
-        }
-        // Loopback/unspecified interface & DNS addresses are rejected by Android VpnService.Builder
-        // ("Bad address" / "Bad prefix"). For route_address / route_exclude_address, keep valid
-        // network prefixes such as 0.0.0.0/0, 0.0.0.0/1, 0.0.0.0/8, ::/0, ::/1.
-        filterOutPrefixes(tunMap, "address") { isInvalidInterfaceOrDnsAddress(it) }
-        filterOutPrefixes(tunMap, "dns_address") { isInvalidInterfaceOrDnsAddress(it) }
-        filterOutPrefixes(tunMap, "route_address") { isInvalidRouteAddress(it) }
-        filterOutPrefixes(tunMap, "route_exclude_address") { isInvalidRouteExcludeAddress(it) }
-        if (asStringList(tunMap["address"]).isEmpty()) {
-            tunMap["address"] = JsonArray(listOf(JsonPrimitive(DEFAULT_TUN_ADDRESS)))
-        }
-
-        if (params.strictRoute) {
-            tunMap["strict_route"] = JsonPrimitive(true)
-        }
-
-        if (params.bypassPrivateNetwork) {
-            val existingExcludes = asStringList(tunMap["route_exclude_address"]).toMutableList()
-            for (cidr in privateIpv4Cidrs) {
-                if (cidr !in existingExcludes) existingExcludes.add(cidr)
-            }
-            if (params.ipv6Enabled) {
-                for (cidr in privateIpv6Cidrs) {
-                    if (cidr !in existingExcludes) existingExcludes.add(cidr)
-                }
-            }
-            tunMap["route_exclude_address"] = JsonArray(existingExcludes.map { JsonPrimitive(it) })
-        }
-
         val routeObj = LinkedHashMap<String, JsonElement>((root["route"] as? JsonObject) ?: emptyMap())
         var routeModified = root.containsKey("route")
 
-        if (params.runMode == ServiceMode.VPN) {
-            // Match upstream daemon OverrideOptions: AutoRedirect = override && AutoRoute.
-            val autoRoute = (tunMap["auto_route"] as? JsonPrimitive)?.booleanOrNull ?: false
-            tunMap["auto_redirect"] = JsonPrimitive(params.autoRedirect && autoRoute)
-            // Never strip profile TUN fields (include_uid, exclude_interface, etc.) in VPN mode:
-            // upstream libbox only overrides auto_redirect and package lists via OverrideOptions.
-            if (params.perAppEnabled) {
-                val pkgs = params.perAppPackages
-                    .map { it.substringBefore('#') }
-                    .filter { it.isNotBlank() }
-                    .toSet()
-                // Match upstream OverrideOptions append semantics: preserve package lists
-                // already present in the profile instead of replacing them.
-                if (params.perAppMode == RuntimeTunParams.PER_APP_INCLUDE) {
-                    val merged = if (params.myPackageName.isNotBlank()) {
-                        asStringList(tunMap["include_package"]) + pkgs + params.myPackageName
-                    } else {
-                        asStringList(tunMap["include_package"]) + pkgs
+        if (params.runMode != ServiceMode.NORMAL) {
+            val inboundsList = (root["inbounds"] as? JsonArray)?.toMutableList() ?: mutableListOf()
+            val tunIndex = inboundsList.indexOfFirst {
+                ((it as? JsonObject)?.get("type") as? JsonPrimitive)?.contentOrNull == "tun"
+            }
+
+            val existingTun = if (tunIndex >= 0) {
+                inboundsList[tunIndex].jsonObject
+            } else {
+                defaultTunInbound(params.ipv6Enabled)
+            }
+
+            val tunMap = LinkedHashMap<String, JsonElement>(existingTun)
+            normalizeLegacyTunFields(tunMap)
+
+            if (params.mtu > 0) {
+                tunMap["mtu"] = JsonPrimitive(params.mtu)
+            }
+
+            when (params.stack) {
+                // In sing-box 1.15+ (built without with_gvisor), omitting `stack` selects sing-tun's
+                // native Go stack without deprecation warnings; also auto-migrate legacy saved gvisor/mixed.
+                "go", "gvisor", "mixed" -> tunMap.remove("stack")
+                "" -> {
+                    val existingStack = (tunMap["stack"] as? JsonPrimitive)?.contentOrNull
+                    if (existingStack == "gvisor" || existingStack == "mixed") {
+                        tunMap.remove("stack")
                     }
-                    tunMap["include_package"] = JsonArray(merged.distinct().sorted().map { JsonPrimitive(it) })
-                } else {
-                    val baseExclude = asStringList(tunMap["exclude_package"])
-                    val excludeList = if (params.myPackageName.isNotBlank()) {
-                        baseExclude + (pkgs - params.myPackageName)
-                    } else {
-                        baseExclude + pkgs
-                    }
-                    tunMap["exclude_package"] = JsonArray(excludeList.distinct().sorted().map { JsonPrimitive(it) })
                 }
+                else -> tunMap["stack"] = JsonPrimitive(params.stack)
             }
-            if (params.appendHttpProxy) {
-                injectVpnHttpProxy(tunMap, inboundsList)
+
+            if (params.udpMapping.isNotBlank()) {
+                tunMap["udp_mapping"] = JsonPrimitive(params.udpMapping)
             }
-            if (params.networkStrategy.isNotBlank()) {
-                routeObj["default_network_strategy"] = JsonPrimitive(params.networkStrategy)
+
+            if (params.udpFiltering.isNotBlank()) {
+                tunMap["udp_filtering"] = JsonPrimitive(params.udpFiltering)
+            }
+
+            if (params.udpTimeout.isNotBlank()) {
+                tunMap["udp_timeout"] = JsonPrimitive(params.udpTimeout)
+            }
+
+            if (params.udpNatMax > 0) {
+                tunMap["udp_nat_max"] = JsonPrimitive(params.udpNatMax)
+            }
+
+            if (!params.ipv6Enabled) {
+                filterOutPrefixes(tunMap, "address") { it.contains(":") }
+                filterOutPrefixes(tunMap, "dns_address") { it.contains(":") }
+                filterOutPrefixes(tunMap, "route_address") { it.contains(":") }
+                filterOutPrefixes(tunMap, "route_exclude_address") { it.contains(":") }
+            }
+            // Loopback/unspecified interface & DNS addresses are rejected by Android VpnService.Builder
+            // ("Bad address" / "Bad prefix"). For route_address / route_exclude_address, keep valid
+            // network prefixes such as 0.0.0.0/0, 0.0.0.0/1, 0.0.0.0/8, ::/0, ::/1.
+            filterOutPrefixes(tunMap, "address") { isInvalidInterfaceOrDnsAddress(it) }
+            filterOutPrefixes(tunMap, "dns_address") { isInvalidInterfaceOrDnsAddress(it) }
+            filterOutPrefixes(tunMap, "route_address") { isInvalidRouteAddress(it) }
+            filterOutPrefixes(tunMap, "route_exclude_address") { isInvalidRouteExcludeAddress(it) }
+            if (asStringList(tunMap["address"]).isEmpty()) {
+                tunMap["address"] = JsonArray(listOf(JsonPrimitive(DEFAULT_TUN_ADDRESS)))
+            }
+
+            if (params.strictRoute) {
+                tunMap["strict_route"] = JsonPrimitive(true)
+            }
+
+            if (params.bypassPrivateNetwork) {
+                val existingExcludes = asStringList(tunMap["route_exclude_address"]).toMutableList()
+                for (cidr in privateIpv4Cidrs) {
+                    if (cidr !in existingExcludes) existingExcludes.add(cidr)
+                }
+                if (params.ipv6Enabled) {
+                    for (cidr in privateIpv6Cidrs) {
+                        if (cidr !in existingExcludes) existingExcludes.add(cidr)
+                    }
+                }
+                tunMap["route_exclude_address"] = JsonArray(existingExcludes.map { JsonPrimitive(it) })
+            }
+
+            if (params.runMode == ServiceMode.VPN) {
+                // Match upstream daemon OverrideOptions: AutoRedirect = override && AutoRoute.
+                val autoRoute = (tunMap["auto_route"] as? JsonPrimitive)?.booleanOrNull ?: false
+                tunMap["auto_redirect"] = JsonPrimitive(params.autoRedirect && autoRoute)
+                // Never strip profile TUN fields (include_uid, exclude_interface, etc.) in VPN mode:
+                // upstream libbox only overrides auto_redirect and package lists via OverrideOptions.
+                if (params.perAppEnabled) {
+                    val pkgs = params.perAppPackages
+                        .map { it.substringBefore('#') }
+                        .filter { it.isNotBlank() }
+                        .toSet()
+                    // Match upstream OverrideOptions append semantics: preserve package lists
+                    // already present in the profile instead of replacing them.
+                    if (params.perAppMode == RuntimeTunParams.PER_APP_INCLUDE) {
+                        val merged = if (params.myPackageName.isNotBlank()) {
+                            asStringList(tunMap["include_package"]) + pkgs + params.myPackageName
+                        } else {
+                            asStringList(tunMap["include_package"]) + pkgs
+                        }
+                        tunMap["include_package"] = JsonArray(merged.distinct().sorted().map { JsonPrimitive(it) })
+                    } else {
+                        val baseExclude = asStringList(tunMap["exclude_package"])
+                        val excludeList = if (params.myPackageName.isNotBlank()) {
+                            baseExclude + (pkgs - params.myPackageName)
+                        } else {
+                            baseExclude + pkgs
+                        }
+                        tunMap["exclude_package"] = JsonArray(excludeList.distinct().sorted().map { JsonPrimitive(it) })
+                    }
+                }
+                if (params.appendHttpProxy) {
+                    injectVpnHttpProxy(tunMap, inboundsList)
+                }
+                if (params.networkStrategy.isNotBlank()) {
+                    routeObj["default_network_strategy"] = JsonPrimitive(params.networkStrategy)
+                    routeObj["auto_detect_interface"] = JsonPrimitive(true)
+                    routeObj.remove("default_interface")
+                    if (params.networkStrategy == "fallback" && params.fallbackDelay.isNotBlank()) {
+                        routeObj["default_fallback_delay"] = JsonPrimitive(params.fallbackDelay)
+                    } else {
+                        routeObj.remove("default_fallback_delay")
+                    }
+                    routeModified = true
+                }
+            } else if (params.runMode == ServiceMode.ROOT_TUN) {
+                tunMap["auto_route"] = JsonPrimitive(true)
+                tunMap["auto_redirect"] = JsonPrimitive(params.autoRedirect)
+                val effectiveStack = (tunMap["stack"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                if (params.multiQueue && (effectiveStack.isEmpty() || effectiveStack == "go")) {
+                    tunMap["multi_queue"] = JsonPrimitive(true)
+                } else if (effectiveStack == "system") {
+                    tunMap.remove("multi_queue")
+                }
+                tunMap.remove("platform")
+                tunMap.remove("include_package")
+                tunMap.remove("exclude_package")
+
+                val uids = params.resolvedUids.distinct()
+                if (params.perAppEnabled) {
+                    // Remove stale UID range / Android user filters from the profile so app per-app
+                    // selection is the single source of truth in ROOT_TUN mode.
+                    tunMap.remove("include_uid_range")
+                    tunMap.remove("exclude_uid_range")
+                    tunMap.remove("include_android_user")
+                    if (params.perAppMode == RuntimeTunParams.PER_APP_INCLUDE) {
+                        // Preserve root (0) and Android tether dnsmasq (1052)
+                        val includeUids = (uids + 0 + 1052)
+                            .filter { it != params.myUid }
+                            .distinct()
+                            .sorted()
+                        tunMap["include_uid"] = JsonArray(includeUids.map { JsonPrimitive(it) })
+                        if (params.myUid >= 0) {
+                            tunMap["exclude_uid"] = JsonArray(listOf(JsonPrimitive(params.myUid)))
+                        } else {
+                            tunMap.remove("exclude_uid")
+                        }
+                    } else {
+                        val excludeUids = if (params.myUid >= 0) {
+                            (uids + params.myUid).distinct().sorted()
+                        } else {
+                            uids.sorted()
+                        }
+                        tunMap["exclude_uid"] = JsonArray(excludeUids.map { JsonPrimitive(it) })
+                        tunMap.remove("include_uid")
+                    }
+                } else if (params.myUid >= 0) {
+                    val existingExclude = asIntList(tunMap["exclude_uid"])
+                    val excludeUids = (existingExclude + params.myUid).distinct().sorted()
+                    tunMap["exclude_uid"] = JsonArray(excludeUids.map { JsonPrimitive(it) })
+                }
+
+                val cleanedSharedIfaces = params.sharedInterfaces
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                if (cleanedSharedIfaces.isNotEmpty()) {
+                    val ifaces = (listOf("lo") + cleanedSharedIfaces).distinct()
+                    tunMap["include_interface"] = JsonArray(ifaces.map { JsonPrimitive(it) })
+                }
+
+                if (params.bypassRuleSetTags.isNotEmpty()) {
+                    val definedRuleSets = (routeObj["rule_set"] as? JsonArray)
+                        ?.mapNotNull { ((it as? JsonObject)?.get("tag") as? JsonPrimitive)?.contentOrNull }
+                        ?.toSet() ?: emptySet()
+                    val validTags = params.bypassRuleSetTags.filter { it in definedRuleSets }.distinct()
+                    if (validTags.isNotEmpty()) {
+                        tunMap["route_exclude_address_set"] = JsonArray(validTags.map { JsonPrimitive(it) })
+                    }
+                }
+
                 routeObj["auto_detect_interface"] = JsonPrimitive(true)
-                routeObj.remove("default_interface")
-                if (params.networkStrategy == "fallback" && params.fallbackDelay.isNotBlank()) {
-                    routeObj["default_fallback_delay"] = JsonPrimitive(params.fallbackDelay)
+                if (params.autoRedirect) {
+                    // sing-box v1.15 forbids route.default_mark and any DialerOptions.routing_mark when tun.auto_redirect is enabled.
+                    routeObj.remove("default_mark")
                 } else {
-                    routeObj.remove("default_fallback_delay")
+                    // Keep Kotlin and root daemon mark semantics aligned: an explicit 0 falls back
+                    // to DEFAULT_ROOT_TUN_MARK (Go parseOptionalMark treats 0 as unset).
+                    val currentMark = (routeObj["default_mark"] as? JsonPrimitive)?.contentOrNull
+                    val parsedMark = currentMark?.trim()?.let { raw ->
+                        raw.toLongOrNull() ?: raw.removePrefix("0x").removePrefix("0X").toLongOrNull(16)
+                    }
+                    if (!routeObj.containsKey("default_mark") || parsedMark == 0L) {
+                        routeObj["default_mark"] = JsonPrimitive(DEFAULT_ROOT_TUN_MARK)
+                    }
+                }
+                if (params.overrideAndroidVpn) {
+                    routeObj["override_android_vpn"] = JsonPrimitive(true)
+                }
+                if (params.autoRedirect && params.rootBypassDirect) {
+                    applyRootBypassDirect(root, routeObj)
                 }
                 routeModified = true
             }
-        } else if (params.runMode == ServiceMode.ROOT_TUN) {
-            tunMap["auto_route"] = JsonPrimitive(true)
-            tunMap["auto_redirect"] = JsonPrimitive(params.autoRedirect)
-            val effectiveStack = (tunMap["stack"] as? JsonPrimitive)?.contentOrNull.orEmpty()
-            if (params.multiQueue && (effectiveStack.isEmpty() || effectiveStack == "go")) {
-                tunMap["multi_queue"] = JsonPrimitive(true)
-            } else if (effectiveStack == "system") {
-                tunMap.remove("multi_queue")
-            }
-            tunMap.remove("platform")
-            tunMap.remove("include_package")
-            tunMap.remove("exclude_package")
 
-            val uids = params.resolvedUids.distinct()
-            if (params.perAppEnabled) {
-                // Remove stale UID range / Android user filters from the profile so app per-app
-                // selection is the single source of truth in ROOT_TUN mode.
-                tunMap.remove("include_uid_range")
-                tunMap.remove("exclude_uid_range")
-                tunMap.remove("include_android_user")
-                if (params.perAppMode == RuntimeTunParams.PER_APP_INCLUDE) {
-                    // Preserve root (0) and Android tether dnsmasq (1052)
-                    val includeUids = (uids + 0 + 1052)
-                        .filter { it != params.myUid }
-                        .distinct()
-                        .sorted()
-                    tunMap["include_uid"] = JsonArray(includeUids.map { JsonPrimitive(it) })
-                    if (params.myUid >= 0) {
-                        tunMap["exclude_uid"] = JsonArray(listOf(JsonPrimitive(params.myUid)))
-                    } else {
-                        tunMap.remove("exclude_uid")
-                    }
-                } else {
-                    val excludeUids = if (params.myUid >= 0) {
-                        (uids + params.myUid).distinct().sorted()
-                    } else {
-                        uids.sorted()
-                    }
-                    tunMap["exclude_uid"] = JsonArray(excludeUids.map { JsonPrimitive(it) })
-                    tunMap.remove("include_uid")
-                }
-            } else if (params.myUid >= 0) {
-                val existingExclude = asIntList(tunMap["exclude_uid"])
-                val excludeUids = (existingExclude + params.myUid).distinct().sorted()
-                tunMap["exclude_uid"] = JsonArray(excludeUids.map { JsonPrimitive(it) })
+            val updatedTun = JsonObject(tunMap)
+            if (tunIndex >= 0) {
+                inboundsList[tunIndex] = updatedTun
+                root["inbounds"] = JsonArray(inboundsList)
+            } else if (params.runMode == ServiceMode.ROOT_TUN || params.ensureTunInbound) {
+                // ROOT_TUN always needs a TUN; VPN injects one only when explicitly requested
+                // (user selected VPN Service on a profile without a tun inbound).
+                inboundsList.add(0, updatedTun)
+                root["inbounds"] = JsonArray(inboundsList)
             }
-
-            val cleanedSharedIfaces = params.sharedInterfaces
-                .map { it.trim() }
-                .filter { it.isNotEmpty() }
-            if (cleanedSharedIfaces.isNotEmpty()) {
-                val ifaces = (listOf("lo") + cleanedSharedIfaces).distinct()
-                tunMap["include_interface"] = JsonArray(ifaces.map { JsonPrimitive(it) })
-            }
-
-            if (params.bypassRuleSetTags.isNotEmpty()) {
-                val definedRuleSets = (routeObj["rule_set"] as? JsonArray)
-                    ?.mapNotNull { ((it as? JsonObject)?.get("tag") as? JsonPrimitive)?.contentOrNull }
-                    ?.toSet() ?: emptySet()
-                val validTags = params.bypassRuleSetTags.filter { it in definedRuleSets }.distinct()
-                if (validTags.isNotEmpty()) {
-                    tunMap["route_exclude_address_set"] = JsonArray(validTags.map { JsonPrimitive(it) })
-                }
-            }
-
-            routeObj["auto_detect_interface"] = JsonPrimitive(true)
-            if (params.autoRedirect) {
-                // sing-box v1.15 forbids route.default_mark and any DialerOptions.routing_mark when tun.auto_redirect is enabled.
-                routeObj.remove("default_mark")
-            } else {
-                // Keep Kotlin and root daemon mark semantics aligned: an explicit 0 falls back
-                // to DEFAULT_ROOT_TUN_MARK (Go parseOptionalMark treats 0 as unset).
-                val currentMark = (routeObj["default_mark"] as? JsonPrimitive)?.contentOrNull
-                val parsedMark = currentMark?.trim()?.let { raw ->
-                    raw.toLongOrNull() ?: raw.removePrefix("0x").removePrefix("0X").toLongOrNull(16)
-                }
-                if (!routeObj.containsKey("default_mark") || parsedMark == 0L) {
-                    routeObj["default_mark"] = JsonPrimitive(DEFAULT_ROOT_TUN_MARK)
-                }
-            }
-            if (params.overrideAndroidVpn) {
-                routeObj["override_android_vpn"] = JsonPrimitive(true)
-            }
-            if (params.autoRedirect && params.rootBypassDirect) {
-                applyRootBypassDirect(root, routeObj)
-            }
-            routeModified = true
         }
 
-        // Route find_process & sniff
+        // Route find_process & sniff (applied across all modes including NORMAL when explicitly tuned)
         when (params.findProcess) {
             "enabled" -> {
                 routeObj["find_process"] = JsonPrimitive(true)
@@ -386,17 +395,6 @@ object RuntimeTunInjector {
 
         // Global outbound dialer options
         applyDialerOptions(root, params)
-
-        val updatedTun = JsonObject(tunMap)
-        if (tunIndex >= 0) {
-            inboundsList[tunIndex] = updatedTun
-            root["inbounds"] = JsonArray(inboundsList)
-        } else if (params.runMode == ServiceMode.ROOT_TUN || params.ensureTunInbound) {
-            // ROOT_TUN always needs a TUN; VPN injects one only when explicitly requested
-            // (user selected VPN Service on a profile without a tun inbound).
-            inboundsList.add(0, updatedTun)
-            root["inbounds"] = JsonArray(inboundsList)
-        }
 
         if (params.runMode == ServiceMode.ROOT_TUN && params.autoRedirect) {
             stripRoutingMarks(root)
@@ -432,9 +430,18 @@ object RuntimeTunInjector {
             val usedPorts = inboundsList.mapNotNull { elem ->
                 ((elem as? JsonObject)?.get("listen_port") as? JsonPrimitive)?.contentOrNull?.toIntOrNull()
             }.toSet()
+            val usedTags = inboundsList.mapNotNull { elem ->
+                ((elem as? JsonObject)?.get("tag") as? JsonPrimitive)?.contentOrNull
+            }.toSet()
             var candidate = 2080
             while (candidate in usedPorts) {
                 candidate++
+            }
+            var tagCandidate = "narabox-mixed-in"
+            if (tagCandidate in usedTags) {
+                var idx = 2
+                while ("narabox-mixed-in-$idx" in usedTags) idx++
+                tagCandidate = "narabox-mixed-in-$idx"
             }
             host = "127.0.0.1"
             port = candidate
@@ -442,7 +449,7 @@ object RuntimeTunInjector {
                 JsonObject(
                     mapOf(
                         "type" to JsonPrimitive("mixed"),
-                        "tag" to JsonPrimitive("narabox-mixed-in"),
+                        "tag" to JsonPrimitive(tagCandidate),
                         "listen" to JsonPrimitive(host),
                         "listen_port" to JsonPrimitive(port),
                     ),

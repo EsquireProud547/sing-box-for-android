@@ -85,11 +85,15 @@ import io.nekohasekai.sfa.ktx.encodeContent
 import io.nekohasekai.sfa.ktx.errorDialogBuilder
 import io.nekohasekai.sfa.ktx.shareProfile
 import io.nekohasekai.sfa.ktx.shareProfileAsJson
+import io.nekohasekai.sfa.ktx.writeTextAtomically
 import io.nekohasekai.sfa.override.ProfileMerger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -731,7 +735,7 @@ fun ProfilesCard(
                                 val nextId = ProfileManager.nextFileID()
                                 val configDir = File(context.filesDir, "configs").apply { mkdirs() }
                                 val outFile = File(configDir, "config_$nextId.json")
-                                outFile.writeText(mergedJson)
+                                outFile.writeTextAtomically(mergedJson)
                                 try {
                                     val newProfile = Profile(
                                         userOrder = ProfileManager.nextOrder(),
@@ -822,11 +826,17 @@ private fun ProfileInfoRow(profile: Profile?) {
     }
 
     if (profile.typed.type == TypedProfile.Type.Remote &&
-        (profile.typed.subscriptionTotal > 0 || profile.typed.subscriptionUpload >= 0 || profile.typed.subscriptionDownload >= 0)
+        (
+            profile.typed.subscriptionTotal > 0 ||
+                profile.typed.subscriptionUpload >= 0 ||
+                profile.typed.subscriptionDownload >= 0 ||
+                profile.typed.subscriptionExpire > 0
+            )
     ) {
         val used = (profile.typed.subscriptionUpload.coerceAtLeast(0L)) +
             (profile.typed.subscriptionDownload.coerceAtLeast(0L))
         val total = profile.typed.subscriptionTotal
+        val expireSec = profile.typed.subscriptionExpire
         Spacer(modifier = Modifier.height(6.dp))
         if (total > 0) {
             val progress = (used.toFloat() / total.toFloat()).coerceIn(0f, 1f)
@@ -836,16 +846,22 @@ private fun ProfileInfoRow(profile: Profile?) {
             )
             Spacer(modifier = Modifier.height(4.dp))
         }
-        val usageText = if (total > 0) {
-            "${formatBytes(used)} / ${formatBytes(total)}"
-        } else {
-            formatBytes(used)
+        val usagePart = when {
+            total > 0 -> "${formatBytes(used)} / ${formatBytes(total)}"
+            profile.typed.subscriptionUpload >= 0 || profile.typed.subscriptionDownload >= 0 -> formatBytes(used)
+            else -> null
         }
-        Text(
-            text = usageText,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        val expirePart = expireSec.takeIf { it > 0L }?.let { sec ->
+            SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date(sec * 1000L))
+        }
+        val summaryText = listOfNotNull(usagePart, expirePart).joinToString(" · ")
+        if (summaryText.isNotEmpty()) {
+            Text(
+                text = summaryText,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
     }
 }
 

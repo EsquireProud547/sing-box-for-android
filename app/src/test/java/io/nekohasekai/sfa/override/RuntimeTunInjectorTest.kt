@@ -985,4 +985,58 @@ class RuntimeTunInjectorTest {
         // Single-object authenticated mixed inbound (port 7890) must not be reused; inject dedicated local mixed.
         assertEquals("2080", httpProxy["server_port"]!!.jsonPrimitive.content)
     }
+
+    @Test
+    fun `NORMAL mode applies non-TUN tuning without injecting TUN and VPN http proxy deduplicates tag`() {
+        val normalCfg = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            {
+              "dns": { "servers": [{ "tag": "local", "type": "local" }] },
+              "outbounds": [{ "type": "direct", "tag": "direct" }],
+              "route": { "rules": [] }
+            }
+            """.trimIndent(),
+        )
+        val normalOut = RuntimeTunInjector.inject(
+            normalCfg,
+            RuntimeTunParams(
+                runMode = ServiceMode.NORMAL,
+                dnsOptimisticEnabled = true,
+                dnsStrategy = "prefer_ipv4",
+                cacheStoreDns = true,
+                tcpFastOpen = true,
+                sniffMode = "enabled",
+            ),
+        )
+        assertNull(normalOut["inbounds"])
+        assertEquals("prefer_ipv4", normalOut["dns"]!!.jsonObject["strategy"]!!.jsonPrimitive.content)
+        assertEquals("true", normalOut["dns"]!!.jsonObject["optimistic"]!!.jsonPrimitive.content)
+        assertEquals(
+            "true",
+            normalOut["experimental"]!!.jsonObject["cache_file"]!!.jsonObject["store_dns"]!!.jsonPrimitive.content,
+        )
+        assertEquals("true", normalOut["outbounds"]!!.jsonArray[0].jsonObject["tcp_fast_open"]!!.jsonPrimitive.content)
+        assertEquals(
+            "sniff",
+            normalOut["route"]!!.jsonObject["rules"]!!.jsonArray[0].jsonObject["action"]!!.jsonPrimitive.content,
+        )
+
+        val dupTagCfg = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            {
+              "inbounds": [
+                { "type": "tun", "tag": "tun-in", "address": ["172.19.0.1/30"], "auto_route": true },
+                { "type": "socks", "tag": "narabox-mixed-in", "listen": "127.0.0.1", "listen_port": 2080 }
+              ]
+            }
+            """.trimIndent(),
+        )
+        val vpnOut = RuntimeTunInjector.inject(
+            dupTagCfg,
+            RuntimeTunParams(runMode = ServiceMode.VPN, appendHttpProxy = true),
+        )
+        val inboundTags = vpnOut["inbounds"]!!.jsonArray.map { it.jsonObject["tag"]!!.jsonPrimitive.content }
+        assertEquals(inboundTags.size, inboundTags.distinct().size)
+        assertEquals("narabox-mixed-in-2", inboundTags.last())
+    }
 }

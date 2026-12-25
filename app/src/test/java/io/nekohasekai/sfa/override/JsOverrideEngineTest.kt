@@ -2,6 +2,7 @@ package io.nekohasekai.sfa.override
 
 import io.nekohasekai.sfa.constant.ServiceMode
 import io.nekohasekai.sfa.database.OverrideItem
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -10,6 +11,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
 
 class JsOverrideEngineTest {
@@ -108,5 +110,25 @@ class JsOverrideEngineTest {
         )
         assertTrue(runtime.lastScript.contains("return (function(console, deepMerge)"))
         assertTrue(runtime.lastScript.contains("return (function() {"))
+    }
+
+    @Test
+    fun `executeScript and extractScriptOptions rethrow CancellationException`() = runBlocking {
+        val cancellingRuntime = FakeJsRuntime { _, _ -> throw CancellationException("cancelled") }
+        try {
+            JsOverrideEngine.executeScript(
+                config = JsonObject(emptyMap()),
+                scriptContent = "function main(c) { return c; }",
+                runtime = cancellingRuntime,
+            )
+            fail("Expected CancellationException to propagate from executeScript")
+        } catch (_: CancellationException) {
+        }
+
+        try {
+            JsOverrideEngine.extractScriptOptions("var NARABOX_OPTIONS = {};", cancellingRuntime)
+            fail("Expected CancellationException to propagate from extractScriptOptions")
+        } catch (_: CancellationException) {
+        }
     }
 }

@@ -274,9 +274,12 @@ fun PerAppProxyScreen(
                             .filter { it.packageName != context.packageName }
                     val basePackageCaches = loadPackageCaches(context.packageManager, installedPackages)
                     val isRootTunMode = Settings.runMode == ServiceMode.ROOT_TUN
+                    var secondaryQuerySucceeded = !isRootTunMode
                     val packageCaches = if (isRootTunMode) {
                         val primaryByPkg = basePackageCaches.associateBy { it.packageName }
-                        val allUserEntries = RootPackageResolver.listAllUserPackages(forceRefresh = true)
+                        val allUserRes = RootPackageResolver.listAllUserPackagesResult(forceRefresh = true)
+                        secondaryQuerySucceeded = allUserRes.isSuccess
+                        val allUserEntries = allUserRes.getOrDefault(emptyList())
                         val secondaryCaches = allUserEntries
                             .filter { it.userId != 0 && it.packageName != context.packageName }
                             .map { entry ->
@@ -328,7 +331,9 @@ fun PerAppProxyScreen(
                             }
                         }.toSet()
                     val unmatchedSpecs = selectedPackageNames.filter { it !in matchedSpecs }
-                    val preservedSecondary = if (!isRootTunMode) {
+                    // Preserve secondary-user specs when not in ROOT_TUN mode OR when the root
+                    // multi-user query failed, so toggling another app never erases them.
+                    val preservedSecondary = if (!isRootTunMode || !secondaryQuerySucceeded) {
                         unmatchedSpecs.filter { spec ->
                             val (_, userId) = RootPackageResolver.parseSpec(spec)
                             userId != 0

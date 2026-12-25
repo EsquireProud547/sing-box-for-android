@@ -125,12 +125,19 @@ object ProfileMerger {
         if (existingGroups.isEmpty()) {
             val selectorMembers = if (keptNodeTags.isNotEmpty()) keptNodeTags else builtInTags.toList()
             if (selectorMembers.isNotEmpty()) {
+                var selectorTag = "proxy"
+                if (selectorTag in usedTags) {
+                    var idx = 2
+                    while ("$selectorTag ($idx)" in usedTags) idx++
+                    selectorTag = "$selectorTag ($idx)"
+                }
+                usedTags.add(selectorTag)
                 mergedOutbounds.add(
                     0,
                     JsonObject(
                         mapOf(
                             "type" to JsonPrimitive("selector"),
-                            "tag" to JsonPrimitive("proxy"),
+                            "tag" to JsonPrimitive(selectorTag),
                             "outbounds" to JsonArray(selectorMembers.map { JsonPrimitive(it) }),
                         ),
                     ),
@@ -348,6 +355,15 @@ object ProfileMerger {
                     dnsMap["servers"] = updatedServers
                     base["dns"] = JsonObject(dnsMap)
                 }
+            }
+        }
+        val ntpElem = base["ntp"] as? JsonObject
+        if (ntpElem != null) {
+            val remappedDetour = remapOutboundRef(ntpElem["detour"], renameMap)
+            if (remappedDetour != null) {
+                val ntpMap = LinkedHashMap<String, JsonElement>(ntpElem)
+                ntpMap["detour"] = remappedDetour
+                base["ntp"] = JsonObject(ntpMap)
             }
         }
         val sectionNestedDialers = mapOf(

@@ -14,6 +14,7 @@ import io.nekohasekai.sfa.Application
 import io.nekohasekai.sfa.database.ProfileManager
 import io.nekohasekai.sfa.database.Settings
 import io.nekohasekai.sfa.database.TypedProfile
+import io.nekohasekai.sfa.ktx.writeTextAtomically
 import io.nekohasekai.sfa.utils.HTTPClient
 import java.io.File
 import java.util.Date
@@ -82,17 +83,7 @@ class UpdateProfileWork {
                     checkConfig(content)
                     val file = File(profile.typed.path)
                     if (!file.exists() || file.readText() != content) {
-                        val tmp = File(file.parentFile, "${file.name}.${System.nanoTime()}.tmp")
-                        try {
-                            file.parentFile?.mkdirs()
-                            tmp.writeText(content)
-                            if (!tmp.renameTo(file)) {
-                                error("Failed to atomically replace ${file.name}")
-                            }
-                        } catch (e: Throwable) {
-                            runCatching { tmp.delete() }
-                            throw e
-                        }
+                        file.writeTextAtomically(content)
                         if (profile.id == selectedProfile) {
                             selectedProfileUpdated = true
                         }

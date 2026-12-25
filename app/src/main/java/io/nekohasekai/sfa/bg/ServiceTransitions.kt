@@ -1,7 +1,9 @@
 package io.nekohasekai.sfa.bg
 
 import io.nekohasekai.libbox.newStandaloneCommandClient
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -14,6 +16,9 @@ import kotlinx.coroutines.withTimeoutOrNull
  */
 object ServiceTransitions {
     private val transitionMutex = Mutex()
+
+    /** Application-lived scope so UI navigation away from Settings cannot cancel a mode switch halfway. */
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     /**
      * Called before starting a non-Root (VPN / NORMAL) service. Avoids spawning a root shell
@@ -65,7 +70,12 @@ object ServiceTransitions {
     private suspend fun stopEverythingLocked() {
         // Broadcast stops BoxService (VPN/NORMAL) and RootTunService foreground services.
         BoxService.stop()
-        // Await root daemon SIGTERM/SIGKILL and residual cleanup synchronously (never fire-and-forget).
+        // Wait for RootTunService.stopService() to finish updating startedByUser, releasing its
+        // foreground notification, and stopping the daemon before proceeding (prevents a lagging
+        // stopService() from clobbering a newly started service).
+        RootTunService.awaitStopped(10_000L)
+        // Ensure any orphaned root daemon (e.g. if RootTunService was not running) is stopped
+        // and cleaned up synchronously. Serialized by RootDaemonController's operationMutex.
         RootDaemonController.stop()
         // Await libbox CommandServer control socket closure so old daemon cannot answer reloads.
         awaitLibboxStoppedInternal(5_000L)

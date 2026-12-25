@@ -240,9 +240,8 @@ fun OverrideListScreen(
                                 disableAll = checked
                                 scope.launch(Dispatchers.IO) {
                                     Settings.disableAllOverrides = checked
-                                    Settings.rebuildServiceMode()
                                     withContext(Dispatchers.Main) {
-                                        notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Restart)
+                                        notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload)
                                     }
                                 }
                             },

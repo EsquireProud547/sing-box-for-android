@@ -85,8 +85,8 @@ object DeclarativePatcher {
         if (existing is JsonObject && patchValue is JsonObject) {
             return applyPatch(existing, patchValue)
         }
-        if (existing is JsonArray && patchValue is JsonArray && shouldMergeByTag(patchValue)) {
-            return mergeTagKeyedArray(existing, patchValue)
+        if (patchValue is JsonArray && shouldMergeByTag(patchValue)) {
+            return mergeTagKeyedArray(existing as? JsonArray ?: JsonArray(emptyList()), patchValue)
         }
         return patchValue
     }
@@ -130,7 +130,8 @@ object DeclarativePatcher {
         return JsonArray(if (prepend) cleanedPatchItems + filteredExisting else filteredExisting + cleanedPatchItems)
     }
 
-    private fun shouldMergeByTag(patchArray: JsonArray): Boolean = patchArray.isNotEmpty() && patchArray.all { it is JsonObject && it["tag"] != null }
+    private fun shouldMergeByTag(patchArray: JsonArray): Boolean = patchArray.isNotEmpty() &&
+        patchArray.all { it is JsonObject && (it["tag"] as? JsonPrimitive)?.contentOrNull != null }
 
     private fun mergeTagKeyedArray(existing: JsonArray, patchArray: JsonArray): JsonArray {
         val merged = existing.toMutableList()

@@ -1,7 +1,9 @@
 package io.nekohasekai.sfa.override
 
 import com.dokar.quickjs.quickJs
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -44,13 +46,17 @@ object QuickJsRuntime : JsRuntime {
         // quickJs(dispatcher, block) is a non-suspend block; coroutine withTimeout alone cannot
         // preempt a blocking native JS_Eval. Setting native evaluationTimeoutMillis makes QuickJS's
         // own interrupt handler abort runaway scripts on the engine thread.
-        val result = withTimeout(timeoutMs + 1_000L) {
-            quickJs(Dispatchers.Default) {
-                memoryLimit = 64L * 1024L * 1024L
-                maxStackSize = 512L * 1024L
-                evaluationTimeoutMillis = timeoutMs
-                evaluate<String>(script)
+        val result = try {
+            withTimeout(timeoutMs + 1_000L) {
+                quickJs(Dispatchers.Default) {
+                    memoryLimit = 64L * 1024L * 1024L
+                    maxStackSize = 512L * 1024L
+                    evaluationTimeoutMillis = timeoutMs
+                    evaluate<String>(script)
+                }
             }
+        } catch (e: TimeoutCancellationException) {
+            throw IllegalStateException("JavaScript override execution timed out (${timeoutMs}ms)", e)
         }
         return result
     }
@@ -100,7 +106,7 @@ object JsOverrideEngine {
               })(__nb_console);
             })()
         """.trimIndent()
-        return runCatching {
+        return try {
             val raw = runtime.eval(wrapper, timeoutMs = 2_000L)
             val root = json.parseToJsonElement(raw).jsonObject
             val policyGroups = root["policyGroupOptions"]?.jsonArray?.mapNotNull {
@@ -117,7 +123,11 @@ object JsOverrideEngine {
                 )
             }
             ScriptMetadata(options = options, policyGroupOptions = policyGroups)
-        }.getOrDefault(ScriptMetadata())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            ScriptMetadata()
+        }
     }
 
     suspend fun executeScript(
@@ -215,6 +225,8 @@ object JsOverrideEngine {
             } else {
                 ScriptExecutionResult(logs = parsed.logs, error = parsed.error ?: "Unknown script error")
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             ScriptExecutionResult(error = e.message ?: e.toString())
         }
