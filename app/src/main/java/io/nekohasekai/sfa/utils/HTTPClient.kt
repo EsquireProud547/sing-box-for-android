@@ -16,6 +16,7 @@ import kotlinx.serialization.json.contentOrNull
 import java.io.ByteArrayOutputStream
 import java.io.Closeable
 import java.io.File
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.InetSocketAddress
 import java.net.Proxy
@@ -222,7 +223,7 @@ class HTTPClient : Closeable {
         }
     }
 
-    private fun readStreamLimited(stream: java.io.InputStream, maxBytes: Int): String {
+    private fun readStreamLimited(stream: InputStream, maxBytes: Int): String {
         val out = ByteArrayOutputStream()
         val buf = ByteArray(8192)
         var total = 0

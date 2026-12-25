@@ -43,6 +43,12 @@ class ServiceNotification(private val status: MutableLiveData<Status>, private v
             }
             return Application.notification.areNotificationsEnabled()
         }
+
+        internal fun formatSpeedText(
+            uplink: Long,
+            downlink: Long,
+            formatter: (Long) -> String = ::formatBytes,
+        ): String = formatter(uplink) + "/s ↑\t" + formatter(downlink) + "/s ↓"
     }
 
     @OptIn(DelicateCoroutinesApi::class)
@@ -153,7 +159,7 @@ class ServiceNotification(private val status: MutableLiveData<Status>, private v
             if (this.status.value != Status.Started) return
             // Fast-path: skip 2 JNI formatBytes() calls + String/Notification allocations on unchanged speeds.
             if (uplink == lastUplink && downlink == lastDownlink) return
-            val content = formatBytes(uplink) + "/s ↑\t" + formatBytes(downlink) + "/s ↓"
+            val content = formatSpeedText(uplink, downlink)
             lastUplink = uplink
             lastDownlink = downlink
             if (content == lastStatusText) return

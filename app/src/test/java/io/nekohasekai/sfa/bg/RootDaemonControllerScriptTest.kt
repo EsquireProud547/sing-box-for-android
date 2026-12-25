@@ -156,4 +156,40 @@ class RootDaemonControllerScriptTest {
             tmp.delete()
         }
     }
+
+    @Test
+    fun `parseState accepts valid pid and ticks and rejects zero or malformed entries`() {
+        val valid = RootDaemonController.parseState(" 4321:987654\n")
+        assertEquals(4321, valid?.pid)
+        assertEquals(987654L, valid?.startTimeTicks)
+
+        for (bad in listOf("", "4321", "4321:0", "0:987654", "-1:987654", "4321:-5", "abc:123", "1:2:3")) {
+            assertEquals("Expected null for state '$bad'", null, RootDaemonController.parseState(bad))
+        }
+    }
+
+    @Test
+    fun `extractConfiguredRouteTables returns custom TUN table indices excluding default 2022`() {
+        val tmp = File.createTempFile("narabox-rt-test", ".json")
+        try {
+            tmp.writeText(
+                """
+                {
+                  "inbounds": [
+                    { "type": "tun", "iproute2_table_index": 2022 },
+                    { "type": "tun", "iproute2_table_index": 2099 },
+                    { "type": "tun", "iproute2_table_index": 0 },
+                    { "type": "mixed", "iproute2_table_index": 3000 }
+                  ]
+                }
+                """.trimIndent(),
+            )
+            assertEquals(setOf(2099), RootDaemonController.extractConfiguredRouteTables(tmp))
+
+            tmp.writeText("not-valid-json{{{")
+            assertEquals(emptySet<Int>(), RootDaemonController.extractConfiguredRouteTables(tmp))
+        } finally {
+            tmp.delete()
+        }
+    }
 }

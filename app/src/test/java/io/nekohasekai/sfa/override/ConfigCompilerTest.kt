@@ -2,7 +2,7 @@ package io.nekohasekai.sfa.override
 
 import io.nekohasekai.sfa.constant.ServiceMode
 import io.nekohasekai.sfa.database.OverrideItem
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -13,8 +13,14 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ConfigCompilerTest {
+    private class FakeJsRuntime(
+        private val handler: (String, Long) -> String,
+    ) : JsRuntime {
+        override suspend fun eval(script: String, timeoutMs: Long): String = handler(script, timeoutMs)
+    }
+
     @Test
-    fun disableAllOverridesSkipsUserOverridesButKeepsRootTunInjection() = runBlocking {
+    fun `disableAllOverrides skips user overrides but keeps Root TUN injection`() = runTest {
         val raw = """
             {
               "outbounds": [{"type": "direct", "tag": "direct"}],
@@ -48,7 +54,7 @@ class ConfigCompilerTest {
     }
 
     @Test
-    fun disableAllOverridesNormalModeLeavesConfigUntouched() = runBlocking {
+    fun `disableAllOverrides in NORMAL mode leaves base config untouched`() = runTest {
         val raw = """
             {
               "outbounds": [{"type": "direct", "tag": "direct"}],
@@ -67,7 +73,7 @@ class ConfigCompilerTest {
     }
 
     @Test
-    fun vpnModeReinjectsTunWhenOverrideRemovesIt() = runBlocking {
+    fun `VPN mode reinjects TUN inbound when an override removes it`() = runTest {
         val raw = """
             {
               "inbounds": [{"type": "tun", "tag": "tun-in", "address": ["172.19.0.1/30"], "auto_route": true}],
@@ -91,5 +97,76 @@ class ConfigCompilerTest {
         assertEquals(2, inbounds.size)
         assertEquals("tun", inbounds[0].jsonObject["type"]!!.jsonPrimitive.content)
         assertEquals("mixed", inbounds[1].jsonObject["type"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun `compile applies JSON, YAML, and JS overrides in order and skips disabled entries`() = runTest {
+        val raw = """{"log":{"level":"info"},"outbounds":[{"type":"direct","tag":"direct"}]}"""
+        val jsRuntime = FakeJsRuntime { _, _ ->
+            """{"ok":true,"config":{"log":{"level":"error","timestamp":true},"outbounds":[{"type":"direct","tag":"direct"}]},"logs":[{"level":"info","message":"js-ran"}]}"""
+        }
+        val res = ConfigCompiler.compile(
+            rawConfig = raw,
+            overrides = listOf(
+                OverrideEntry(
+                    item = OverrideItem(name = "disabled-json", type = OverrideItem.TYPE_JSON, enabled = false),
+                    content = """{"log":{"level":"panic"}}""",
+                ),
+                OverrideEntry(
+                    item = OverrideItem(name = "json-step", type = OverrideItem.TYPE_JSON, enabled = true),
+                    content = """{"log":{"level":"warn"}}""",
+                ),
+                OverrideEntry(
+                    item = OverrideItem(name = "yaml-step", type = OverrideItem.TYPE_YAML, enabled = true),
+                    content = "log:\n  timestamp: true\n",
+                ),
+                OverrideEntry(
+                    item = OverrideItem(name = "js-step", type = OverrideItem.TYPE_JS, enabled = true),
+                    content = "function main(c) { return c; }",
+                ),
+            ),
+            tunParams = RuntimeTunParams(runMode = ServiceMode.NORMAL),
+            jsRuntime = jsRuntime,
+        )
+        assertNull(res.error)
+        assertEquals(listOf("json-step", "yaml-step", "js-step"), res.appliedOverrideNames)
+        assertEquals(listOf(ScriptLogEntry("info", "js-ran")), res.logs)
+        val logObj = Json.parseToJsonElement(res.compiledJson).jsonObject["log"]!!.jsonObject
+        assertEquals("error", logObj["level"]!!.jsonPrimitive.content)
+        assertEquals("true", logObj["timestamp"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun `compile stops at failing override while preserving prior logs and maps validator errors`() = runTest {
+        val raw = """{"outbounds":[{"type":"direct","tag":"direct"}]}"""
+        val jsRuntime = FakeJsRuntime { _, _ ->
+            """{"ok":true,"config":{"outbounds":[{"type":"direct","tag":"direct"}]},"logs":[{"level":"info","message":"step1"}]}"""
+        }
+        val parseErr = ConfigCompiler.compile(
+            rawConfig = raw,
+            overrides = listOf(
+                OverrideEntry(
+                    item = OverrideItem(name = "good-js", type = OverrideItem.TYPE_JS, enabled = true),
+                    content = "function main(c) { return c; }",
+                ),
+                OverrideEntry(
+                    item = OverrideItem(name = "bad-yaml", type = OverrideItem.TYPE_YAML, enabled = true),
+                    content = "[1, 2, 3]",
+                ),
+            ),
+            tunParams = RuntimeTunParams(runMode = ServiceMode.NORMAL),
+            jsRuntime = jsRuntime,
+        )
+        assertTrue(parseErr.error!!.contains("Override 'bad-yaml' parse error"))
+        assertEquals(listOf("good-js"), parseErr.appliedOverrideNames)
+        assertEquals(listOf(ScriptLogEntry("info", "step1")), parseErr.logs)
+
+        val validationErr = ConfigCompiler.compile(
+            rawConfig = raw,
+            overrides = emptyList(),
+            tunParams = RuntimeTunParams(runMode = ServiceMode.NORMAL),
+            validator = { throw IllegalArgumentException("invalid route rule") },
+        )
+        assertEquals("invalid route rule", validationErr.error)
     }
 }

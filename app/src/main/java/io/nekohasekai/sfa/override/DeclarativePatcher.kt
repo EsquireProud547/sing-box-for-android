@@ -46,29 +46,29 @@ object DeclarativePatcher {
                     val targetKey = rawKey.substring(1)
                     val existing = asJsonArray(result[targetKey])
                     val toPrepend = patchValue as? JsonArray ?: JsonArray(listOf(patchValue))
-                    result[targetKey] = combineArray(targetKey, existing, toPrepend, prepend = true)
+                    result[targetKey] = combineArray(existing, toPrepend, prepend = true)
                 }
                 rawKey.endsWith("-start") && rawKey.length > 6 -> {
                     val targetKey = rawKey.removeSuffix("-start")
                     val existing = asJsonArray(result[targetKey])
                     val toPrepend = patchValue as? JsonArray ?: JsonArray(listOf(patchValue))
-                    result[targetKey] = combineArray(targetKey, existing, toPrepend, prepend = true)
+                    result[targetKey] = combineArray(existing, toPrepend, prepend = true)
                 }
                 rawKey.endsWith("+") && rawKey.length > 1 -> {
                     val targetKey = rawKey.dropLast(1)
                     val existing = asJsonArray(result[targetKey])
                     val toAppend = patchValue as? JsonArray ?: JsonArray(listOf(patchValue))
-                    result[targetKey] = combineArray(targetKey, existing, toAppend, prepend = false)
+                    result[targetKey] = combineArray(existing, toAppend, prepend = false)
                 }
                 rawKey.endsWith("-end") && rawKey.length > 4 -> {
                     val targetKey = rawKey.removeSuffix("-end")
                     val existing = asJsonArray(result[targetKey])
                     val toAppend = patchValue as? JsonArray ?: JsonArray(listOf(patchValue))
-                    result[targetKey] = combineArray(targetKey, existing, toAppend, prepend = false)
+                    result[targetKey] = combineArray(existing, toAppend, prepend = false)
                 }
                 else -> {
                     val existing = result[rawKey]
-                    result[rawKey] = mergeValue(rawKey, existing, patchValue)
+                    result[rawKey] = mergeValue(existing, patchValue)
                 }
             }
         }
@@ -81,7 +81,7 @@ object DeclarativePatcher {
         else -> JsonArray(listOf(element))
     }
 
-    private fun mergeValue(key: String, existing: JsonElement?, patchValue: JsonElement): JsonElement {
+    private fun mergeValue(existing: JsonElement?, patchValue: JsonElement): JsonElement {
         if (existing is JsonObject && patchValue is JsonObject) {
             return applyPatch(existing, patchValue)
         }
@@ -92,7 +92,6 @@ object DeclarativePatcher {
     }
 
     private fun combineArray(
-        key: String,
         existing: JsonArray,
         patchItems: JsonArray,
         prepend: Boolean,

@@ -80,6 +80,7 @@ import androidx.navigation.NavController
 import io.nekohasekai.libbox.checkConfig
 import io.nekohasekai.sfa.R
 import io.nekohasekai.sfa.bg.RootPackageResolver
+import io.nekohasekai.sfa.bg.ServiceTransitions
 import io.nekohasekai.sfa.compat.CodeEditorSyntax
 import io.nekohasekai.sfa.compat.ProfileCodeEditor
 import io.nekohasekai.sfa.compat.ProfileEditorColors
@@ -99,6 +100,7 @@ import io.nekohasekai.sfa.override.CompileResult
 import io.nekohasekai.sfa.override.ConfigCompiler
 import io.nekohasekai.sfa.override.OverrideEntry
 import io.nekohasekai.sfa.override.RuntimeTunParams
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -210,24 +212,30 @@ fun EditOverrideScreen(
                 remoteUrl = targetRemoteUrl,
             )
         }
-        scope.launch(Dispatchers.IO) {
-            val saveRes = runCatching {
+        val appContext = context.applicationContext
+        ServiceTransitions.scope.launch {
+            val saveError = try {
                 if (currentExisting == null) {
                     OverrideManager.create(itemToPersist, code)
                 } else {
                     OverrideManager.update(itemToPersist, code)
                 }
+                null
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                e
             }
             withContext(Dispatchers.Main) {
                 isSaving = false
-                saveRes.onSuccess {
-                    Toast.makeText(context, R.string.override_saved, Toast.LENGTH_SHORT).show()
+                if (saveError == null) {
+                    Toast.makeText(appContext, R.string.override_saved, Toast.LENGTH_SHORT).show()
                     notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload)
                     navController.navigateUp()
-                }.onFailure { err ->
+                } else {
                     Toast.makeText(
-                        context,
-                        err.message ?: err.toString(),
+                        appContext,
+                        saveError.message ?: saveError.toString(),
                         Toast.LENGTH_LONG,
                     ).show()
                 }

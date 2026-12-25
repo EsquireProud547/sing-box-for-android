@@ -49,7 +49,7 @@ object RootDaemonController {
         val state: Char,
     )
 
-    private data class DaemonState(
+    internal data class DaemonState(
         val pid: Int,
         val startTimeTicks: Long,
     )
@@ -105,15 +105,20 @@ object RootDaemonController {
         applyCommandSocketPath(false)
     }
 
-    private fun readState(): DaemonState? {
-        val file = stateFile()
-        if (!file.exists()) return null
-        val parts = runCatching { file.readText().trim().split(":") }.getOrNull() ?: return null
+    internal fun parseState(raw: String): DaemonState? {
+        val parts = raw.trim().split(":")
         if (parts.size != 2) return null
         val pid = parts[0].toIntOrNull() ?: return null
         val ticks = parts[1].toLongOrNull() ?: return null
         if (pid <= 0 || ticks <= 0L) return null
         return DaemonState(pid, ticks)
+    }
+
+    private fun readState(): DaemonState? {
+        val file = stateFile()
+        if (!file.exists()) return null
+        val content = runCatching { file.readText() }.getOrNull() ?: return null
+        return parseState(content)
     }
 
     private fun writeState(state: DaemonState) {
@@ -155,12 +160,6 @@ object RootDaemonController {
     private fun isPidAliveNonZombie(pid: Int): Boolean {
         val st = readProcStat(pid) ?: return false
         return st.state != 'Z'
-    }
-
-    private fun isTargetAlive(target: DaemonState): Boolean = if (target.startTimeTicks > 0L) {
-        isProcessAlive(target)
-    } else {
-        isPidAliveNonZombie(target.pid)
     }
 
     private fun isNaraboxDaemonPid(pid: Int): Boolean {
@@ -542,7 +541,7 @@ object RootDaemonController {
         """.trimIndent()
     }
 
-    private fun extractConfiguredRouteTables(cfg: File): Set<Int> {
+    internal fun extractConfiguredRouteTables(cfg: File): Set<Int> {
         if (!cfg.exists()) return emptySet()
         return runCatching {
             val obj = YamlJsonCodec.parseConfigToJsonObject(cfg.readText())

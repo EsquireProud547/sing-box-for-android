@@ -73,6 +73,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
 import io.nekohasekai.sfa.R
+import io.nekohasekai.sfa.bg.ServiceTransitions
 import io.nekohasekai.sfa.compose.base.UiEvent
 import io.nekohasekai.sfa.compose.base.rememberApplyServiceChangeNotifier
 import io.nekohasekai.sfa.compose.topbar.LocalScaffoldPadding
@@ -85,6 +86,7 @@ import io.nekohasekai.sfa.database.ProfileManager
 import io.nekohasekai.sfa.database.Settings
 import io.nekohasekai.sfa.ktx.clipboardText
 import io.nekohasekai.sfa.utils.HTTPClient
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -354,10 +356,23 @@ fun OverrideListScreen(
                                                 lastUpdated = item.lastUpdated,
                                                 scriptOptionsJson = item.scriptOptionsJson,
                                             )
-                                            scope.launch(Dispatchers.IO) {
-                                                OverrideManager.update(updated)
-                                                withContext(Dispatchers.Main) {
-                                                    notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload)
+                                            val appContext = context.applicationContext
+                                            ServiceTransitions.scope.launch {
+                                                try {
+                                                    OverrideManager.update(updated)
+                                                    withContext(Dispatchers.Main) {
+                                                        notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload)
+                                                    }
+                                                } catch (e: CancellationException) {
+                                                    throw e
+                                                } catch (err: Throwable) {
+                                                    withContext(Dispatchers.Main) {
+                                                        Toast.makeText(
+                                                            appContext,
+                                                            err.message ?: err.toString(),
+                                                            Toast.LENGTH_LONG,
+                                                        ).show()
+                                                    }
                                                 }
                                             }
                                         },
@@ -382,8 +397,9 @@ fun OverrideListScreen(
                                     if (item.remoteUrl.isNotBlank()) {
                                         IconButton(
                                             onClick = {
-                                                scope.launch(Dispatchers.IO) {
-                                                    runCatching {
+                                                val appContext = context.applicationContext
+                                                ServiceTransitions.scope.launch {
+                                                    try {
                                                         val body = HTTPClient().use {
                                                             it.getWithHeaders(
                                                                 item.remoteUrl,
@@ -391,35 +407,26 @@ fun OverrideListScreen(
                                                             ).body
                                                         }
                                                         require(body.isNotBlank()) {
-                                                            context.getString(R.string.override_import_empty)
+                                                            appContext.getString(R.string.override_import_empty)
                                                         }
                                                         require(body.toByteArray(StandardCharsets.UTF_8).size <= MAX_OVERRIDE_IMPORT_BYTES) {
-                                                            context.getString(R.string.override_import_too_large)
+                                                            appContext.getString(R.string.override_import_too_large)
                                                         }
-                                                        val updated = OverrideItem(
-                                                            id = item.id,
-                                                            userOrder = item.userOrder,
-                                                            name = item.name,
-                                                            type = item.type,
-                                                            enabled = item.enabled,
-                                                            scopeProfileId = item.scopeProfileId,
-                                                            path = item.path,
-                                                            remoteUrl = item.remoteUrl,
-                                                            autoUpdate = item.autoUpdate,
+                                                        val updated = item.copy(
                                                             lastUpdated = System.currentTimeMillis(),
-                                                            scriptOptionsJson = item.scriptOptionsJson,
                                                         )
                                                         OverrideManager.update(updated, body)
-                                                    }.onSuccess {
                                                         withContext(Dispatchers.Main) {
-                                                            Toast.makeText(context, R.string.override_updated, Toast.LENGTH_SHORT).show()
+                                                            Toast.makeText(appContext, R.string.override_updated, Toast.LENGTH_SHORT).show()
                                                             notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload)
                                                         }
-                                                    }.onFailure { err ->
+                                                    } catch (e: CancellationException) {
+                                                        throw e
+                                                    } catch (err: Throwable) {
                                                         withContext(Dispatchers.Main) {
                                                             Toast.makeText(
-                                                                context,
-                                                                err.message ?: context.getString(R.string.override_fetch_failed),
+                                                                appContext,
+                                                                err.message ?: appContext.getString(R.string.override_fetch_failed),
                                                                 Toast.LENGTH_LONG,
                                                             ).show()
                                                         }
@@ -443,17 +450,19 @@ fun OverrideListScreen(
                                                     }
                                                     targetItem.copy(userOrder = idx.toLong())
                                                 }
-                                                scope.launch(Dispatchers.IO) {
-                                                    runCatching {
+                                                val appContext = context.applicationContext
+                                                ServiceTransitions.scope.launch {
+                                                    try {
                                                         OverrideManager.update(reordered)
-                                                    }.onSuccess {
                                                         withContext(Dispatchers.Main) {
                                                             notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload)
                                                         }
-                                                    }.onFailure { err ->
+                                                    } catch (e: CancellationException) {
+                                                        throw e
+                                                    } catch (err: Throwable) {
                                                         withContext(Dispatchers.Main) {
                                                             Toast.makeText(
-                                                                context,
+                                                                appContext,
                                                                 err.message ?: err.toString(),
                                                                 Toast.LENGTH_LONG,
                                                             ).show()
@@ -478,17 +487,19 @@ fun OverrideListScreen(
                                                     }
                                                     targetItem.copy(userOrder = idx.toLong())
                                                 }
-                                                scope.launch(Dispatchers.IO) {
-                                                    runCatching {
+                                                val appContext = context.applicationContext
+                                                ServiceTransitions.scope.launch {
+                                                    try {
                                                         OverrideManager.update(reordered)
-                                                    }.onSuccess {
                                                         withContext(Dispatchers.Main) {
                                                             notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload)
                                                         }
-                                                    }.onFailure { err ->
+                                                    } catch (e: CancellationException) {
+                                                        throw e
+                                                    } catch (err: Throwable) {
                                                         withContext(Dispatchers.Main) {
                                                             Toast.makeText(
-                                                                context,
+                                                                appContext,
                                                                 err.message ?: err.toString(),
                                                                 Toast.LENGTH_LONG,
                                                             ).show()
@@ -502,10 +513,23 @@ fun OverrideListScreen(
                                     }
                                     IconButton(
                                         onClick = {
-                                            scope.launch(Dispatchers.IO) {
-                                                OverrideManager.delete(item)
-                                                withContext(Dispatchers.Main) {
-                                                    notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload)
+                                            val appContext = context.applicationContext
+                                            ServiceTransitions.scope.launch {
+                                                try {
+                                                    OverrideManager.delete(item)
+                                                    withContext(Dispatchers.Main) {
+                                                        notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload)
+                                                    }
+                                                } catch (e: CancellationException) {
+                                                    throw e
+                                                } catch (err: Throwable) {
+                                                    withContext(Dispatchers.Main) {
+                                                        Toast.makeText(
+                                                            appContext,
+                                                            err.message ?: err.toString(),
+                                                            Toast.LENGTH_LONG,
+                                                        ).show()
+                                                    }
                                                 }
                                             }
                                         },
