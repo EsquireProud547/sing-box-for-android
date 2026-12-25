@@ -222,13 +222,7 @@ object RootDaemonController {
             stopping.set(false)
 
             val cfg = configFile()
-            val tmpCfg = File(cfg.parentFile, "$CONFIG_FILE_NAME.start.tmp")
-            tmpCfg.writeText(compiledJson)
-            setOwnerOnlyPermissions(tmpCfg)
-            if (!tmpCfg.renameTo(cfg)) {
-                tmpCfg.delete()
-                error("Failed to write runtime root config")
-            }
+            writeFileAtomically(cfg, compiledJson, ownerOnly = true)
 
             val logFile = stderrFile()
             logFile.writeText("")
@@ -239,30 +233,20 @@ object RootDaemonController {
             val baseDir = rootBaseDir().apply { mkdirs() }
             val pidPath = pidFile().absolutePath
 
-            val cmd = buildString {
-                append("nohup ")
-                append(shellQuote(bin.absolutePath))
-                append(" narabox-root")
-                append(" --config-file ").append(shellQuote(cfg.absolutePath))
-                append(" --base-dir ").append(shellQuote(baseDir.absolutePath))
-                append(" --working-dir ").append(shellQuote(workDir.absolutePath))
-                append(" --temp-dir ").append(shellQuote(tempDir.absolutePath))
-                append(" --uid ").append(myUid)
-                append(" --gid ").append(myUid)
-                append(" --pid-file ").append(shellQuote(pidPath))
-                if (Settings.oomKillerEnabled) {
-                    append(" --oom-killer-enabled")
-                }
-                if (Settings.oomKillerDisabled) {
-                    append(" --oom-killer-disabled")
-                }
-                val limitMB = Settings.oomMemoryLimitMB
-                if (limitMB > 0) {
-                    append(" --oom-memory-limit ").append(limitMB.toLong() * 1024L * 1024L)
-                }
-                append(" > ").append(shellQuote(logFile.absolutePath))
-                append(" 2>&1 </dev/null & echo $!")
-            }
+            val cmd = buildStartCommand(
+                binPath = bin.absolutePath,
+                configPath = cfg.absolutePath,
+                baseDirPath = baseDir.absolutePath,
+                workingDirPath = workDir.absolutePath,
+                tempDirPath = tempDir.absolutePath,
+                uid = myUid,
+                gid = myUid,
+                pidPath = pidPath,
+                logPath = logFile.absolutePath,
+                oomKillerEnabled = Settings.oomKillerEnabled,
+                oomKillerDisabled = Settings.oomKillerDisabled,
+                oomMemoryLimitMB = Settings.oomMemoryLimitMB,
+            )
 
             val launchRes = LibsuConfig.job(cmd).exec()
             if (!launchRes.isSuccess) {
@@ -330,13 +314,7 @@ object RootDaemonController {
             applyCommandSocketPath(true)
             val cfg = configFile()
             val oldContent = if (cfg.exists()) cfg.readText() else null
-            val tmpCfg = File(cfg.parentFile, "$CONFIG_FILE_NAME.tmp")
-            tmpCfg.writeText(compiledJson)
-            setOwnerOnlyPermissions(tmpCfg)
-            if (!tmpCfg.renameTo(cfg)) {
-                tmpCfg.delete()
-                error("Failed to atomically replace runtime config")
-            }
+            writeFileAtomically(cfg, compiledJson, ownerOnly = true)
 
             var rpcSucceeded = false
             try {
@@ -376,11 +354,24 @@ object RootDaemonController {
     }
 
     private fun restoreConfigFile(cfg: File, oldContent: String) {
-        val restoreTmp = File(cfg.parentFile, "$CONFIG_FILE_NAME.restore.tmp")
         runCatching {
-            restoreTmp.writeText(oldContent)
-            setOwnerOnlyPermissions(restoreTmp)
-            restoreTmp.renameTo(cfg)
+            writeFileAtomically(cfg, oldContent, ownerOnly = true)
+        }
+    }
+
+    private fun writeFileAtomically(target: File, content: String, ownerOnly: Boolean = false) {
+        val tmp = File(target.parentFile, "${target.name}.${System.nanoTime()}.tmp")
+        try {
+            tmp.writeText(content)
+            if (ownerOnly) {
+                setOwnerOnlyPermissions(tmp)
+            }
+            if (!tmp.renameTo(target)) {
+                error("Failed to atomically replace ${target.name}")
+            }
+        } catch (e: Throwable) {
+            runCatching { tmp.delete() }
+            throw e
         }
     }
 
@@ -394,12 +385,72 @@ object RootDaemonController {
 
     /** Signals the running root daemon to pause/wake on Android Doze transitions (SIGUSR1/SIGUSR2). */
     suspend fun setDeviceIdle(idle: Boolean) = withContext(Dispatchers.IO) {
-        val target = resolveTargetDaemon() ?: return@withContext
+        val state = readState()
         val signal = if (idle) "USR1" else "USR2"
+        if (state != null) {
+            // Single root shell round-trip: verify starttime ticks match our recorded daemon before signaling.
+            runCatching {
+                LibsuConfig.job(buildVerifiedSignalScript(state.pid, state.startTimeTicks, signal)).exec()
+            }
+            return@withContext
+        }
+        val target = resolveTargetDaemon() ?: return@withContext
         runCatching {
-            LibsuConfig.job("kill -$signal ${target.pid} 2>/dev/null || true").exec()
+            if (target.startTimeTicks > 0L) {
+                LibsuConfig.job(buildVerifiedSignalScript(target.pid, target.startTimeTicks, signal)).exec()
+            } else {
+                LibsuConfig.job("kill -$signal ${target.pid} 2>/dev/null || true").exec()
+            }
         }
     }
+
+    internal fun buildStartCommand(
+        binPath: String,
+        configPath: String,
+        baseDirPath: String,
+        workingDirPath: String,
+        tempDirPath: String,
+        uid: Int,
+        gid: Int,
+        pidPath: String,
+        logPath: String,
+        oomKillerEnabled: Boolean,
+        oomKillerDisabled: Boolean,
+        oomMemoryLimitMB: Int,
+    ): String = buildString {
+        append("nohup ")
+        append(shellQuote(binPath))
+        append(" narabox-root")
+        append(" --config-file ").append(shellQuote(configPath))
+        append(" --base-dir ").append(shellQuote(baseDirPath))
+        append(" --working-dir ").append(shellQuote(workingDirPath))
+        append(" --temp-dir ").append(shellQuote(tempDirPath))
+        append(" --uid ").append(uid)
+        append(" --gid ").append(gid)
+        append(" --pid-file ").append(shellQuote(pidPath))
+        // Only pass OOM limit / killer-disabled flags when the user explicitly enabled OOM killer;
+        // otherwise narabox-root runs in monitor-only available-memory mode without a 50 MB hard cap.
+        if (oomKillerEnabled) {
+            append(" --oom-killer-enabled")
+            if (oomKillerDisabled) {
+                append(" --oom-killer-disabled")
+            }
+            if (oomMemoryLimitMB > 0) {
+                append(" --oom-memory-limit ").append(oomMemoryLimitMB.toLong() * 1024L * 1024L)
+            }
+        }
+        append(" > ").append(shellQuote(logPath))
+        append(" 2>&1 </dev/null & echo $!")
+    }
+
+    internal fun buildVerifiedSignalScript(pid: Int, expectedTicks: Long, signal: String): String = """
+        stat_line=${'$'}(cat /proc/$pid/stat 2>/dev/null) || exit 0
+        rest=${'$'}{stat_line##*) }
+        set -f
+        set -- ${'$'}rest
+        set +f
+        [ "${'$'}1" != "Z" ] && [ "${'$'}{20}" = "$expectedTicks" ] && kill -$signal $pid 2>/dev/null || true
+    """.trimIndent()
 
     private fun extractConfiguredRouteTables(cfg: File): Set<Int> {
         if (!cfg.exists()) return emptySet()

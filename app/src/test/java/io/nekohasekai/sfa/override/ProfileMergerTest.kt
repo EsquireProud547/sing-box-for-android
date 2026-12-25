@@ -4,6 +4,7 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ProfileMergerTest {
@@ -320,5 +321,27 @@ class ProfileMergerTest {
             it.jsonObject["server"]?.jsonPrimitive?.content == "9.9.9.9"
         }
         assertEquals(1, sameExits.size)
+    }
+
+    @Test
+    fun `route final pointing to a dropped empty group is cleaned up`() {
+        val p1 = """
+            {
+              "outbounds": [
+                { "type": "selector", "tag": "empty-grp", "outbounds": ["missing-node"] }
+              ],
+              "route": { "final": "empty-grp" }
+            }
+        """.trimIndent()
+        val p2 = """
+            {
+              "outbounds": []
+            }
+        """.trimIndent()
+        val merged = YamlJsonCodec.parseConfigToJsonObject(
+            ProfileMerger.merge(listOf("A" to p1, "B" to p2)),
+        )
+        assertTrue(merged["outbounds"]!!.jsonArray.isEmpty())
+        assertEquals(null, merged["route"]!!.jsonObject["final"])
     }
 }

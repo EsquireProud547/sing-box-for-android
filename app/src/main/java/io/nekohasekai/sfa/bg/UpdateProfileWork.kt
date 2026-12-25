@@ -81,8 +81,19 @@ class UpdateProfileWork {
                     val content = fetchRes.body
                     checkConfig(content)
                     val file = File(profile.typed.path)
-                    if (file.readText() != content) {
-                        File(profile.typed.path).writeText(content)
+                    if (!file.exists() || file.readText() != content) {
+                        val tmp = File(file.parentFile, "${file.name}.${System.nanoTime()}.tmp")
+                        try {
+                            file.parentFile?.mkdirs()
+                            tmp.writeText(content)
+                            if (!tmp.renameTo(file)) {
+                                tmp.delete()
+                                file.writeText(content)
+                            }
+                        } catch (e: Throwable) {
+                            runCatching { tmp.delete() }
+                            throw e
+                        }
                         if (profile.id == selectedProfile) {
                             selectedProfileUpdated = true
                         }

@@ -33,6 +33,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -42,6 +43,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 class RootTunService : Service() {
@@ -60,6 +62,11 @@ class RootTunService : Service() {
     private var startJob: Job? = null
 
     private val pendingReloads = AtomicInteger(0)
+    private val reloadQueued = AtomicBoolean(false)
+    private val idleModeUpdates = Channel<Boolean>(Channel.CONFLATED)
+
+    @Volatile
+    private var idleModeJob: Job? = null
 
     @Volatile
     private var stoppedIntentionally = false
@@ -78,11 +85,20 @@ class RootTunService : Service() {
                 Action.SERVICE_RELOAD -> reloadService()
                 PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED -> {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && status.value == Status.Started) {
-                        val idle = Application.powerManager.isDeviceIdleMode
-                        serviceScope.launch {
-                            RootDaemonController.setDeviceIdle(idle)
-                        }
+                        ensureIdleModeConsumer()
+                        idleModeUpdates.trySend(Application.powerManager.isDeviceIdleMode)
                     }
+                }
+            }
+        }
+    }
+
+    private fun ensureIdleModeConsumer() {
+        if (idleModeJob?.isActive == true) return
+        idleModeJob = serviceScope.launch {
+            for (idle in idleModeUpdates) {
+                if (status.value == Status.Started && !stoppedIntentionally) {
+                    RootDaemonController.setDeviceIdle(idle)
                 }
             }
         }
@@ -102,6 +118,9 @@ class RootTunService : Service() {
             if (currentStatus == Status.Started) {
                 startedBySelf = true
                 stoppedIntentionally = false
+                serviceScope.launch {
+                    notification.start()
+                }
             }
             return START_NOT_STICKY
         }
@@ -172,6 +191,7 @@ class RootTunService : Service() {
         }
         startedBySelf = false
         runCatching { notification.close() }
+        idleModeUpdates.close()
         serviceScope.cancel()
         binder.close()
         super.onDestroy()
@@ -296,19 +316,40 @@ class RootTunService : Service() {
             return
         }
 
-        status.postValue(Status.Started)
-        withContext(Dispatchers.Main) {
-            notification.show(lastProfileName, R.string.status_started)
+        val transitioned = withContext(Dispatchers.Main) {
+            if (status.value != Status.Starting || stoppedIntentionally) {
+                false
+            } else {
+                status.value = Status.Started
+                notification.show(lastProfileName, R.string.status_started)
+                true
+            }
+        }
+        if (!transitioned) {
+            withContext(NonCancellable) {
+                RootDaemonController.stop()
+            }
+            return
+        }
+        ensureIdleModeConsumer()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && Application.powerManager.isDeviceIdleMode) {
+            idleModeUpdates.trySend(true)
         }
         notification.start()
     }
 
     private fun reloadService() {
-        if (status.value != Status.Started) return
+        if (status.value != Status.Started || stoppedIntentionally) return
+        // Coalesce burst reload requests (e.g. toggling multiple settings quickly) so at most
+        // one follow-up reload is queued behind an in-flight reload.
+        if (!reloadQueued.compareAndSet(false, true)) return
         pendingReloads.incrementAndGet()
         serviceScope.launch {
+            var clearedQueued = false
             try {
                 lifecycleMutex.withLock {
+                    reloadQueued.set(false)
+                    clearedQueued = true
                     if (status.value != Status.Started || stoppedIntentionally) return@withLock
                     val compileResult = compileActiveProfile()
                     val (profileName, compiledJson) = compileResult.getOrElse { err ->
@@ -334,6 +375,9 @@ class RootTunService : Service() {
                     }
                 }
             } finally {
+                if (!clearedQueued) {
+                    reloadQueued.set(false)
+                }
                 pendingReloads.decrementAndGet()
             }
         }

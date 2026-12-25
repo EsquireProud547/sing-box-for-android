@@ -121,6 +121,7 @@ object ProfileMerger {
         }
 
         // Rebuild base group outbounds (selector / urltest) with merged node tags
+        val droppedGroupTags = HashSet<String>()
         if (existingGroups.isEmpty()) {
             val selectorMembers = if (keptNodeTags.isNotEmpty()) keptNodeTags else builtInTags.toList()
             if (selectorMembers.isNotEmpty()) {
@@ -136,7 +137,6 @@ object ProfileMerger {
                 )
             }
         } else {
-            val droppedGroupTags = HashSet<String>()
             val rebuiltGroups = existingGroups.mapNotNull { grp ->
                 val grpMap = LinkedHashMap<String, JsonElement>(grp)
                 val rawOldElems = (grp["outbounds"] as? JsonArray)?.toList() ?: emptyList()
@@ -187,7 +187,10 @@ object ProfileMerger {
                         val refTag = extractOutboundRefTag(elem)
                         refTag == null || refTag !in droppedGroupTags
                     }
-                    if (filtered.isEmpty()) return@mapNotNull null
+                    if (filtered.isEmpty()) {
+                        (grp["tag"] as? JsonPrimitive)?.contentOrNull?.let { droppedGroupTags.add(it) }
+                        return@mapNotNull null
+                    }
                     grpMap["outbounds"] = JsonArray(filtered)
                     val curDefault = (grpMap["default"] as? JsonPrimitive)?.contentOrNull
                     if (curDefault != null && curDefault in droppedGroupTags) {
@@ -202,6 +205,12 @@ object ProfileMerger {
         base["outbounds"] = JsonArray(mergedOutbounds)
         if (baseTagRenameMap.isNotEmpty()) {
             remapBaseReferences(base, baseTagRenameMap)
+        }
+        if (droppedGroupTags.isNotEmpty()) {
+            val fallbackTag = mergedOutbounds.firstNotNullOfOrNull {
+                (it["tag"] as? JsonPrimitive)?.contentOrNull
+            }
+            cleanupDroppedGroupFinal(base, droppedGroupTags, fallbackTag)
         }
         return YamlJsonCodec.prettyJson(JsonObject(base))
     }
@@ -342,6 +351,23 @@ object ProfileMerger {
                 base[section] = updated
             }
         }
+    }
+
+    private fun cleanupDroppedGroupFinal(
+        base: LinkedHashMap<String, JsonElement>,
+        droppedGroupTags: Set<String>,
+        fallbackTag: String?,
+    ) {
+        val routeElem = base["route"] as? JsonObject ?: return
+        val finalTag = extractOutboundRefTag(routeElem["final"]) ?: return
+        if (finalTag !in droppedGroupTags) return
+        val routeMap = LinkedHashMap<String, JsonElement>(routeElem)
+        if (fallbackTag != null) {
+            routeMap["final"] = JsonPrimitive(fallbackTag)
+        } else {
+            routeMap.remove("final")
+        }
+        base["route"] = JsonObject(routeMap)
     }
 
     private fun remapDetourInArray(

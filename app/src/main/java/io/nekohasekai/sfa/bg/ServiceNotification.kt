@@ -12,6 +12,7 @@ import android.os.Build
 import androidx.annotation.StringRes
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.MutableLiveData
 import io.nekohasekai.libbox.StatusMessage
 import io.nekohasekai.libbox.formatBytes
@@ -48,6 +49,9 @@ class ServiceNotification(private val status: MutableLiveData<Status>, private v
     private val commandClient =
         CommandClient(GlobalScope, CommandClient.ConnectionType.Status, this, localOnly = true)
     private var receiverRegistered = false
+
+    @Volatile
+    private var lastStatusText: String? = null
 
     private val notificationBuilder by lazy {
         NotificationCompat.Builder(service, notificationChannel).setShowWhen(false).setOngoing(true)
@@ -91,37 +95,51 @@ class ServiceNotification(private val status: MutableLiveData<Status>, private v
                 ),
             )
         }
+        lastStatusText = null
         service.startForeground(
             notificationId,
             notificationBuilder
-                .setContentTitle(lastProfileName.takeIf { it.isNotBlank() } ?: "sing-box")
+                .setContentTitle(lastProfileName.takeIf { it.isNotBlank() } ?: "NaraBox")
                 .setContentText(service.getString(contentTextId)).build(),
         )
     }
 
     suspend fun start() {
         if (Settings.dynamicNotification && checkPermission()) {
-            commandClient.connect()
-            withContext(Dispatchers.Main) {
-                registerReceiver()
+            val shouldConnect = withContext(Dispatchers.Main) {
+                if (status.value != Status.Started) {
+                    false
+                } else {
+                    registerReceiver()
+                    Application.powerManager.isInteractive
+                }
+            }
+            if (shouldConnect) {
+                commandClient.connect()
             }
         }
     }
 
     private fun registerReceiver() {
-        service.registerReceiver(
+        if (receiverRegistered) return
+        ContextCompat.registerReceiver(
+            service,
             this,
             IntentFilter().apply {
                 addAction(Intent.ACTION_SCREEN_ON)
                 addAction(Intent.ACTION_SCREEN_OFF)
             },
+            ContextCompat.RECEIVER_NOT_EXPORTED,
         )
         receiverRegistered = true
     }
 
     override fun updateStatus(status: StatusMessage) {
+        if (this.status.value != Status.Started) return
         val content =
             formatBytes(status.uplink) + "/s ↑\t" + formatBytes(status.downlink) + "/s ↓"
+        if (content == lastStatusText) return
+        lastStatusText = content
         Application.notificationManager.notify(
             notificationId,
             notificationBuilder.setContentText(content).build(),
@@ -131,7 +149,9 @@ class ServiceNotification(private val status: MutableLiveData<Status>, private v
     override fun onReceive(context: Context, intent: Intent) {
         when (intent.action) {
             Intent.ACTION_SCREEN_ON -> {
-                commandClient.connect()
+                if (status.value == Status.Started) {
+                    commandClient.connect()
+                }
             }
 
             Intent.ACTION_SCREEN_OFF -> {
@@ -141,10 +161,11 @@ class ServiceNotification(private val status: MutableLiveData<Status>, private v
     }
 
     fun close() {
+        lastStatusText = null
         commandClient.disconnect()
         ServiceCompat.stopForeground(service, ServiceCompat.STOP_FOREGROUND_REMOVE)
         if (receiverRegistered) {
-            service.unregisterReceiver(this)
+            runCatching { service.unregisterReceiver(this) }
             receiverRegistered = false
         }
     }

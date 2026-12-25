@@ -219,14 +219,19 @@ class BoxService(private val service: Service, private val platformInterface: Pl
                 }
             }
 
-            if (status.value != Status.Starting) {
+            val transitioned = withContext(Dispatchers.Main) {
+                if (status.value != Status.Starting) {
+                    false
+                } else {
+                    status.value = Status.Started
+                    notification.show(lastProfileName, R.string.status_started)
+                    true
+                }
+            }
+            if (!transitioned) {
                 // Stopped/cancelled while startOrReloadService was in flight: close and do not resurrect.
                 closeCommandServer()
                 return
-            }
-            status.postValue(Status.Started)
-            withContext(Dispatchers.Main) {
-                notification.show(lastProfileName, R.string.status_started)
             }
             notification.start()
         } catch (e: Exception) {

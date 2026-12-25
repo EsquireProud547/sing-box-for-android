@@ -47,8 +47,7 @@ object OverrideManager {
         item.id = dao().insert(item)
         val file = fileFor(item.id, item.type)
         try {
-            file.parentFile?.mkdirs()
-            file.writeText(content)
+            writeTextAtomically(file, content)
             item.path = file.absolutePath
             dao().update(item)
         } catch (e: Throwable) {
@@ -64,8 +63,7 @@ object OverrideManager {
         val desiredFile = fileFor(item.id, item.type)
         val oldPath = item.path
         if (content != null) {
-            desiredFile.parentFile?.mkdirs()
-            desiredFile.writeText(content)
+            writeTextAtomically(desiredFile, content)
             if (oldPath.isNotBlank() && oldPath != desiredFile.absolutePath) {
                 runCatching { File(oldPath).delete() }
             }
@@ -103,6 +101,21 @@ object OverrideManager {
         if (item.path.isBlank()) return ""
         val file = File(item.path)
         return if (file.exists()) file.readText() else ""
+    }
+
+    private fun writeTextAtomically(target: File, content: String) {
+        target.parentFile?.mkdirs()
+        val tmp = File(target.parentFile, "${target.name}.${System.nanoTime()}.tmp")
+        try {
+            tmp.writeText(content)
+            if (!tmp.renameTo(target)) {
+                tmp.delete()
+                target.writeText(content)
+            }
+        } catch (e: Throwable) {
+            runCatching { tmp.delete() }
+            throw e
+        }
     }
 
     private fun notifyChanged() {

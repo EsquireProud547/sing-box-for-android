@@ -69,4 +69,53 @@ class RootDaemonControllerScriptTest {
         assertTrue(script.contains("am start-foreground-service -n \"\$PKG/io.nekohasekai.sfa.bg.RootTunService\""))
         assertTrue(script.contains("am startservice -n \"\$PKG/io.nekohasekai.sfa.bg.RootTunService\""))
     }
+
+    @Test
+    fun `buildStartCommand omits OOM limit flags when oomKillerEnabled is false and includes them when true`() {
+        val defaultCmd = RootDaemonController.buildStartCommand(
+            binPath = "/data/app/libboxcore.so",
+            configPath = "/files/runtime-root.json",
+            baseDirPath = "/files/root-tun",
+            workingDirPath = "/ext/files",
+            tempDirPath = "/cache",
+            uid = 10123,
+            gid = 10123,
+            pidPath = "/files/root-tun.pid",
+            logPath = "/files/root-stderr.log",
+            oomKillerEnabled = false,
+            oomKillerDisabled = true,
+            oomMemoryLimitMB = 50,
+        )
+        assertFalse(defaultCmd.contains("--oom-killer-enabled"))
+        assertFalse(defaultCmd.contains("--oom-killer-disabled"))
+        assertFalse(defaultCmd.contains("--oom-memory-limit"))
+
+        val enabledCmd = RootDaemonController.buildStartCommand(
+            binPath = "/data/app/libboxcore.so",
+            configPath = "/files/runtime-root.json",
+            baseDirPath = "/files/root-tun",
+            workingDirPath = "/ext/files",
+            tempDirPath = "/cache",
+            uid = 10123,
+            gid = 10123,
+            pidPath = "/files/root-tun.pid",
+            logPath = "/files/root-stderr.log",
+            oomKillerEnabled = true,
+            oomKillerDisabled = true,
+            oomMemoryLimitMB = 64,
+        )
+        assertTrue(enabledCmd.contains("--oom-killer-enabled"))
+        assertTrue(enabledCmd.contains("--oom-killer-disabled"))
+        assertTrue(enabledCmd.contains("--oom-memory-limit 67108864"))
+    }
+
+    @Test
+    fun `buildVerifiedSignalScript checks non-zombie state and starttime ticks before signaling`() {
+        val script = RootDaemonController.buildVerifiedSignalScript(pid = 4321, expectedTicks = 987654L, signal = "USR1")
+        assertTrue(script.contains("/proc/4321/stat"))
+        assertTrue(script.contains("set -f"))
+        assertTrue(script.contains("\"\$1\" != \"Z\""))
+        assertTrue(script.contains("\"\${20}\" = \"987654\""))
+        assertTrue(script.contains("kill -USR1 4321"))
+    }
 }
