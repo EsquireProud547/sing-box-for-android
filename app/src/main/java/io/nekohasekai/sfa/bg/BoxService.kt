@@ -191,7 +191,12 @@ class BoxService(private val service: Service, private val platformInterface: Pl
                 return
             }
 
-            val rawContent = File(profile.typed.path).readText()
+            val rawContent = try {
+                File(profile.typed.path).readText()
+            } catch (e: Exception) {
+                stopAndAlert(Alert.EmptyConfiguration, e.message)
+                return
+            }
             if (rawContent.isBlank()) {
                 stopAndAlert(Alert.EmptyConfiguration)
                 return
@@ -280,7 +285,12 @@ class BoxService(private val service: Service, private val platformInterface: Pl
             return
         }
 
-        val rawContent = File(profile.typed.path).readText()
+        val rawContent = try {
+            File(profile.typed.path).readText()
+        } catch (e: Exception) {
+            stopAndAlert(Alert.EmptyConfiguration, e.message)
+            return
+        }
         if (rawContent.isBlank()) {
             stopAndAlert(Alert.EmptyConfiguration)
             return

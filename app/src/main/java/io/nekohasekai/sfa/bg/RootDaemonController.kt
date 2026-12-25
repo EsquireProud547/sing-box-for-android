@@ -20,6 +20,8 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import java.io.File
+import java.io.RandomAccessFile
+import java.nio.charset.StandardCharsets
 import java.util.concurrent.atomic.AtomicBoolean
 
 object RootDaemonController {
@@ -106,14 +108,21 @@ object RootDaemonController {
     }
 
     private fun writeState(state: DaemonState) {
-        val target = stateFile()
-        val tmp = File(target.parentFile, "$STATE_FILE_NAME.tmp")
-        tmp.writeText("${state.pid}:${state.startTimeTicks}")
-        if (!tmp.renameTo(target)) {
-            tmp.delete()
-            target.writeText("${state.pid}:${state.startTimeTicks}")
-        }
+        writeFileAtomically(stateFile(), "${state.pid}:${state.startTimeTicks}")
     }
+
+    internal fun readLogTail(file: File, maxLines: Int = 12, maxBytes: Int = 8192): String = runCatching {
+        if (!file.exists()) return@runCatching ""
+        RandomAccessFile(file, "r").use { raf ->
+            val length = raf.length()
+            if (length <= 0L) return@runCatching ""
+            val readLen = minOf(length, maxBytes.toLong()).toInt()
+            raf.seek(length - readLen)
+            val buf = ByteArray(readLen)
+            raf.readFully(buf)
+            String(buf, StandardCharsets.UTF_8).lines().takeLast(maxLines).joinToString("\n")
+        }
+    }.getOrDefault("")
 
     private fun readProcStat(pid: Int): ProcStat? {
         if (pid <= 0) return null
@@ -283,13 +292,13 @@ object RootDaemonController {
                 }
                 val alive = if (ticks != 0L) isProcessAlive(state) else isPidAliveNonZombie(pid)
                 if (!alive) {
-                    val tail = runCatching { logFile.readText().lines().takeLast(12).joinToString("\n") }.getOrDefault("")
+                    val tail = readLogTail(logFile)
                     stopInternal(fallbackPid = launchedPid)
                     error("narabox-root exited early:\n$tail")
                 }
                 delay(150L)
             }
-            val tail = runCatching { logFile.readText().lines().takeLast(12).joinToString("\n") }.getOrDefault("")
+            val tail = readLogTail(logFile)
             stopInternal(fallbackPid = launchedPid)
             error("Timed out waiting for narabox-root command.sock\n$tail")
         } catch (e: CancellationException) {

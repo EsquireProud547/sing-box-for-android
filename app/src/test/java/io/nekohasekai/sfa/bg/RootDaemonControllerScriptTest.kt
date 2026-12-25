@@ -1,8 +1,10 @@
 package io.nekohasekai.sfa.bg
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 
 class RootDaemonControllerScriptTest {
     @Test
@@ -119,5 +121,18 @@ class RootDaemonControllerScriptTest {
         assertTrue(script.contains("\"\$1\" != \"Z\""))
         assertTrue(script.contains("\"\${20}\" = \"987654\""))
         assertTrue(script.contains("kill -USR1 4321"))
+    }
+
+    @Test
+    fun `readLogTail returns only bounded tail lines without loading full file`() {
+        val tmp = File.createTempFile("narabox-stderr-test", ".log")
+        try {
+            val content = (1..200).joinToString("\n") { "line-$it" }
+            tmp.writeText(content)
+            val tail = RootDaemonController.readLogTail(tmp, maxLines = 3, maxBytes = 64)
+            assertEquals("line-198\nline-199\nline-200", tail)
+        } finally {
+            tmp.delete()
+        }
     }
 }

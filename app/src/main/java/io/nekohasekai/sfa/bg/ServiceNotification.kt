@@ -50,8 +50,13 @@ class ServiceNotification(private val status: MutableLiveData<Status>, private v
         CommandClient(GlobalScope, CommandClient.ConnectionType.Status, this, localOnly = true)
     private var receiverRegistered = false
 
+    private val notificationBuilderLock = Any()
+
     @Volatile
     private var lastStatusText: String? = null
+
+    @Volatile
+    private var channelCreated = false
 
     private val notificationBuilder by lazy {
         NotificationCompat.Builder(service, notificationChannel).setShowWhen(false).setOngoing(true)
@@ -86,7 +91,7 @@ class ServiceNotification(private val status: MutableLiveData<Status>, private v
     }
 
     fun show(lastProfileName: String, @StringRes contentTextId: Int) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !channelCreated) {
             Application.notification.createNotificationChannel(
                 NotificationChannel(
                     notificationChannel,
@@ -94,14 +99,16 @@ class ServiceNotification(private val status: MutableLiveData<Status>, private v
                     NotificationManager.IMPORTANCE_LOW,
                 ),
             )
+            channelCreated = true
         }
-        lastStatusText = null
-        service.startForeground(
-            notificationId,
+        val notification = synchronized(notificationBuilderLock) {
+            lastStatusText = null
             notificationBuilder
                 .setContentTitle(lastProfileName.takeIf { it.isNotBlank() } ?: "NaraBox")
-                .setContentText(service.getString(contentTextId)).build(),
-        )
+                .setContentText(service.getString(contentTextId))
+                .build()
+        }
+        service.startForeground(notificationId, notification)
     }
 
     suspend fun start() {
@@ -138,12 +145,12 @@ class ServiceNotification(private val status: MutableLiveData<Status>, private v
         if (this.status.value != Status.Started) return
         val content =
             formatBytes(status.uplink) + "/s ↑\t" + formatBytes(status.downlink) + "/s ↓"
-        if (content == lastStatusText) return
-        lastStatusText = content
-        Application.notificationManager.notify(
-            notificationId,
-            notificationBuilder.setContentText(content).build(),
-        )
+        val notification = synchronized(notificationBuilderLock) {
+            if (this.status.value != Status.Started || content == lastStatusText) return
+            lastStatusText = content
+            notificationBuilder.setContentText(content).build()
+        }
+        Application.notificationManager.notify(notificationId, notification)
     }
 
     override fun onReceive(context: Context, intent: Intent) {
