@@ -342,9 +342,21 @@ fun OverrideListScreen(
                                     Switch(
                                         checked = item.enabled,
                                         onCheckedChange = { checked ->
+                                            val updated = OverrideItem(
+                                                id = item.id,
+                                                userOrder = item.userOrder,
+                                                name = item.name,
+                                                type = item.type,
+                                                enabled = checked,
+                                                scopeProfileId = item.scopeProfileId,
+                                                path = item.path,
+                                                remoteUrl = item.remoteUrl,
+                                                autoUpdate = item.autoUpdate,
+                                                lastUpdated = item.lastUpdated,
+                                                scriptOptionsJson = item.scriptOptionsJson,
+                                            )
                                             scope.launch(Dispatchers.IO) {
-                                                item.enabled = checked
-                                                OverrideManager.update(item)
+                                                OverrideManager.update(updated)
                                                 withContext(Dispatchers.Main) {
                                                     notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload)
                                                 }
@@ -379,8 +391,26 @@ fun OverrideListScreen(
                                                                 maxBytes = MAX_OVERRIDE_IMPORT_BYTES,
                                                             ).body
                                                         }
-                                                        item.lastUpdated = System.currentTimeMillis()
-                                                        OverrideManager.update(item, body)
+                                                        require(body.isNotBlank()) {
+                                                            context.getString(R.string.override_import_empty)
+                                                        }
+                                                        require(body.toByteArray(StandardCharsets.UTF_8).size <= MAX_OVERRIDE_IMPORT_BYTES) {
+                                                            context.getString(R.string.override_import_too_large)
+                                                        }
+                                                        val updated = OverrideItem(
+                                                            id = item.id,
+                                                            userOrder = item.userOrder,
+                                                            name = item.name,
+                                                            type = item.type,
+                                                            enabled = item.enabled,
+                                                            scopeProfileId = item.scopeProfileId,
+                                                            path = item.path,
+                                                            remoteUrl = item.remoteUrl,
+                                                            autoUpdate = item.autoUpdate,
+                                                            lastUpdated = System.currentTimeMillis(),
+                                                            scriptOptionsJson = item.scriptOptionsJson,
+                                                        )
+                                                        OverrideManager.update(updated, body)
                                                     }.onSuccess {
                                                         withContext(Dispatchers.Main) {
                                                             Toast.makeText(context, R.string.override_updated, Toast.LENGTH_SHORT).show()

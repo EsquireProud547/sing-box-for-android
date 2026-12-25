@@ -74,6 +74,8 @@ object ServiceTransitions {
     }
 
     private suspend fun awaitLibboxStoppedInternal(timeoutMs: Long) {
+        // Always probe libbox's default <filesDir>/command.sock, never a leftover root-tun override.
+        RootDaemonController.clearCommandSocketPathOverride()
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {
             val alive = withContext(Dispatchers.IO) {

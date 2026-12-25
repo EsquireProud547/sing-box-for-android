@@ -22,6 +22,9 @@ class VPNService :
     PlatformInterfaceWrapper {
     companion object {
         private const val TAG = "VPNService"
+
+        @Volatile
+        var activeHttpProxy: Pair<String, Int>? = null
     }
 
     private val service = BoxService(this, this)
@@ -37,6 +40,7 @@ class VPNService :
     }
 
     override fun onDestroy() {
+        activeHttpProxy = null
         service.onDestroy()
     }
 
@@ -171,6 +175,7 @@ class VPNService :
             val proxyValid = proxyHost.isNotBlank() && proxyPort in 1..65535
             systemProxyAvailable = proxyValid
             systemProxyEnabled = proxyValid && Settings.systemProxyEnabled
+            activeHttpProxy = if (proxyValid) proxyHost to proxyPort else null
             if (systemProxyEnabled) {
                 try {
                     builder.setHttpProxy(
@@ -190,6 +195,7 @@ class VPNService :
         } else {
             systemProxyAvailable = false
             systemProxyEnabled = false
+            activeHttpProxy = null
         }
 
         val pfd =

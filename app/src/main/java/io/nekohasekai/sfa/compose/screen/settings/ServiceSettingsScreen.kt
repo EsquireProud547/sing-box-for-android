@@ -125,6 +125,7 @@ fun ServiceSettingsScreen(
     var showMtuDialog by remember { mutableStateOf(false) }
     var showSharedIfacesDialog by remember { mutableStateOf(false) }
     var showBypassRuleSetsDialog by remember { mutableStateOf(false) }
+    var isSwitchingMode by remember { mutableStateOf(false) }
 
     val notifyApplyChange = rememberApplyServiceChangeNotifier(serviceStatus)
 
@@ -143,45 +144,50 @@ fun ServiceSettingsScreen(
         }
 
     fun switchRunMode(targetMode: String) {
-        if (runMode == targetMode) return
+        if (runMode == targetMode || isSwitchingMode) return
+        isSwitchingMode = true
         scope.launch {
             try {
-                if (targetMode == ServiceMode.ROOT_TUN) {
-                    val hasRoot = withTimeoutOrNull(12_000L) {
-                        RootClient.checkRootAvailable()
-                    } ?: false
-                    if (!hasRoot) {
-                        Toast.makeText(context, R.string.root_access_required, Toast.LENGTH_LONG).show()
-                        return@launch
+                try {
+                    if (targetMode == ServiceMode.ROOT_TUN) {
+                        val hasRoot = withTimeoutOrNull(12_000L) {
+                            RootClient.checkRootAvailable()
+                        } ?: false
+                        if (!hasRoot) {
+                            Toast.makeText(context, R.string.root_access_required, Toast.LENGTH_LONG).show()
+                            return@launch
+                        }
                     }
+                } catch (e: Exception) {
+                    val message = e.message ?: context.getString(R.string.root_access_required)
+                    Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                    return@launch
                 }
-            } catch (e: Exception) {
-                val message = e.message ?: context.getString(R.string.root_access_required)
-                Toast.makeText(context, message, Toast.LENGTH_LONG).show()
-                return@launch
-            }
-            val wasRunning = serviceStatus == Status.Started || serviceStatus == Status.Starting
-            // Synchronously stop the old mode (root daemon + iptables cleanup + libbox CommandServer)
-            // and await its completion before starting the target mode.
-            withContext(Dispatchers.IO) {
-                ServiceTransitions.prepareForSwitch(wasRunning)
-            }
-            runMode = targetMode
-            withContext(Dispatchers.IO) {
-                Settings.runMode = targetMode
-                Settings.rebuildServiceMode()
-            }
-            if (wasRunning) {
-                if (targetMode == ServiceMode.VPN) {
-                    val prepareIntent = VpnService.prepare(context)
-                    if (prepareIntent != null) {
-                        vpnPermissionLauncher.launch(prepareIntent)
+                val wasRunning = serviceStatus == Status.Started || serviceStatus == Status.Starting
+                // Synchronously stop the old mode (root daemon + iptables cleanup + libbox CommandServer)
+                // and await its completion before starting the target mode.
+                withContext(Dispatchers.IO) {
+                    ServiceTransitions.prepareForSwitch(wasRunning)
+                }
+                runMode = targetMode
+                withContext(Dispatchers.IO) {
+                    Settings.runMode = targetMode
+                    Settings.rebuildServiceMode()
+                }
+                if (wasRunning) {
+                    if (targetMode == ServiceMode.VPN) {
+                        val prepareIntent = VpnService.prepare(context)
+                        if (prepareIntent != null) {
+                            vpnPermissionLauncher.launch(prepareIntent)
+                        } else {
+                            BoxService.start()
+                        }
                     } else {
                         BoxService.start()
                     }
-                } else {
-                    BoxService.start()
                 }
+            } finally {
+                isSwitchingMode = false
             }
         }
     }
@@ -315,7 +321,7 @@ fun ServiceSettingsScreen(
                             onClick = null,
                         )
                     },
-                    modifier = Modifier.clickable { switchRunMode(ServiceMode.VPN) },
+                    modifier = Modifier.clickable(enabled = !isSwitchingMode) { switchRunMode(ServiceMode.VPN) },
                     colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                 )
                 ListItem(
@@ -327,7 +333,7 @@ fun ServiceSettingsScreen(
                             onClick = null,
                         )
                     },
-                    modifier = Modifier.clickable { switchRunMode(ServiceMode.ROOT_TUN) },
+                    modifier = Modifier.clickable(enabled = !isSwitchingMode) { switchRunMode(ServiceMode.ROOT_TUN) },
                     colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                 )
             }

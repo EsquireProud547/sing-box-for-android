@@ -128,8 +128,9 @@ fun ScriptOptionsSheet(
                                     checked = optionValues[opt.key] ?: opt.defaultValue,
                                     onToggle = { newVal ->
                                         optionValues[opt.key] = newVal
+                                        val snapshot = optionValues.toMap()
                                         scope.launch(Dispatchers.IO) {
-                                            saveOptions(item, optionValues)
+                                            saveOptions(item, snapshot)
                                             withContext(Dispatchers.Main) { onOptionsUpdated() }
                                         }
                                     },
@@ -161,8 +162,9 @@ fun ScriptOptionsSheet(
                                     checked = optionValues[opt.key] ?: opt.defaultValue,
                                     onToggle = { newVal ->
                                         optionValues[opt.key] = newVal
+                                        val snapshot = optionValues.toMap()
                                         scope.launch(Dispatchers.IO) {
-                                            saveOptions(item, optionValues)
+                                            saveOptions(item, snapshot)
                                             withContext(Dispatchers.Main) { onOptionsUpdated() }
                                         }
                                     },

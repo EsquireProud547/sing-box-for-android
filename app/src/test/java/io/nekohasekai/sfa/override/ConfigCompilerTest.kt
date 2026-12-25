@@ -65,4 +65,31 @@ class ConfigCompilerTest {
         val root = Json.parseToJsonElement(res.compiledJson).jsonObject
         assertNull(root["inbounds"])
     }
+
+    @Test
+    fun vpnModeReinjectsTunWhenOverrideRemovesIt() = runBlocking {
+        val raw = """
+            {
+              "inbounds": [{"type": "tun", "tag": "tun-in", "address": ["172.19.0.1/30"], "auto_route": true}],
+              "outbounds": [{"type": "direct", "tag": "direct"}]
+            }
+        """.trimIndent()
+        val stripTunOverride = OverrideEntry(
+            item = OverrideItem(name = "strip-tun", type = OverrideItem.TYPE_JSON, enabled = true),
+            content = """{"inbounds!": [{"type": "mixed", "tag": "mixed-in", "listen": "127.0.0.1", "listen_port": 7890}]}""",
+        )
+        val res = ConfigCompiler.compile(
+            rawConfig = raw,
+            overrides = listOf(stripTunOverride),
+            tunParams = RuntimeTunParams(
+                runMode = ServiceMode.VPN,
+                ensureTunInbound = true,
+            ),
+        )
+        assertNull(res.error)
+        val inbounds = Json.parseToJsonElement(res.compiledJson).jsonObject["inbounds"]!!.jsonArray
+        assertEquals(2, inbounds.size)
+        assertEquals("tun", inbounds[0].jsonObject["type"]!!.jsonPrimitive.content)
+        assertEquals("mixed", inbounds[1].jsonObject["type"]!!.jsonPrimitive.content)
+    }
 }

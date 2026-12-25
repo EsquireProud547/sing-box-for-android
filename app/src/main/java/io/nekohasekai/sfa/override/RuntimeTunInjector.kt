@@ -128,21 +128,6 @@ object RuntimeTunInjector {
         "fe80::/10",
     )
 
-    // Keys stripped only in ROOT_TUN mode, where package/interface selection is resolved
-    // from app settings into UID/interface rules. VPN mode never strips them from user profiles.
-    // Keep route_exclude_address_set: sing-box resolves it into Inet4/6RouteExcludeAddress
-    // and VPNService.openTun passes those prefixes to VpnService.Builder.excludeRoute.
-    private val rootOnlyTunKeys = setOf(
-        "include_uid",
-        "exclude_uid",
-        "include_uid_range",
-        "exclude_uid_range",
-        "include_android_user",
-        "include_interface",
-        "exclude_interface",
-        "exclude_mptcp",
-    )
-
     fun inject(base: JsonObject, params: RuntimeTunParams): JsonObject {
         val root = LinkedHashMap<String, JsonElement>(base)
         if (params.runMode == ServiceMode.NORMAL) {
@@ -195,13 +180,13 @@ object RuntimeTunInjector {
             filterOutPrefixes(tunMap, "route_address") { it.contains(":") }
             filterOutPrefixes(tunMap, "route_exclude_address") { it.contains(":") }
         }
-        // Loopback/unspecified prefixes are rejected by Android VpnService.Builder
-        // ("Bad address" / "Bad prefix") and are never valid TUN addresses, DNS servers or routes.
-        // Strip them from profile lists as well, then make sure a valid interface address remains.
-        filterOutPrefixes(tunMap, "address") { isLoopbackOrUnspecifiedPrefix(it) }
-        filterOutPrefixes(tunMap, "dns_address") { isLoopbackOrUnspecifiedPrefix(it) }
-        filterOutPrefixes(tunMap, "route_address") { isLoopbackOrUnspecifiedPrefix(it) }
-        filterOutPrefixes(tunMap, "route_exclude_address") { isLoopbackOrUnspecifiedPrefix(it) }
+        // Loopback/unspecified interface & DNS addresses are rejected by Android VpnService.Builder
+        // ("Bad address" / "Bad prefix"). For route_address / route_exclude_address, keep valid
+        // network prefixes such as 0.0.0.0/0, 0.0.0.0/1, 0.0.0.0/8, ::/0, ::/1.
+        filterOutPrefixes(tunMap, "address") { isInvalidInterfaceOrDnsAddress(it) }
+        filterOutPrefixes(tunMap, "dns_address") { isInvalidInterfaceOrDnsAddress(it) }
+        filterOutPrefixes(tunMap, "route_address") { isInvalidRouteAddress(it) }
+        filterOutPrefixes(tunMap, "route_exclude_address") { isInvalidRouteExcludeAddress(it) }
         if (asStringList(tunMap["address"]).isEmpty()) {
             tunMap["address"] = JsonArray(listOf(JsonPrimitive(DEFAULT_TUN_ADDRESS)))
         }
@@ -279,6 +264,11 @@ object RuntimeTunInjector {
 
             val uids = params.resolvedUids.distinct()
             if (params.perAppEnabled) {
+                // Remove stale UID range / Android user filters from the profile so app per-app
+                // selection is the single source of truth in ROOT_TUN mode.
+                tunMap.remove("include_uid_range")
+                tunMap.remove("exclude_uid_range")
+                tunMap.remove("include_android_user")
                 if (params.perAppMode == RuntimeTunParams.PER_APP_INCLUDE) {
                     // Preserve root (0) and Android tether dnsmasq (1052)
                     val includeUids = (uids + 0 + 1052)
@@ -326,9 +316,9 @@ object RuntimeTunInjector {
 
             routeObj["auto_detect_interface"] = JsonPrimitive(true)
             if (params.autoRedirect) {
-                // sing-box v1.15 forbids route.default_mark and outbound.routing_mark when tun.auto_redirect is enabled.
+                // sing-box v1.15 forbids route.default_mark and any DialerOptions.routing_mark when tun.auto_redirect is enabled.
                 routeObj.remove("default_mark")
-                stripOutboundRoutingMarks(root)
+                stripRoutingMarks(root)
             } else {
                 // Keep Kotlin and root daemon mark semantics aligned: an explicit 0 falls back
                 // to DEFAULT_ROOT_TUN_MARK (Go parseOptionalMark treats 0 as unset).
@@ -663,17 +653,34 @@ object RuntimeTunInjector {
         else -> emptyList()
     }
 
-    private fun stripOutboundRoutingMarks(root: LinkedHashMap<String, JsonElement>) {
-        val outbounds = root["outbounds"] as? JsonArray ?: return
+    private fun stripRoutingMarksFromArray(array: JsonArray): Pair<JsonArray, Boolean> {
         var changed = false
-        val updated = outbounds.map { elem ->
+        val updated = array.map { elem ->
             val obj = elem as? JsonObject ?: return@map elem
             if (!obj.containsKey("routing_mark")) return@map elem
             changed = true
             JsonObject(obj.filterKeys { it != "routing_mark" })
         }
-        if (changed) {
-            root["outbounds"] = JsonArray(updated)
+        return JsonArray(updated) to changed
+    }
+
+    private fun stripRoutingMarks(root: LinkedHashMap<String, JsonElement>) {
+        for (section in listOf("outbounds", "endpoints", "http_clients")) {
+            val array = root[section] as? JsonArray ?: continue
+            val (updated, changed) = stripRoutingMarksFromArray(array)
+            if (changed) {
+                root[section] = updated
+            }
+        }
+        val dnsElem = root["dns"] as? JsonObject
+        val dnsServers = dnsElem?.get("servers") as? JsonArray
+        if (dnsElem != null && dnsServers != null) {
+            val (updatedServers, changed) = stripRoutingMarksFromArray(dnsServers)
+            if (changed) {
+                val dnsMap = LinkedHashMap<String, JsonElement>(dnsElem)
+                dnsMap["servers"] = updatedServers
+                root["dns"] = JsonObject(dnsMap)
+            }
         }
     }
 
@@ -704,12 +711,39 @@ object RuntimeTunInjector {
         }
     }
 
-    private fun isLoopbackOrUnspecifiedPrefix(cidr: String): Boolean {
+    private fun isLoopbackAddress(rawAddr: String): Boolean = rawAddr.startsWith("127.") ||
+        rawAddr == "::1" ||
+        rawAddr == "0:0:0:0:0:0:0:1" ||
+        rawAddr.startsWith("::ffff:127.")
+
+    private fun isUnspecifiedIpv4(rawAddr: String): Boolean = rawAddr == "0.0.0.0"
+
+    private fun isUnspecifiedIpv6(rawAddr: String): Boolean = rawAddr == "::" || rawAddr == "::0" || rawAddr == "0:0:0:0:0:0:0:0"
+
+    private fun isInvalidInterfaceOrDnsAddress(cidr: String): Boolean {
         val raw = cidr.substringBefore('/').trim().lowercase()
-        return raw == "0.0.0.0" ||
-            raw == "::" ||
-            raw.startsWith("127.") ||
-            raw == "::1" ||
-            raw.startsWith("::ffff:127.")
+        return isLoopbackAddress(raw) || isUnspecifiedIpv4(raw) || isUnspecifiedIpv6(raw)
+    }
+
+    private fun isInvalidRouteAddress(cidr: String): Boolean {
+        val trimmed = cidr.trim().lowercase()
+        val slash = trimmed.indexOf('/')
+        val raw = if (slash >= 0) trimmed.substring(0, slash).trim() else trimmed
+        if (isLoopbackAddress(raw)) return true
+        val prefix = if (slash >= 0) trimmed.substring(slash + 1).trim().toIntOrNull() else null
+        if (isUnspecifiedIpv4(raw)) return prefix == null || prefix == 32
+        if (isUnspecifiedIpv6(raw)) return prefix == null || prefix == 128
+        return false
+    }
+
+    private fun isInvalidRouteExcludeAddress(cidr: String): Boolean {
+        val trimmed = cidr.trim().lowercase()
+        val slash = trimmed.indexOf('/')
+        val raw = if (slash >= 0) trimmed.substring(0, slash).trim() else trimmed
+        if (isLoopbackAddress(raw)) return true
+        val prefix = if (slash >= 0) trimmed.substring(slash + 1).trim().toIntOrNull() else null
+        if (isUnspecifiedIpv4(raw)) return prefix == null || prefix == 0 || prefix == 32
+        if (isUnspecifiedIpv6(raw)) return prefix == null || prefix == 0 || prefix == 128
+        return false
     }
 }

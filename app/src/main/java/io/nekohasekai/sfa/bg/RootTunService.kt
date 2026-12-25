@@ -81,12 +81,17 @@ class RootTunService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (status.value != Status.Stopped) return START_NOT_STICKY
+        // Reset on every start: a bound Service instance stays alive after stopSelf().
+        stoppedIntentionally = false
         status.value = Status.Starting
         notification.show(lastProfileName, R.string.status_starting)
         registerReceiversIfNeeded()
 
         startJob = serviceScope.launch {
             try {
+                // Ensure DataStore & libbox are initialized on cold start (e.g. Magisk boot script).
+                Settings.dataStore.initialize()
+                Application.application.setupLibbox()
                 lifecycleMutex.withLock {
                     if (!isActive || status.value != Status.Starting) return@withLock
                     // Keep DataStore mode flags aligned even when launched directly (e.g. boot script),

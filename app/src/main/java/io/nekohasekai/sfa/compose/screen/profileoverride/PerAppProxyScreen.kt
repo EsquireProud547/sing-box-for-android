@@ -265,15 +265,35 @@ fun PerAppProxyScreen(
                         val allUserEntries = RootPackageResolver.listAllUserPackages(forceRefresh = true)
                         val secondaryCaches = allUserEntries
                             .filter { it.userId != 0 && it.packageName != context.packageName }
-                            .mapNotNull { entry ->
-                                val base = primaryByPkg[entry.packageName] ?: return@mapNotNull null
-                                PackageCache(
-                                    info = base.info,
-                                    appInfo = base.appInfo,
-                                    applicationLabel = "${base.applicationLabel} (User ${entry.userId})",
-                                    userId = entry.userId,
-                                    explicitUid = entry.uid,
-                                )
+                            .map { entry ->
+                                val base = primaryByPkg[entry.packageName]
+                                if (base != null) {
+                                    PackageCache(
+                                        info = base.info,
+                                        appInfo = base.appInfo,
+                                        applicationLabel = "${base.applicationLabel} (User ${entry.userId})",
+                                        userId = entry.userId,
+                                        explicitUid = entry.uid,
+                                    )
+                                } else {
+                                    val syntheticAppInfo = android.content.pm.ApplicationInfo().apply {
+                                        packageName = entry.packageName
+                                        uid = entry.uid
+                                        flags = android.content.pm.ApplicationInfo.FLAG_INSTALLED
+                                    }
+                                    val syntheticPkgInfo = android.content.pm.PackageInfo().apply {
+                                        packageName = entry.packageName
+                                        applicationInfo = syntheticAppInfo
+                                        requestedPermissions = arrayOf(android.Manifest.permission.INTERNET)
+                                    }
+                                    PackageCache(
+                                        info = syntheticPkgInfo,
+                                        appInfo = syntheticAppInfo,
+                                        applicationLabel = "${entry.packageName} (User ${entry.userId})",
+                                        userId = entry.userId,
+                                        explicitUid = entry.uid,
+                                    )
+                                }
                             }
                         basePackageCaches + secondaryCaches
                     } else {

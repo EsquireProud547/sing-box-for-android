@@ -347,6 +347,9 @@ class BoxService(private val service: Service, private val platformInterface: Pl
                 pfd.close()
                 fileDescriptor = null
             }
+            if (service is VPNService) {
+                VPNService.activeHttpProxy = null
+            }
             DefaultNetworkMonitor.stop()
             closeCommandServer()
             discardPowerReportDraft()
@@ -567,8 +570,9 @@ class BoxService(private val service: Service, private val platformInterface: Pl
         )
         // If the user explicitly runs VPN Service on a profile that lacks a tun inbound,
         // a TUN inbound must be provided or VpnService will have no tunnel fd (0 traffic).
-        val needEnsureTun = fullParams.runMode == ServiceMode.VPN &&
-            runCatching { hasTunInbound(rawContent) }.getOrDefault(false).not()
+        val rawHasTun = fullParams.runMode == ServiceMode.VPN &&
+            runCatching { hasTunInbound(rawContent) }.getOrDefault(false)
+        val needEnsureTun = fullParams.runMode == ServiceMode.VPN && !rawHasTun
 
         // Fast path (upstream default behavior): pass the original profile bytes straight to libbox
         // when the profile already has TUN and no custom overrides / explicit tuning are active.
@@ -578,7 +582,8 @@ class BoxService(private val service: Service, private val platformInterface: Pl
         val tunParams = fullParams.copy(
             autoRedirect = false,
             perAppEnabled = false,
-            ensureTunInbound = needEnsureTun,
+            // Re-check after overrides run: an override may remove or replace the profile's tun inbound.
+            ensureTunInbound = fullParams.runMode == ServiceMode.VPN,
         )
         val result = ConfigCompiler.compile(
             rawConfig = rawContent,

@@ -100,16 +100,22 @@ object RootPackageResolver {
 
     internal fun parsePackageListOutput(lines: List<String>): List<MultiUserPackageEntry> {
         val out = ArrayList<MultiUserPackageEntry>(lines.size)
+        val seen = HashSet<Pair<String, Int>>(lines.size)
         for (line in lines) {
-            // Format: package:com.example uid:10123 or package:com.example uid:1010123
+            // Format: package:com.example uid:10123 or package:com.example uid:10123,1010123
             if (!line.startsWith("package:")) continue
             val uidIdx = line.indexOf(" uid:")
             if (uidIdx < 0) continue
             val pkg = line.substring(8, uidIdx).trim()
-            val uidToken = line.substring(uidIdx + 5).trim().substringBefore(' ').substringBefore(',')
-            val uid = uidToken.toIntOrNull() ?: continue
-            val userId = uid / 100_000
-            out.add(MultiUserPackageEntry(pkg, userId, uid))
+            if (pkg.isEmpty()) continue
+            val uidListToken = line.substring(uidIdx + 5).trim().substringBefore(' ')
+            for (uidPart in uidListToken.split(',')) {
+                val uid = uidPart.trim().toIntOrNull() ?: continue
+                val userId = uid / 100_000
+                if (seen.add(pkg to userId)) {
+                    out.add(MultiUserPackageEntry(pkg, userId, uid))
+                }
+            }
         }
         return out
     }

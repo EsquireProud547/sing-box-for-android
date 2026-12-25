@@ -169,4 +169,61 @@ class ProfileMergerTest {
         val deep = outer["rules"]!!.jsonArray[1].jsonObject["rules"]!!.jsonArray[0].jsonObject
         assertEquals("[S1] nodeA", deep["outbound"]!!.jsonPrimitive.content)
     }
+
+    @Test
+    fun `merge avoids empty selector, deduplicates nested key order, and remaps parameterized outbound refs`() {
+        val builtInOnly1 = """{"outbounds":[{"type":"direct","tag":"direct"}]}"""
+        val builtInOnly2 = """{"outbounds":[{"type":"block","tag":"block"}]}"""
+        val mergedBuiltIn = YamlJsonCodec.parseConfigToJsonObject(
+            ProfileMerger.merge(listOf("A" to builtInOnly1, "B" to builtInOnly2)),
+        )
+        val builtInSelector = mergedBuiltIn["outbounds"]!!.jsonArray[0].jsonObject
+        assertEquals("selector", builtInSelector["type"]!!.jsonPrimitive.content)
+        assertEquals(listOf("direct"), builtInSelector["outbounds"]!!.jsonArray.map { it.jsonPrimitive.content })
+
+        val p1 = """
+            {
+              "outbounds": [
+                {
+                  "type": "trojan",
+                  "tag": "nodeA",
+                  "server": "1.1.1.1",
+                  "server_port": 443,
+                  "tls": { "enabled": true, "server_name": "example.com" }
+                }
+              ],
+              "route": {
+                "final": { "tag": "nodeA", "peer": "p1" },
+                "rules": [
+                  { "domain": ["a.com"], "outbound": { "tag": "nodeA", "exit_node": "e1" } }
+                ]
+              }
+            }
+        """.trimIndent()
+        val p2 = """
+            {
+              "outbounds": [
+                {
+                  "type": "trojan",
+                  "tag": "dupA",
+                  "server": "1.1.1.1",
+                  "server_port": 443,
+                  "tls": { "server_name": "example.com", "enabled": true }
+                }
+              ]
+            }
+        """.trimIndent()
+        val merged = YamlJsonCodec.parseConfigToJsonObject(
+            ProfileMerger.merge(listOf("S1" to p1, "S2" to p2), addPrefix = true, deduplicate = true),
+        )
+        val outbounds = merged["outbounds"]!!.jsonArray
+        assertEquals(2, outbounds.size) // selector + deduplicated [S1] nodeA
+        val route = merged["route"]!!.jsonObject
+        assertEquals("[S1] nodeA", route["final"]!!.jsonObject["tag"]!!.jsonPrimitive.content)
+        assertEquals("p1", route["final"]!!.jsonObject["peer"]!!.jsonPrimitive.content)
+        assertEquals(
+            "[S1] nodeA",
+            route["rules"]!!.jsonArray[0].jsonObject["outbound"]!!.jsonObject["tag"]!!.jsonPrimitive.content,
+        )
+    }
 }

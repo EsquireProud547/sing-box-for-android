@@ -117,16 +117,19 @@ object ProfileMerger {
 
         // Rebuild base group outbounds (selector / urltest) with merged node tags
         if (existingGroups.isEmpty()) {
-            mergedOutbounds.add(
-                0,
-                JsonObject(
-                    mapOf(
-                        "type" to JsonPrimitive("selector"),
-                        "tag" to JsonPrimitive("proxy"),
-                        "outbounds" to JsonArray(keptNodeTags.map { JsonPrimitive(it) }),
+            val selectorMembers = if (keptNodeTags.isNotEmpty()) keptNodeTags else builtInTags.toList()
+            if (selectorMembers.isNotEmpty()) {
+                mergedOutbounds.add(
+                    0,
+                    JsonObject(
+                        mapOf(
+                            "type" to JsonPrimitive("selector"),
+                            "tag" to JsonPrimitive("proxy"),
+                            "outbounds" to JsonArray(selectorMembers.map { JsonPrimitive(it) }),
+                        ),
                     ),
-                ),
-            )
+                )
+            }
         } else {
             val rebuiltGroups = existingGroups.map { grp ->
                 val grpMap = LinkedHashMap<String, JsonElement>(grp)
@@ -166,6 +169,28 @@ object ProfileMerger {
         return YamlJsonCodec.prettyJson(JsonObject(base))
     }
 
+    private fun remapOutboundRef(
+        elem: JsonElement?,
+        renameMap: Map<String, String>,
+    ): JsonElement? {
+        when (elem) {
+            is JsonPrimitive -> {
+                val oldTag = elem.contentOrNull ?: return null
+                val newTag = renameMap[oldTag] ?: return null
+                return if (newTag != oldTag) JsonPrimitive(newTag) else null
+            }
+            is JsonObject -> {
+                val oldTag = (elem["tag"] as? JsonPrimitive)?.contentOrNull ?: return null
+                val newTag = renameMap[oldTag] ?: return null
+                if (newTag == oldTag) return null
+                val updated = LinkedHashMap<String, JsonElement>(elem)
+                updated["tag"] = JsonPrimitive(newTag)
+                return JsonObject(updated)
+            }
+            else -> return null
+        }
+    }
+
     private fun remapRuleOutbounds(
         rules: JsonArray,
         renameMap: Map<String, String>,
@@ -174,11 +199,10 @@ object ProfileMerger {
         val updated = rules.map { elem ->
             val obj = elem as? JsonObject ?: return@map elem
             var map: MutableMap<String, JsonElement>? = null
-            val oldOut = (obj["outbound"] as? JsonPrimitive)?.contentOrNull
-            val newOut = oldOut?.let { renameMap[it] }
-            if (newOut != null && newOut != oldOut) {
+            val remappedOut = remapOutboundRef(obj["outbound"], renameMap)
+            if (remappedOut != null) {
                 map = LinkedHashMap(obj)
-                map["outbound"] = JsonPrimitive(newOut)
+                map["outbound"] = remappedOut
             }
             // Logical / nested rules carry child rules under "rules".
             val childRules = obj["rules"] as? JsonArray
@@ -207,10 +231,9 @@ object ProfileMerger {
         if (routeElem != null) {
             val routeMap = LinkedHashMap<String, JsonElement>(routeElem)
             var routeChanged = false
-            val oldFinal = (routeMap["final"] as? JsonPrimitive)?.contentOrNull
-            val newFinal = oldFinal?.let { renameMap[it] }
-            if (newFinal != null && newFinal != oldFinal) {
-                routeMap["final"] = JsonPrimitive(newFinal)
+            val remappedFinal = remapOutboundRef(routeMap["final"], renameMap)
+            if (remappedFinal != null) {
+                routeMap["final"] = remappedFinal
                 routeChanged = true
             }
             val rules = routeMap["rules"] as? JsonArray
@@ -226,12 +249,11 @@ object ProfileMerger {
                 var rsChanged = false
                 val updatedRs = ruleSets.map { elem ->
                     val obj = elem as? JsonObject ?: return@map elem
-                    val oldDetour = (obj["download_detour"] as? JsonPrimitive)?.contentOrNull
-                    val newDetour = oldDetour?.let { renameMap[it] }
-                    if (newDetour != null && newDetour != oldDetour) {
+                    val remappedDetour = remapOutboundRef(obj["download_detour"], renameMap)
+                    if (remappedDetour != null) {
                         rsChanged = true
                         val map = LinkedHashMap<String, JsonElement>(obj)
-                        map["download_detour"] = JsonPrimitive(newDetour)
+                        map["download_detour"] = remappedDetour
                         JsonObject(map)
                     } else {
                         elem
@@ -253,12 +275,11 @@ object ProfileMerger {
                 var serversChanged = false
                 val updatedServers = servers.map { elem ->
                     val obj = elem as? JsonObject ?: return@map elem
-                    val oldDetour = (obj["detour"] as? JsonPrimitive)?.contentOrNull
-                    val newDetour = oldDetour?.let { renameMap[it] }
-                    if (newDetour != null && newDetour != oldDetour) {
+                    val remappedDetour = remapOutboundRef(obj["detour"], renameMap)
+                    if (remappedDetour != null) {
                         serversChanged = true
                         val map = LinkedHashMap<String, JsonElement>(obj)
-                        map["detour"] = JsonPrimitive(newDetour)
+                        map["detour"] = remappedDetour
                         JsonObject(map)
                     } else {
                         elem
@@ -273,10 +294,16 @@ object ProfileMerger {
         }
     }
 
+    private fun canonicalizeJson(element: JsonElement): JsonElement = when (element) {
+        is JsonObject -> JsonObject(element.toSortedMap().mapValues { canonicalizeJson(it.value) })
+        is JsonArray -> JsonArray(element.map { canonicalizeJson(it) })
+        else -> element
+    }
+
     private fun fingerprint(outbound: JsonObject): String {
         val normalized = LinkedHashMap<String, JsonElement>(outbound)
         normalized.remove("tag")
-        val canonical = JsonObject(normalized.toSortedMap()).toString()
+        val canonical = canonicalizeJson(JsonObject(normalized)).toString()
         val digest = MessageDigest.getInstance("SHA-256").digest(canonical.toByteArray())
         return digest.joinToString("") { "%02x".format(it) }
     }

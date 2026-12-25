@@ -689,4 +689,93 @@ class RuntimeTunInjectorTest {
         assertTrue(RuntimeTunParams(stack = "system").hasNonDefaultTuning())
         assertTrue(RuntimeTunParams(ipv6Enabled = false).hasNonDefaultTuning())
     }
+
+    @Test
+    fun `route_address keeps valid default and split prefixes while stripping loopback and host-unspecified`() {
+        val cfg = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            {
+              "inbounds": [
+                {
+                  "type": "tun",
+                  "tag": "tun-in",
+                  "address": ["172.19.0.1/30", "fdfe:dcba:9876::1/126"],
+                  "route_address": ["0.0.0.0/0", "0.0.0.0/1", "128.0.0.0/1", "::/0", "::/1", "0.0.0.0/32", "::/128", "127.0.0.0/8"],
+                  "route_exclude_address": ["0.0.0.0/8", "0.0.0.0/0", "::/0", "0.0.0.0/32", "127.0.0.0/8", "192.168.0.0/16"],
+                  "auto_route": true
+                }
+              ]
+            }
+            """.trimIndent(),
+        )
+        for (mode in listOf(ServiceMode.VPN, ServiceMode.ROOT_TUN)) {
+            val out = RuntimeTunInjector.inject(cfg, RuntimeTunParams(runMode = mode))
+            val tun = out["inbounds"]!!.jsonArray[0].jsonObject
+            assertEquals(
+                listOf("0.0.0.0/0", "0.0.0.0/1", "128.0.0.0/1", "::/0", "::/1"),
+                tun["route_address"]!!.jsonArray.map { it.jsonPrimitive.content },
+            )
+            assertEquals(
+                listOf("0.0.0.0/8", "192.168.0.0/16"),
+                tun["route_exclude_address"]!!.jsonArray.map { it.jsonPrimitive.content },
+            )
+        }
+    }
+
+    @Test
+    fun `ROOT_TUN strips stale uid ranges on per-app and strips routing_mark across all dialer sections`() {
+        val cfg = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            {
+              "inbounds": [
+                {
+                  "type": "tun",
+                  "tag": "tun-in",
+                  "address": ["172.19.0.1/30"],
+                  "include_uid_range": ["10000:19999"],
+                  "exclude_uid_range": ["20000:29999"],
+                  "include_android_user": [0, 10]
+                }
+              ],
+              "endpoints": [
+                { "type": "wireguard", "tag": "wg-ep", "routing_mark": 1234 }
+              ],
+              "outbounds": [
+                { "type": "direct", "tag": "direct", "routing_mark": 5678 }
+              ],
+              "dns": {
+                "servers": [
+                  { "type": "udp", "tag": "remote", "server": "1.1.1.1", "routing_mark": 999 }
+                ]
+              },
+              "http_clients": [
+                { "tag": "hc", "routing_mark": 777 }
+              ],
+              "route": {
+                "default_mark": 111
+              }
+            }
+            """.trimIndent(),
+        )
+        val out = RuntimeTunInjector.inject(
+            cfg,
+            RuntimeTunParams(
+                runMode = ServiceMode.ROOT_TUN,
+                autoRedirect = true,
+                perAppEnabled = true,
+                perAppMode = RuntimeTunParams.PER_APP_EXCLUDE,
+                resolvedUids = listOf(10200),
+                myUid = 10100,
+            ),
+        )
+        val tun = out["inbounds"]!!.jsonArray[0].jsonObject
+        assertNull(tun["include_uid_range"])
+        assertNull(tun["exclude_uid_range"])
+        assertNull(tun["include_android_user"])
+        assertNull(out["route"]!!.jsonObject["default_mark"])
+        assertNull(out["outbounds"]!!.jsonArray[0].jsonObject["routing_mark"])
+        assertNull(out["endpoints"]!!.jsonArray[0].jsonObject["routing_mark"])
+        assertNull(out["dns"]!!.jsonObject["servers"]!!.jsonArray[0].jsonObject["routing_mark"])
+        assertNull(out["http_clients"]!!.jsonArray[0].jsonObject["routing_mark"])
+    }
 }

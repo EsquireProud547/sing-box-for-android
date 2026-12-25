@@ -3,6 +3,8 @@ package io.nekohasekai.sfa.utils
 import io.nekohasekai.libbox.newHTTPClient
 import io.nekohasekai.libbox.version
 import io.nekohasekai.sfa.Application
+import io.nekohasekai.sfa.bg.VPNService
+import io.nekohasekai.sfa.constant.ServiceMode
 import io.nekohasekai.sfa.database.ProfileManager
 import io.nekohasekai.sfa.database.Settings
 import io.nekohasekai.sfa.override.YamlJsonCodec
@@ -77,6 +79,13 @@ class HTTPClient : Closeable {
         private fun resolveLocalProxyEndpoint(explicitPort: Int?): Pair<String, Int> {
             if (explicitPort != null && explicitPort in 1..65535) {
                 return "127.0.0.1" to explicitPort
+            }
+            if (Settings.serviceMode == ServiceMode.VPN) {
+                VPNService.activeHttpProxy?.let { (host, port) ->
+                    if (host.isNotBlank() && port in 1..65535) {
+                        return host to port
+                    }
+                }
             }
             val candidateFiles = buildList {
                 add(File(Application.application.filesDir, "runtime-root.json"))

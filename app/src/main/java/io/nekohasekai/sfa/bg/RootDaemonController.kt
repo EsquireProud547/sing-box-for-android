@@ -77,6 +77,11 @@ object RootDaemonController {
         applyCommandSocketPath(alive && commandSockFile().exists())
     }
 
+    /** Restore default libbox command socket path (<filesDir>/command.sock). */
+    fun clearCommandSocketPathOverride() {
+        applyCommandSocketPath(false)
+    }
+
     private fun readState(): DaemonState? {
         val file = stateFile()
         if (!file.exists()) return null
@@ -372,7 +377,10 @@ object RootDaemonController {
 
     private fun runResidualCleanupShell(includeSharedSingTun: Boolean = true) {
         val rulesPath = shellQuote(dnsRulesFile().absolutePath)
-        val legacyRulesPath = shellQuote(File(filesDir(), DNS_RULES_FILE_NAME).absolutePath)
+        val rulesTmpPath = shellQuote("${dnsRulesFile().absolutePath}.tmp")
+        val legacyRulesFile = File(filesDir(), DNS_RULES_FILE_NAME)
+        val legacyRulesPath = shellQuote(legacyRulesFile.absolutePath)
+        val legacyRulesTmpPath = shellQuote("${legacyRulesFile.absolutePath}.tmp")
         val legacyPrioPath = shellQuote(File(filesDir(), "root-tun-dns.prio").absolutePath)
         val sharedCleanScript = if (includeSharedSingTun) {
             """
@@ -410,14 +418,17 @@ object RootDaemonController {
             clean_singtun_iptables() {
               bin="${'$'}1"
               for tbl in nat mangle filter; do
-                "${'$'}bin" -w 2 -t "${'$'}tbl" -S 2>/dev/null | awk '/^-A / && /-j sing-box( |${'$'})/ {print}' | while IFS= read -r line; do
+                "${'$'}bin" -w 2 -t "${'$'}tbl" -S 2>/dev/null | awk '/^-A / && /-j sing-box(-[A-Za-z0-9_.-]+)?( |${'$'})/ {print}' | while IFS= read -r line; do
                   set -- ${'$'}line
                   hk="${'$'}2"
                   shift 2
                   "${'$'}bin" -w 2 -t "${'$'}tbl" -D "${'$'}hk" "${'$'}@" >/dev/null 2>&1 || true
                 done
-                "${'$'}bin" -w 2 -t "${'$'}tbl" -S 2>/dev/null | awk '${'$'}1 == "-N" && (${'$'}2 == "sing-box" || ${'$'}2 ~ /^sing-box-/) {print ${'$'}2}' | while IFS= read -r ch; do
+                chains=${'$'}("${'$'}bin" -w 2 -t "${'$'}tbl" -S 2>/dev/null | awk '${'$'}1 == "-N" && (${'$'}2 == "sing-box" || ${'$'}2 ~ /^sing-box-/) {print ${'$'}2}')
+                for ch in ${'$'}chains; do
                   "${'$'}bin" -w 2 -t "${'$'}tbl" -F "${'$'}ch" >/dev/null 2>&1 || true
+                done
+                for ch in ${'$'}chains; do
                   "${'$'}bin" -w 2 -t "${'$'}tbl" -X "${'$'}ch" >/dev/null 2>&1 || true
                 done
               done
@@ -437,7 +448,7 @@ object RootDaemonController {
             }
             cleanup_rules_file $rulesPath
             cleanup_rules_file $legacyRulesPath
-            rm -f "${'$'}{rulesPath}.tmp" "${'$'}{legacyRulesPath}.tmp" $legacyPrioPath
+            rm -f $rulesTmpPath $legacyRulesTmpPath $legacyPrioPath
             $sharedCleanScript
             ndc resolver flushdefaultif >/dev/null 2>&1 || true
         """.trimIndent()
