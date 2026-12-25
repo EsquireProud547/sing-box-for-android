@@ -37,7 +37,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -46,6 +45,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
 import io.nekohasekai.sfa.R
+import io.nekohasekai.sfa.bg.ServiceTransitions
 import io.nekohasekai.sfa.compose.base.UiEvent
 import io.nekohasekai.sfa.compose.base.rememberApplyServiceChangeNotifier
 import io.nekohasekai.sfa.compose.topbar.LocalScaffoldPadding
@@ -63,7 +63,6 @@ fun NetworkTuningScreen(
     navController: NavController,
     serviceStatus: Status = Status.Stopped,
 ) {
-    val scope = rememberCoroutineScope()
     val notifyApplyChange = rememberApplyServiceChangeNotifier(serviceStatus)
     val isRootTun = Settings.runMode == ServiceMode.ROOT_TUN
 
@@ -96,7 +95,7 @@ fun NetworkTuningScreen(
     var activeOptionDialog by remember { mutableStateOf<OptionDialogSpec?>(null) }
 
     fun saveAndReload(block: () -> Unit) {
-        scope.launch(Dispatchers.IO) {
+        ServiceTransitions.scope.launch {
             block()
             withContext(Dispatchers.Main) {
                 notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload)

@@ -262,4 +262,41 @@ class DeclarativePatcherTest {
         val mergedNull = DeclarativePatcher.applyPatch(base, patchNullTag)
         assertEquals(1, mergedNull["items"]!!.jsonArray.size)
     }
+
+    @Test
+    fun `modifiers inside newly created nested objects and newly added tagged items are evaluated`() {
+        val base = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            {
+              "inbounds": [],
+              "outbounds": [{ "type": "direct", "tag": "direct" }]
+            }
+            """.trimIndent(),
+        )
+        val patch = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            route:
+              rules+:
+                - domain_suffix: example.com
+                  outbound: direct
+              -unused_key: true
+            outbounds:
+              - tag: new-out
+                type: socks
+                server!: 127.0.0.1
+            """.trimIndent(),
+        )
+        val result = DeclarativePatcher.applyPatch(base, patch)
+        val route = result["route"]!!.jsonObject
+        assertNull(route["rules+"])
+        assertNull(route["-unused_key"])
+        val rules = route["rules"]!!.jsonArray
+        assertEquals(1, rules.size)
+        assertEquals("example.com", rules[0].jsonObject["domain_suffix"]!!.jsonPrimitive.content)
+
+        val newOut = result["outbounds"]!!.jsonArray[1].jsonObject
+        assertEquals("new-out", newOut["tag"]!!.jsonPrimitive.content)
+        assertNull(newOut["server!"])
+        assertEquals("127.0.0.1", newOut["server"]!!.jsonPrimitive.content)
+    }
 }

@@ -88,6 +88,7 @@ import io.nekohasekai.sfa.ktx.shareProfile
 import io.nekohasekai.sfa.ktx.shareProfileAsJson
 import io.nekohasekai.sfa.ktx.writeTextAtomically
 import io.nekohasekai.sfa.override.ProfileMerger
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -730,7 +731,7 @@ fun ProfilesCard(
                         showMergeDialog = false
                         val appContext = context.applicationContext
                         ServiceTransitions.scope.launch {
-                            runCatching {
+                            try {
                                 val inputs = toMerge.map { it.name to File(it.typed.path).readText() }
                                 val mergedJson = ProfileMerger.merge(inputs, addPrefix = addPrefix, deduplicate = deduplicate)
                                 checkConfig(mergedJson)
@@ -738,7 +739,7 @@ fun ProfilesCard(
                                 val configDir = File(appContext.filesDir, "configs").apply { mkdirs() }
                                 val outFile = File(configDir, "config_$nextId.json")
                                 outFile.writeTextAtomically(mergedJson)
-                                try {
+                                val created = try {
                                     val newProfile = Profile(
                                         userOrder = ProfileManager.nextOrder(),
                                         name = mergedName.trim(),
@@ -752,7 +753,12 @@ fun ProfilesCard(
                                     runCatching { outFile.delete() }
                                     throw e
                                 }
-                            }.onFailure { err ->
+                                withContext(Dispatchers.Main) {
+                                    onProfileSelected(created.id)
+                                }
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (err: Throwable) {
                                 withContext(Dispatchers.Main) {
                                     runCatching { context.errorDialogBuilder(err).show() }
                                         .onFailure {

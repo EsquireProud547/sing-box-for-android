@@ -49,7 +49,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -103,7 +102,6 @@ fun ServiceSettingsScreen(
     }
 
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     var isBatteryOptimizationIgnored by remember { mutableStateOf(false) }
     var allowBypass by remember { mutableStateOf(Settings.allowBypass) }
     var runMode by remember { mutableStateOf(Settings.runMode) }
@@ -140,9 +138,11 @@ fun ServiceSettingsScreen(
             ActivityResultContracts.StartActivityForResult(),
         ) { result ->
             if (result.resultCode == Activity.RESULT_OK) {
-                scope.launch {
-                    withContext(Dispatchers.IO) { Settings.startedByUser = true }
-                    BoxService.start()
+                ServiceTransitions.scope.launch {
+                    Settings.startedByUser = true
+                    withContext(Dispatchers.Main) {
+                        BoxService.start()
+                    }
                 }
             } else {
                 Toast.makeText(context, R.string.error_missing_vpn_permission, Toast.LENGTH_SHORT).show()
@@ -408,7 +408,7 @@ fun ServiceSettingsScreen(
                             checked = tunIpv6,
                             onCheckedChange = { checked ->
                                 tunIpv6 = checked
-                                scope.launch(Dispatchers.IO) {
+                                ServiceTransitions.scope.launch {
                                     Settings.tunIpv6Enabled = checked
                                     withContext(Dispatchers.Main) { notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload) }
                                 }
@@ -425,7 +425,7 @@ fun ServiceSettingsScreen(
                             checked = tunStrictRoute,
                             onCheckedChange = { checked ->
                                 tunStrictRoute = checked
-                                scope.launch(Dispatchers.IO) {
+                                ServiceTransitions.scope.launch {
                                     Settings.tunStrictRoute = checked
                                     withContext(Dispatchers.Main) { notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload) }
                                 }
@@ -442,7 +442,7 @@ fun ServiceSettingsScreen(
                             checked = tunBypassPrivate,
                             onCheckedChange = { checked ->
                                 tunBypassPrivate = checked
-                                scope.launch(Dispatchers.IO) {
+                                ServiceTransitions.scope.launch {
                                     Settings.tunBypassPrivateNetwork = checked
                                     withContext(Dispatchers.Main) { notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload) }
                                 }
@@ -491,7 +491,7 @@ fun ServiceSettingsScreen(
                                 checked = tunAutoRedirect,
                                 onCheckedChange = { checked ->
                                     tunAutoRedirect = checked
-                                    scope.launch(Dispatchers.IO) {
+                                    ServiceTransitions.scope.launch {
                                         Settings.tunAutoRedirect = checked
                                         withContext(Dispatchers.Main) { notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload) }
                                     }
@@ -509,7 +509,7 @@ fun ServiceSettingsScreen(
                                 enabled = tunAutoRedirect,
                                 onCheckedChange = { checked ->
                                     tunRootBypassDirect = checked
-                                    scope.launch(Dispatchers.IO) {
+                                    ServiceTransitions.scope.launch {
                                         Settings.tunRootBypassDirect = checked
                                         withContext(Dispatchers.Main) { notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload) }
                                     }
@@ -527,7 +527,7 @@ fun ServiceSettingsScreen(
                                 enabled = tunStack != "system",
                                 onCheckedChange = { checked ->
                                     tunMultiQueue = checked
-                                    scope.launch(Dispatchers.IO) {
+                                    ServiceTransitions.scope.launch {
                                         Settings.tunMultiQueue = checked
                                         withContext(Dispatchers.Main) { notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload) }
                                     }
@@ -544,7 +544,7 @@ fun ServiceSettingsScreen(
                                 checked = tunOverrideVpn,
                                 onCheckedChange = { checked ->
                                     tunOverrideVpn = checked
-                                    scope.launch(Dispatchers.IO) {
+                                    ServiceTransitions.scope.launch {
                                         Settings.tunOverrideAndroidVpn = checked
                                         withContext(Dispatchers.Main) { notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload) }
                                     }
@@ -675,7 +675,7 @@ fun ServiceSettingsScreen(
                         checked = allowBypass,
                         onCheckedChange = { checked ->
                             allowBypass = checked
-                            scope.launch(Dispatchers.IO) {
+                            ServiceTransitions.scope.launch {
                                 Settings.allowBypass = checked
                                 withContext(Dispatchers.Main) {
                                     notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload)
@@ -715,7 +715,7 @@ fun ServiceSettingsScreen(
                             modifier = Modifier.clickable {
                                 tunStack = value
                                 showStackDialog = false
-                                scope.launch(Dispatchers.IO) {
+                                ServiceTransitions.scope.launch {
                                     Settings.tunStack = value
                                     withContext(Dispatchers.Main) { notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload) }
                                 }
@@ -793,7 +793,7 @@ fun ServiceSettingsScreen(
                         }
                         tunMtu = parsed
                         showMtuDialog = false
-                        scope.launch(Dispatchers.IO) {
+                        ServiceTransitions.scope.launch {
                             Settings.tunMtu = parsed
                             withContext(Dispatchers.Main) { notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload) }
                         }
@@ -829,7 +829,7 @@ fun ServiceSettingsScreen(
                         val set = input.split(",").map { it.trim() }.filter { it.isNotEmpty() }.toSet()
                         tunSharedInterfaces = set.joinToString(", ")
                         showSharedIfacesDialog = false
-                        scope.launch(Dispatchers.IO) {
+                        ServiceTransitions.scope.launch {
                             Settings.tunSharedInterfaces = set
                             withContext(Dispatchers.Main) { notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload) }
                         }
@@ -865,7 +865,7 @@ fun ServiceSettingsScreen(
                         val set = input.split(",").map { it.trim() }.filter { it.isNotEmpty() }.toSet()
                         tunBypassRuleSets = set.joinToString(", ")
                         showBypassRuleSetsDialog = false
-                        scope.launch(Dispatchers.IO) {
+                        ServiceTransitions.scope.launch {
                             Settings.tunBypassRuleSetTags = set
                             withContext(Dispatchers.Main) { notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload) }
                         }

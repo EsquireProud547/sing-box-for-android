@@ -1039,4 +1039,75 @@ class RuntimeTunInjectorTest {
         assertEquals(inboundTags.size, inboundTags.distinct().size)
         assertEquals("narabox-mixed-in-2", inboundTags.last())
     }
+
+    @Test
+    fun `auto_redirect strips routing_mark from reality and shadowtls inbound handshakes`() {
+        val cfg = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            {
+              "inbounds": [
+                {
+                  "type": "vless",
+                  "tag": "vless-in",
+                  "tls": {
+                    "enabled": true,
+                    "reality": {
+                      "enabled": true,
+                      "handshake": { "server": "example.com", "server_port": 443, "routing_mark": 256 }
+                    }
+                  }
+                },
+                {
+                  "type": "shadowtls",
+                  "tag": "stls-in",
+                  "handshake": { "server": "example.com", "server_port": 443, "routing_mark": 512 },
+                  "handshake_for_server_name": {
+                    "a.example.com": { "server": "a.example.com", "server_port": 443, "routing_mark": 768 }
+                  }
+                }
+              ],
+              "outbounds": [{ "type": "direct", "tag": "direct" }]
+            }
+            """.trimIndent(),
+        )
+        val out = RuntimeTunInjector.inject(
+            cfg,
+            RuntimeTunParams(
+                runMode = ServiceMode.ROOT_TUN,
+                autoRedirect = true,
+                myUid = 10100,
+            ),
+        )
+        val inbounds = out["inbounds"]!!.jsonArray
+        val vless = inbounds.first { it.jsonObject["tag"]?.jsonPrimitive?.content == "vless-in" }.jsonObject
+        val realityHs = vless["tls"]!!.jsonObject["reality"]!!.jsonObject["handshake"]!!.jsonObject
+        assertNull(realityHs["routing_mark"])
+
+        val stls = inbounds.first { it.jsonObject["tag"]?.jsonPrimitive?.content == "stls-in" }.jsonObject
+        assertNull(stls["handshake"]!!.jsonObject["routing_mark"])
+        assertNull(stls["handshake_for_server_name"]!!.jsonObject["a.example.com"]!!.jsonObject["routing_mark"])
+    }
+
+    @Test
+    fun `vpn appendHttpProxy does not inject mixed inbound when no tun exists and ensureTunInbound is false`() {
+        val cfg = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            {
+              "inbounds": [{ "type": "socks", "tag": "socks-in", "listen": "127.0.0.1", "listen_port": 1080 }],
+              "outbounds": [{ "type": "direct", "tag": "direct" }]
+            }
+            """.trimIndent(),
+        )
+        val out = RuntimeTunInjector.inject(
+            cfg,
+            RuntimeTunParams(
+                runMode = ServiceMode.VPN,
+                ensureTunInbound = false,
+                appendHttpProxy = true,
+            ),
+        )
+        val inbounds = out["inbounds"]!!.jsonArray
+        assertEquals(1, inbounds.size)
+        assertEquals("socks-in", inbounds[0].jsonObject["tag"]!!.jsonPrimitive.content)
+    }
 }

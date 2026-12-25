@@ -82,8 +82,10 @@ object DeclarativePatcher {
     }
 
     private fun mergeValue(existing: JsonElement?, patchValue: JsonElement): JsonElement {
-        if (existing is JsonObject && patchValue is JsonObject) {
-            return applyPatch(existing, patchValue)
+        if (patchValue is JsonObject) {
+            // Always run applyPatch so key modifiers (+, -, !, -force, -start, -end) are evaluated
+            // even when creating a brand new nested object where existing is null or non-object.
+            return applyPatch(existing as? JsonObject ?: JsonObject(emptyMap()), patchValue)
         }
         if (patchValue is JsonArray && shouldMergeByTag(patchValue)) {
             return mergeTagKeyedArray(existing as? JsonArray ?: JsonArray(emptyList()), patchValue)
@@ -116,9 +118,10 @@ object DeclarativePatcher {
                 continue
             }
             if (obj.containsKey("_delete") || obj.containsKey("_replace")) {
-                cleanedPatchItems.add(JsonObject(obj.filterKeys { it != "_delete" && it != "_replace" }))
+                val stripped = JsonObject(obj.filterKeys { it != "_delete" && it != "_replace" })
+                cleanedPatchItems.add(applyPatch(JsonObject(emptyMap()), stripped))
             } else {
-                cleanedPatchItems.add(obj)
+                cleanedPatchItems.add(applyPatch(JsonObject(emptyMap()), obj))
             }
         }
         // Patch items win on tag collisions so prepending/appending cannot create duplicate tags.
@@ -152,13 +155,14 @@ object DeclarativePatcher {
                     if (idx >= 0) merged.removeAt(idx)
                 }
                 isReplace -> {
-                    if (idx >= 0) merged[idx] = cleanedPatch else merged.add(cleanedPatch)
+                    val normalized = applyPatch(JsonObject(emptyMap()), cleanedPatch)
+                    if (idx >= 0) merged[idx] = normalized else merged.add(normalized)
                 }
                 idx >= 0 -> {
                     val baseObj = merged[idx] as? JsonObject
-                    merged[idx] = if (baseObj != null) applyPatch(baseObj, cleanedPatch) else cleanedPatch
+                    merged[idx] = applyPatch(baseObj ?: JsonObject(emptyMap()), cleanedPatch)
                 }
-                else -> merged.add(cleanedPatch)
+                else -> merged.add(applyPatch(JsonObject(emptyMap()), cleanedPatch))
             }
         }
         return JsonArray(merged)

@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
 import io.nekohasekai.sfa.database.OverrideItem
+import io.nekohasekai.sfa.override.YamlJsonCodec
 import java.net.URI
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
@@ -61,6 +62,10 @@ internal fun detectOverrideType(sourceHint: String?, content: String): String {
         return OverrideItem.TYPE_JS
     }
     if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
+        return OverrideItem.TYPE_JSON
+    }
+    val jsoncStripped = YamlJsonCodec.stripJsonCommentsAndTrailingCommas(trimmed).trim()
+    if (jsoncStripped.startsWith("{") && jsoncStripped.endsWith("}")) {
         return OverrideItem.TYPE_JSON
     }
     if (

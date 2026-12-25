@@ -83,6 +83,7 @@ import com.android.tools.smali.dexlib2.dexbacked.DexBackedDexFile
 import io.nekohasekai.sfa.Application
 import io.nekohasekai.sfa.R
 import io.nekohasekai.sfa.bg.RootPackageResolver
+import io.nekohasekai.sfa.bg.ServiceTransitions
 import io.nekohasekai.sfa.compose.base.UiEvent
 import io.nekohasekai.sfa.compose.base.rememberApplyServiceChangeNotifier
 import io.nekohasekai.sfa.compose.shared.AppSelectionCard
@@ -190,11 +191,11 @@ fun PerAppProxyScreen(
     fun saveSelectedApplications(newUids: Set<Int>) {
         val packageList = buildPackageList(newUids) + preservedSecondarySpecs
         missingSelectedSpecs = emptyList()
-        coroutineScope.launch {
-            withContext(Dispatchers.IO) {
-                Settings.perAppProxyList = packageList
+        ServiceTransitions.scope.launch {
+            Settings.perAppProxyList = packageList
+            withContext(Dispatchers.Main) {
+                notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload)
             }
-            notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload)
         }
     }
 
@@ -405,11 +406,11 @@ fun PerAppProxyScreen(
                     hideDisabledApps = hideDisabledApps,
                     onModeChange = { mode ->
                         proxyMode = mode
-                        coroutineScope.launch {
-                            withContext(Dispatchers.IO) {
-                                Settings.perAppProxyMode = mode
+                        ServiceTransitions.scope.launch {
+                            Settings.perAppProxyMode = mode
+                            withContext(Dispatchers.Main) {
+                                notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload)
                             }
-                            notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload)
                         }
                     },
                     onSortModeChange = { mode ->
@@ -440,10 +441,8 @@ fun PerAppProxyScreen(
                         postSaveSelectedApplications(emptySet())
                     },
                     onImport = {
-                        val packageNames =
-                            clipboardText?.split("\n")?.distinct()
-                                ?.takeIf { it.isNotEmpty() && it[0].isNotEmpty() }
-                        if (packageNames.isNullOrEmpty()) {
+                        val importedSpecs = parseClipboardPackageSpecs(clipboardText)
+                        if (importedSpecs.isEmpty()) {
                             Toast.makeText(
                                 context,
                                 R.string.toast_clipboard_empty,
@@ -452,7 +451,13 @@ fun PerAppProxyScreen(
                         } else {
                             val newSelected =
                                 packages.mapNotNull { packageCache ->
-                                    if (packageNames.contains(packageCache.packageName)) {
+                                    if (matchImportedPackageSpec(
+                                            spec = packageCache.spec,
+                                            packageName = packageCache.packageName,
+                                            userId = packageCache.userId,
+                                            importedSpecs = importedSpecs,
+                                        )
+                                    ) {
                                         packageCache.uid
                                     } else {
                                         null
@@ -467,14 +472,15 @@ fun PerAppProxyScreen(
                         }
                     },
                     onExport = {
-                        val packageList =
+                        val selectedSpecs =
                             packages.mapNotNull { packageCache ->
                                 if (selectedUids.contains(packageCache.uid)) {
-                                    packageCache.packageName
+                                    packageCache.spec
                                 } else {
                                     null
                                 }
                             }
+                        val packageList = buildExportPackageSpecs(selectedSpecs, preservedSecondarySpecs)
                         clipboardText = packageList.joinToString("\n")
                         Toast.makeText(
                             context,
@@ -1524,3 +1530,22 @@ object PerAppProxyScanner {
         return false
     }
 }
+
+internal fun parseClipboardPackageSpecs(raw: String?): Set<String> = raw
+    ?.lineSequence()
+    ?.map { it.trim() }
+    ?.filter { it.isNotEmpty() }
+    ?.toSet()
+    .orEmpty()
+
+internal fun matchImportedPackageSpec(
+    spec: String,
+    packageName: String,
+    userId: Int,
+    importedSpecs: Set<String>,
+): Boolean = importedSpecs.contains(spec) || (userId == 0 && importedSpecs.contains(packageName))
+
+internal fun buildExportPackageSpecs(
+    selectedSpecs: List<String>,
+    preservedSecondarySpecs: Set<String>,
+): List<String> = (selectedSpecs + preservedSecondarySpecs).distinct()

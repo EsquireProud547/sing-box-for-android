@@ -246,7 +246,7 @@ object RuntimeTunInjector {
                         tunMap["exclude_package"] = JsonArray(excludeList.distinct().sorted().map { JsonPrimitive(it) })
                     }
                 }
-                if (params.appendHttpProxy) {
+                if (params.appendHttpProxy && (tunIndex >= 0 || params.ensureTunInbound)) {
                     injectVpnHttpProxy(tunMap, inboundsList)
                 }
                 if (params.networkStrategy.isNotBlank()) {
@@ -735,14 +735,9 @@ object RuntimeTunInjector {
             var inboundsChanged = false
             val updatedInbounds = inbounds.map { elem ->
                 val obj = elem as? JsonObject ?: return@map elem
-                val tlsObj = obj["tls"] as? JsonObject ?: return@map elem
-                val acmeObj = tlsObj["acme"] as? JsonObject ?: return@map elem
-                if (!acmeObj.containsKey("routing_mark")) return@map elem
-                inboundsChanged = true
-                val newAcme = JsonObject(acmeObj.filterKeys { it != "routing_mark" })
-                val newTls = LinkedHashMap<String, JsonElement>(tlsObj).apply { put("acme", newAcme) }
-                val newInbound = LinkedHashMap<String, JsonElement>(obj).apply { put("tls", JsonObject(newTls)) }
-                JsonObject(newInbound)
+                val (stripped, changed) = stripInboundRoutingMarks(obj)
+                if (changed) inboundsChanged = true
+                stripped
             }
             if (inboundsChanged) {
                 root["inbounds"] = JsonArray(updatedInbounds)
@@ -765,6 +760,59 @@ object RuntimeTunInjector {
                 root["dns"] = JsonObject(dnsMap)
             }
         }
+    }
+
+    private fun stripInboundRoutingMarks(obj: JsonObject): Pair<JsonObject, Boolean> {
+        var changed = false
+        val inboundMap = LinkedHashMap<String, JsonElement>(obj)
+
+        val tlsObj = inboundMap["tls"] as? JsonObject
+        if (tlsObj != null) {
+            val tlsMap = LinkedHashMap<String, JsonElement>(tlsObj)
+            var tlsChanged = false
+            val acmeObj = tlsMap["acme"] as? JsonObject
+            if (acmeObj != null && acmeObj.containsKey("routing_mark")) {
+                tlsMap["acme"] = JsonObject(acmeObj.filterKeys { it != "routing_mark" })
+                tlsChanged = true
+            }
+            val realityObj = tlsMap["reality"] as? JsonObject
+            val realityHandshake = realityObj?.get("handshake") as? JsonObject
+            if (realityObj != null && realityHandshake != null && realityHandshake.containsKey("routing_mark")) {
+                val realityMap = LinkedHashMap<String, JsonElement>(realityObj)
+                realityMap["handshake"] = JsonObject(realityHandshake.filterKeys { it != "routing_mark" })
+                tlsMap["reality"] = JsonObject(realityMap)
+                tlsChanged = true
+            }
+            if (tlsChanged) {
+                inboundMap["tls"] = JsonObject(tlsMap)
+                changed = true
+            }
+        }
+
+        // ShadowTLS inbound handshake / handshake_for_server_name embed DialerOptions.
+        val handshakeObj = inboundMap["handshake"] as? JsonObject
+        if (handshakeObj != null && handshakeObj.containsKey("routing_mark")) {
+            inboundMap["handshake"] = JsonObject(handshakeObj.filterKeys { it != "routing_mark" })
+            changed = true
+        }
+        val handshakeBySni = inboundMap["handshake_for_server_name"] as? JsonObject
+        if (handshakeBySni != null) {
+            var sniChanged = false
+            val sniMap = LinkedHashMap<String, JsonElement>(handshakeBySni)
+            for ((sni, hsElem) in handshakeBySni) {
+                val hsObj = hsElem as? JsonObject ?: continue
+                if (hsObj.containsKey("routing_mark")) {
+                    sniMap[sni] = JsonObject(hsObj.filterKeys { it != "routing_mark" })
+                    sniChanged = true
+                }
+            }
+            if (sniChanged) {
+                inboundMap["handshake_for_server_name"] = JsonObject(sniMap)
+                changed = true
+            }
+        }
+
+        return (if (changed) JsonObject(inboundMap) else obj) to changed
     }
 
     private fun normalizeLegacyTunFields(tunMap: LinkedHashMap<String, JsonElement>) {

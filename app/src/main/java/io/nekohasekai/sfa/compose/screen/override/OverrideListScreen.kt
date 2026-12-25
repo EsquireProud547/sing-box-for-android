@@ -240,7 +240,7 @@ fun OverrideListScreen(
                             checked = disableAll,
                             onCheckedChange = { checked ->
                                 disableAll = checked
-                                scope.launch(Dispatchers.IO) {
+                                ServiceTransitions.scope.launch {
                                     Settings.disableAllOverrides = checked
                                     withContext(Dispatchers.Main) {
                                         notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload)

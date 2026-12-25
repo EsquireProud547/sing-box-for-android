@@ -35,6 +35,25 @@ class OverrideImportHelperTest {
             detectOverrideType(null, "  { \"log\": { \"level\": \"info\" } }  "),
         )
         assertEquals(
+            OverrideItem.TYPE_JSON,
+            detectOverrideType(
+                "custom.txt",
+                """
+                // Leading comment on JSONC override
+                {
+                  "dns": { "strategy": "prefer_ipv4" },
+                }
+                """.trimIndent(),
+            ),
+        )
+        assertEquals(
+            OverrideItem.TYPE_JSON,
+            detectOverrideType(
+                null,
+                "/* block comment */\n{ \"route\": { \"final\": \"direct\" } }\n// trailing comment",
+            ),
+        )
+        assertEquals(
             OverrideItem.TYPE_JS,
             detectOverrideType("https://example.com/override", "function main(config) { return config; }"),
         )

@@ -4,6 +4,8 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -411,5 +413,37 @@ class ProfileMergerTest {
             "[S1] proxy",
             mergedWithPrefix["ntp"]!!.jsonObject["detour"]!!.jsonPrimitive.content,
         )
+    }
+
+    @Test
+    fun `merge remaps base built-in detour and preserves secondary custom built-in detour`() {
+        val p1 = """
+            {
+              "outbounds": [
+                { "type": "direct", "tag": "direct", "detour": "jump" },
+                { "type": "socks", "tag": "jump", "server": "1.1.1.1", "server_port": 1080 }
+              ]
+            }
+        """.trimIndent()
+        val p2 = """
+            {
+              "outbounds": [
+                { "type": "direct", "tag": "direct-v4", "domain_strategy": "ipv4_only" },
+                { "type": "selector", "tag": "p2-group", "outbounds": ["nodeB"] },
+                { "type": "socks", "tag": "nodeB", "server": "2.2.2.2", "server_port": 1080, "detour": "direct-v4" },
+                { "type": "socks", "tag": "nodeC", "server": "3.3.3.3", "server_port": 1080, "detour": "p2-group" }
+              ]
+            }
+        """.trimIndent()
+        val merged = YamlJsonCodec.parseConfigToJsonObject(
+            ProfileMerger.merge(listOf("S1" to p1, "S2" to p2), addPrefix = true, deduplicate = false),
+        )
+        val outbounds = merged["outbounds"]!!.jsonArray.map { it.jsonObject }
+        val byTag = outbounds.associateBy { it["tag"]!!.jsonPrimitive.content }
+
+        assertEquals("[S1] jump", byTag["direct"]!!["detour"]!!.jsonPrimitive.content)
+        assertNotNull(byTag["direct-v4"])
+        assertEquals("direct-v4", byTag["[S2] nodeB"]!!["detour"]!!.jsonPrimitive.content)
+        assertNull(byTag["[S2] nodeC"]!!["detour"])
     }
 }

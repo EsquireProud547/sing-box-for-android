@@ -57,9 +57,12 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -70,6 +73,16 @@ class BoxService(private val service: Service, private val platformInterface: Pl
     companion object {
         private const val PROFILE_UPDATE_INTERVAL = 15L * 60 * 1000 // 15 minutes in milliseconds
         private const val TAG = "BoxService"
+
+        private val activeServiceStatus = MutableStateFlow(Status.Stopped)
+
+        /** Waits until any active BoxService (VPN/NORMAL) finishes stopping and reaches Stopped. */
+        suspend fun awaitStopped(timeoutMs: Long = 10_000L) {
+            if (activeServiceStatus.value == Status.Stopped) return
+            withTimeoutOrNull(timeoutMs) {
+                activeServiceStatus.first { it == Status.Stopped }
+            }
+        }
 
         @OptIn(DelicateCoroutinesApi::class)
         fun start() = GlobalScope.launch(Dispatchers.Main.immediate) {
@@ -145,6 +158,11 @@ class BoxService(private val service: Service, private val platformInterface: Pl
 
     private val status = MutableLiveData(Status.Stopped)
     private val binder = ServiceBinder(status)
+
+    private fun setServiceStatus(newStatus: Status) {
+        status.value = newStatus
+        activeServiceStatus.value = newStatus
+    }
     private val notification = ServiceNotification(status, service)
     private val commandServerLock = Any()
     private var commandServer: CommandServer? = null
@@ -261,7 +279,7 @@ class BoxService(private val service: Service, private val platformInterface: Pl
                 if (status.value != Status.Starting) {
                     false
                 } else {
-                    status.value = Status.Started
+                    setServiceStatus(Status.Started)
                     notification.show(lastProfileName, R.string.status_started)
                     true
                 }
@@ -296,6 +314,7 @@ class BoxService(private val service: Service, private val platformInterface: Pl
 
     override fun serviceStop() {
         notification.close()
+        activeServiceStatus.value = Status.Starting
         status.postValue(Status.Starting)
         val pfd = fileDescriptor
         if (pfd != null) {
@@ -406,7 +425,7 @@ class BoxService(private val service: Service, private val platformInterface: Pl
     @OptIn(DelicateCoroutinesApi::class)
     private fun stopService() {
         if (status.value != Status.Started && status.value != Status.Starting) return
-        status.value = Status.Stopping
+        setServiceStatus(Status.Stopping)
         if (receiverRegistered) {
             runCatching { service.unregisterReceiver(receiver) }
             receiverRegistered = false
@@ -429,8 +448,8 @@ class BoxService(private val service: Service, private val platformInterface: Pl
             Settings.dataStore.flush()
             withContext(Dispatchers.Main) {
                 notification.close()
-                status.value = Status.Stopped
                 service.stopSelf()
+                setServiceStatus(Status.Stopped)
             }
         }
     }
@@ -487,8 +506,8 @@ class BoxService(private val service: Service, private val platformInterface: Pl
             binder.broadcast { callback ->
                 callback.onServiceAlert(type.ordinal, message)
             }
-            status.value = Status.Stopped
             service.stopSelf()
+            setServiceStatus(Status.Stopped)
         }
     }
 
@@ -506,7 +525,7 @@ class BoxService(private val service: Service, private val platformInterface: Pl
             notification.show(lastProfileName, textRes)
             return Service.START_NOT_STICKY
         }
-        status.value = Status.Starting
+        setServiceStatus(Status.Starting)
         notification.show(lastProfileName, R.string.status_starting)
 
         if (!receiverRegistered) {
@@ -554,6 +573,9 @@ class BoxService(private val service: Service, private val platformInterface: Pl
         }
         updates?.cancel()
         idleModeScope.cancel()
+        if (status.value != Status.Stopped) {
+            activeServiceStatus.value = Status.Stopped
+        }
         binder.close()
     }
 

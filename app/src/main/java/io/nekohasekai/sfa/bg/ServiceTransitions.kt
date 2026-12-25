@@ -53,8 +53,9 @@ object ServiceTransitions {
         }
     }
 
-    /** Awaits the libbox CommandServer control plane to stop responding. */
+    /** Awaits BoxService (VPN/NORMAL) teardown and libbox CommandServer control plane closure. */
     suspend fun awaitLibboxStopped(timeoutMs: Long = 5_000L) {
+        BoxService.awaitStopped(timeoutMs)
         awaitLibboxStoppedInternal(timeoutMs)
     }
 
@@ -75,6 +76,9 @@ object ServiceTransitions {
         // foreground notification, and stopping the daemon before proceeding (prevents a lagging
         // stopService() from clobbering a newly started service).
         RootTunService.awaitStopped(10_000L)
+        // Wait for BoxService.stopService() tail cleanup (Settings.startedByUser = false, flush,
+        // stopSelf, Status.Stopped) so switching to ROOT_TUN or restarting VPN cannot race with it.
+        BoxService.awaitStopped(10_000L)
         // Ensure any orphaned root daemon (e.g. if RootTunService was not running) is stopped
         // and cleaned up synchronously. Serialized by RootDaemonController's operationMutex.
         RootDaemonController.stop()

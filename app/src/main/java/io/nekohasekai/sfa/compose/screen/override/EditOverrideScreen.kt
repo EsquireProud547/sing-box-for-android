@@ -189,7 +189,7 @@ fun EditOverrideScreen(
     }
 
     fun saveOverride() {
-        if (isSaving) return
+        if (isSaving || !initialized || (overrideId > 0 && existingItem == null)) return
         isSaving = true
         val code = currentCodeText()
         val currentExisting = existingItem
@@ -369,13 +369,16 @@ fun EditOverrideScreen(
                         tint = if (showSettingsPanel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                     )
                 }
-                IconButton(onClick = { runDebugTest() }) {
+                IconButton(enabled = initialized, onClick = { runDebugTest() }) {
                     Icon(
                         imageVector = Icons.Default.PlayArrow,
                         contentDescription = stringResource(R.string.override_test_debug),
                     )
                 }
-                IconButton(enabled = !isSaving, onClick = { saveOverride() }) {
+                IconButton(
+                    enabled = initialized && !isSaving && (overrideId <= 0 || existingItem != null),
+                    onClick = { saveOverride() },
+                ) {
                     Icon(
                         imageVector = Icons.Default.Save,
                         contentDescription = stringResource(R.string.save),

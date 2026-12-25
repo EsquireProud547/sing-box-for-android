@@ -46,11 +46,12 @@ object ProfileMerger {
         usedTags.addAll(groupTags)
         usedTags.addAll(endpointTags)
 
+        val baseBuiltInOutbounds = mutableListOf<JsonObject>()
         for (ob in baseOutbounds) {
             val type = (ob["type"] as? JsonPrimitive)?.contentOrNull ?: continue
             val tag = (ob["tag"] as? JsonPrimitive)?.contentOrNull ?: continue
             if (type in builtInTypes) {
-                mergedOutbounds.add(ob)
+                baseBuiltInOutbounds.add(ob)
                 usedTags.add(tag)
                 builtInTags.add(tag)
             }
@@ -58,16 +59,22 @@ object ProfileMerger {
 
         // Collect proxy nodes from all profiles (two-pass per profile to rewrite detour references)
         val baseTagRenameMap = HashMap<String, String>()
+        val collectedProxyOutbounds = mutableListOf<JsonObject>()
+        val extraBuiltInOutbounds = mutableListOf<JsonObject>()
         for ((profileIdx, pair) in parsed.withIndex()) {
             val (profileName, obj) = pair
             val outbounds = (obj["outbounds"] as? JsonArray)
                 ?.mapNotNull { it as? JsonObject } ?: continue
             val profileProxyByTag = HashMap<String, JsonObject>()
+            val profileBuiltInByTag = HashMap<String, JsonObject>()
+            val profileGroupTags = HashSet<String>()
             for (ob in outbounds) {
                 val type = (ob["type"] as? JsonPrimitive)?.contentOrNull ?: continue
                 val tag = (ob["tag"] as? JsonPrimitive)?.contentOrNull ?: continue
-                if (type !in builtInTypes && type !in groupTypes) {
-                    profileProxyByTag[tag] = ob
+                when (type) {
+                    in builtInTypes -> profileBuiltInByTag[tag] = ob
+                    in groupTypes -> profileGroupTags.add(tag)
+                    else -> profileProxyByTag[tag] = ob
                 }
             }
             val profileTagMap = HashMap<String, String>()
@@ -106,18 +113,63 @@ object ProfileMerger {
 
             if (profileIdx == 0) {
                 baseTagRenameMap.putAll(profileTagMap)
+            } else {
+                // Preserve any secondary profile custom built-in outbound (e.g. "direct-v4")
+                // referenced via detour by a kept secondary proxy node so detour never dangles.
+                for ((_, ob) in profilePendingNodes) {
+                    val detourTag = extractOutboundRefTag(ob["detour"]) ?: continue
+                    if (detourTag in profileTagMap || detourTag in builtInTags) continue
+                    val secondaryBuiltIn = profileBuiltInByTag[detourTag] ?: continue
+                    var mappedTag = detourTag
+                    if (mappedTag in usedTags) {
+                        var idx = 2
+                        while ("$mappedTag ($idx)" in usedTags) idx++
+                        mappedTag = "$mappedTag ($idx)"
+                    }
+                    usedTags.add(mappedTag)
+                    builtInTags.add(mappedTag)
+                    profileTagMap[detourTag] = mappedTag
+                    val updatedBuiltIn = LinkedHashMap<String, JsonElement>(secondaryBuiltIn)
+                    updatedBuiltIn["tag"] = JsonPrimitive(mappedTag)
+                    val builtInDetour = extractOutboundRefTag(secondaryBuiltIn["detour"])
+                    val remappedBuiltInDetour = remapOutboundRef(secondaryBuiltIn["detour"], profileTagMap)
+                    if (remappedBuiltInDetour != null) {
+                        updatedBuiltIn["detour"] = remappedBuiltInDetour
+                    } else if (builtInDetour != null && builtInDetour !in usedTags && builtInDetour in profileGroupTags) {
+                        updatedBuiltIn.remove("detour")
+                    }
+                    extraBuiltInOutbounds.add(JsonObject(updatedBuiltIn))
+                }
             }
 
             for ((newTag, ob) in profilePendingNodes) {
                 val updatedMap = LinkedHashMap<String, JsonElement>(ob)
                 updatedMap["tag"] = JsonPrimitive(newTag)
+                val detourTag = extractOutboundRefTag(ob["detour"])
                 val remappedDetour = remapOutboundRef(ob["detour"], profileTagMap)
                 if (remappedDetour != null) {
                     updatedMap["detour"] = remappedDetour
+                } else if (profileIdx > 0 && detourTag != null && detourTag in profileGroupTags && detourTag !in groupTags) {
+                    // Secondary profile group outbounds are not merged; drop dangling detour to skipped group.
+                    updatedMap.remove("detour")
                 }
-                mergedOutbounds.add(JsonObject(updatedMap))
+                collectedProxyOutbounds.add(JsonObject(updatedMap))
             }
         }
+
+        // Remap detours on base built-in outbounds in case they target a renamed base proxy node.
+        for (ob in baseBuiltInOutbounds) {
+            val remappedDetour = remapOutboundRef(ob["detour"], baseTagRenameMap)
+            if (remappedDetour != null) {
+                val updated = LinkedHashMap<String, JsonElement>(ob)
+                updated["detour"] = remappedDetour
+                mergedOutbounds.add(JsonObject(updated))
+            } else {
+                mergedOutbounds.add(ob)
+            }
+        }
+        mergedOutbounds.addAll(extraBuiltInOutbounds)
+        mergedOutbounds.addAll(collectedProxyOutbounds)
 
         // Rebuild base group outbounds (selector / urltest) with merged node tags
         val droppedGroupTags = HashSet<String>()
