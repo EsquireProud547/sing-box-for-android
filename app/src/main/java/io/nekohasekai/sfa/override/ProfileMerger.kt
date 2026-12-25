@@ -104,12 +104,9 @@ object ProfileMerger {
             for ((newTag, ob) in profilePendingNodes) {
                 val updatedMap = LinkedHashMap<String, JsonElement>(ob)
                 updatedMap["tag"] = JsonPrimitive(newTag)
-                val oldDetour = (ob["detour"] as? JsonPrimitive)?.contentOrNull
-                if (!oldDetour.isNullOrBlank()) {
-                    val remapped = profileTagMap[oldDetour]
-                    if (remapped != null) {
-                        updatedMap["detour"] = JsonPrimitive(remapped)
-                    }
+                val remappedDetour = remapOutboundRef(ob["detour"], profileTagMap)
+                if (remappedDetour != null) {
+                    updatedMap["detour"] = remappedDetour
                 }
                 mergedOutbounds.add(JsonObject(updatedMap))
             }
@@ -131,27 +128,39 @@ object ProfileMerger {
                 )
             }
         } else {
-            val rebuiltGroups = existingGroups.map { grp ->
+            val rebuiltGroups = existingGroups.mapNotNull { grp ->
                 val grpMap = LinkedHashMap<String, JsonElement>(grp)
-                val rawOldMembers = (grp["outbounds"] as? JsonArray)
-                    ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
-                    ?: emptyList()
-                val preservedNonNodeMembers = rawOldMembers.filter {
-                    it in groupTags || it in builtInTags || it in endpointTags
+                val rawOldElems = (grp["outbounds"] as? JsonArray)?.toList() ?: emptyList()
+                val preservedNonNodeElems = mutableListOf<JsonElement>()
+                var hadProxyNodes = false
+                for (elem in rawOldElems) {
+                    val refTag = extractOutboundRefTag(elem) ?: continue
+                    if (refTag in groupTags || refTag in builtInTags || refTag in endpointTags) {
+                        preservedNonNodeElems.add(elem)
+                    } else {
+                        hadProxyNodes = true
+                    }
                 }
-                val hadProxyNodes = rawOldMembers.any {
-                    it !in groupTags && it !in builtInTags && it !in endpointTags
-                }
-                val newMembers = if (hadProxyNodes || preservedNonNodeMembers.isEmpty()) {
-                    (preservedNonNodeMembers + keptNodeTags).distinct()
+                val combinedElems = if (hadProxyNodes || preservedNonNodeElems.isEmpty()) {
+                    preservedNonNodeElems + keptNodeTags.map { JsonPrimitive(it) }
                 } else {
-                    preservedNonNodeMembers.distinct()
+                    preservedNonNodeElems
                 }
-                grpMap["outbounds"] = JsonArray(newMembers.map { JsonPrimitive(it) })
+                val dedupedElems = dedupeOutboundRefs(combinedElems)
+                val finalElems = if (dedupedElems.isEmpty()) {
+                    builtInTags.map { JsonPrimitive(it) }
+                } else {
+                    dedupedElems
+                }
+                if (finalElems.isEmpty()) {
+                    return@mapNotNull null
+                }
+                val memberTags = finalElems.mapNotNull(::extractOutboundRefTag).toSet()
+                grpMap["outbounds"] = JsonArray(finalElems)
                 val oldDefault = (grp["default"] as? JsonPrimitive)?.contentOrNull
                 if (!oldDefault.isNullOrBlank()) {
                     val remappedDefault = baseTagRenameMap[oldDefault] ?: oldDefault
-                    if (remappedDefault in newMembers) {
+                    if (remappedDefault in memberTags) {
                         grpMap["default"] = JsonPrimitive(remappedDefault)
                     } else {
                         grpMap.remove("default")
@@ -167,6 +176,24 @@ object ProfileMerger {
             remapBaseReferences(base, baseTagRenameMap)
         }
         return YamlJsonCodec.prettyJson(JsonObject(base))
+    }
+
+    private fun extractOutboundRefTag(elem: JsonElement?): String? = when (elem) {
+        is JsonPrimitive -> elem.contentOrNull?.takeIf { it.isNotBlank() }
+        is JsonObject -> (elem["tag"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+        else -> null
+    }
+
+    private fun dedupeOutboundRefs(elements: List<JsonElement>): List<JsonElement> {
+        val seen = HashSet<String>(elements.size)
+        val result = ArrayList<JsonElement>(elements.size)
+        for (elem in elements) {
+            val key = canonicalizeJson(elem).toString()
+            if (seen.add(key)) {
+                result.add(elem)
+            }
+        }
+        return result
     }
 
     private fun remapOutboundRef(
@@ -272,26 +299,41 @@ object ProfileMerger {
         if (dnsElem != null) {
             val servers = dnsElem["servers"] as? JsonArray
             if (servers != null) {
-                var serversChanged = false
-                val updatedServers = servers.map { elem ->
-                    val obj = elem as? JsonObject ?: return@map elem
-                    val remappedDetour = remapOutboundRef(obj["detour"], renameMap)
-                    if (remappedDetour != null) {
-                        serversChanged = true
-                        val map = LinkedHashMap<String, JsonElement>(obj)
-                        map["detour"] = remappedDetour
-                        JsonObject(map)
-                    } else {
-                        elem
-                    }
-                }
+                val (updatedServers, serversChanged) = remapDetourInArray(servers, renameMap)
                 if (serversChanged) {
                     val dnsMap = LinkedHashMap<String, JsonElement>(dnsElem)
-                    dnsMap["servers"] = JsonArray(updatedServers)
+                    dnsMap["servers"] = updatedServers
                     base["dns"] = JsonObject(dnsMap)
                 }
             }
         }
+        for (section in listOf("endpoints", "http_clients", "services")) {
+            val array = base[section] as? JsonArray ?: continue
+            val (updated, changed) = remapDetourInArray(array, renameMap)
+            if (changed) {
+                base[section] = updated
+            }
+        }
+    }
+
+    private fun remapDetourInArray(
+        array: JsonArray,
+        renameMap: Map<String, String>,
+    ): Pair<JsonArray, Boolean> {
+        var changed = false
+        val updated = array.map { elem ->
+            val obj = elem as? JsonObject ?: return@map elem
+            val remappedDetour = remapOutboundRef(obj["detour"], renameMap)
+            if (remappedDetour != null) {
+                changed = true
+                val map = LinkedHashMap<String, JsonElement>(obj)
+                map["detour"] = remappedDetour
+                JsonObject(map)
+            } else {
+                elem
+            }
+        }
+        return JsonArray(updated) to changed
     }
 
     private fun canonicalizeJson(element: JsonElement): JsonElement = when (element) {

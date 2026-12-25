@@ -888,4 +888,8 @@
     <string name="tuning_find_process_desc">Off saves CPU if unused by rules</string>
     <string name="tuning_sniff">Protocol sniffing</string>
     <string name="tuning_sniff_timeout">Sniff timeout</string>
+    <string name="update_via_proxy_desc">Uses active local proxy and parses subscription traffic/expiry headers</string>
+    <string name="merge_base_profile_hint">The first checked profile is used as the base (routing, DNS, and groups).</string>
+    <string name="per_app_missing_packages">Unavailable / uninstalled packages in saved list: %s</string>
+    <string name="per_app_clear_missing">Clean up</string>
 </resources>

@@ -24,12 +24,28 @@ class RootDaemonControllerScriptTest {
             script.contains("\${rulesPath}") || script.contains("\${legacyRulesPath}"),
         )
         assertTrue(script.contains("/-j sing-box(-[A-Za-z0-9_.-]+)?( |\$)/"))
+        assertTrue(script.contains("set -f"))
         assertTrue(script.contains("clean_singtun_iptables"))
         assertTrue(script.contains("table 2022"))
+        assertTrue(script.contains("ip rule del pref 1"))
+        assertTrue(script.contains("ip -6 rule del pref 1"))
         // Flush loop must appear before delete loop so cross-chain references do not block -X.
         val flushIdx = script.indexOf("-F \"\$ch\"")
         val deleteIdx = script.indexOf("-X \"\$ch\"")
         assertTrue(flushIdx in 0 until deleteIdx)
+    }
+
+    @Test
+    fun `buildResidualCleanupScript includes custom iproute2 route tables when provided`() {
+        val script = RootDaemonController.buildResidualCleanupScript(
+            rulesFilePath = "/data/user/0/io.narabox.android/files/root-tun/root-tun-dns.rules",
+            legacyRulesFilePath = "/data/user/0/io.narabox.android/files/root-tun-dns.rules",
+            legacyPrioFilePath = "/data/user/0/io.narabox.android/files/root-tun-dns.prio",
+            includeSharedSingTun = true,
+            extraRouteTables = setOf(2099),
+        )
+        assertTrue(script.contains("table 2022"))
+        assertTrue(script.contains("table 2099"))
     }
 
     @Test
@@ -44,5 +60,6 @@ class RootDaemonControllerScriptTest {
         assertTrue(script.contains("narabox-dns-v6blk"))
         assertFalse(script.contains("clean_singtun_iptables \"\$IPT\""))
         assertFalse(script.contains("table 2022"))
+        assertFalse(script.contains("ip rule del pref 1"))
     }
 }

@@ -444,10 +444,21 @@ fun EditProfileScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
-                                Text(
-                                    text = stringResource(R.string.update_via_proxy),
-                                    style = MaterialTheme.typography.bodyLarge,
-                                )
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(end = 12.dp),
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.update_via_proxy),
+                                        style = MaterialTheme.typography.bodyLarge,
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.update_via_proxy_desc),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
                                 Switch(
                                     checked = uiState.updateViaProxy,
                                     onCheckedChange = viewModel::updateViaProxy,

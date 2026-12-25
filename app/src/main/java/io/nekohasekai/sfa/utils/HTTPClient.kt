@@ -76,6 +76,18 @@ class HTTPClient : Closeable {
             return SubscriptionUserInfo(upload, download, total, expire)
         }
 
+        internal fun validateRedirectUrl(currentUrl: URL, location: String): URL {
+            val nextUrl = URL(currentUrl, location)
+            val nextScheme = nextUrl.protocol.lowercase(Locale.US)
+            require(nextScheme == "http" || nextScheme == "https") {
+                "Unsupported redirect URL scheme: $nextScheme"
+            }
+            if (currentUrl.protocol.equals("https", ignoreCase = true) && nextScheme == "http") {
+                throw IllegalArgumentException("Refusing insecure redirect from HTTPS to HTTP")
+            }
+            return nextUrl
+        }
+
         private fun resolveLocalProxyEndpoint(explicitPort: Int?): Pair<String, Int> {
             if (explicitPort != null && explicitPort in 1..65535) {
                 return "127.0.0.1" to explicitPort
@@ -189,7 +201,7 @@ class HTTPClient : Closeable {
                         error("Too many HTTP redirects (>$MAX_REDIRECTS)")
                     }
                     redirects++
-                    currentUrl = URL(currentUrl, location)
+                    currentUrl = validateRedirectUrl(currentUrl, location)
                     continue
                 }
                 val stream = if (code in 200..299) connection.inputStream else connection.errorStream

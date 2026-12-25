@@ -168,6 +168,15 @@ fun ServiceSettingsScreen(
                 // and await its completion before starting the target mode.
                 withContext(Dispatchers.IO) {
                     ServiceTransitions.prepareForSwitch(wasRunning)
+                    // When leaving ROOT_TUN, remove the Magisk boot script so the next reboot does not
+                    // force-launch RootTunService and overwrite the user's selected VPN mode.
+                    if (targetMode != ServiceMode.ROOT_TUN && Settings.rootBootScriptEnabled) {
+                        RootDaemonController.syncBootScript(false)
+                        Settings.rootBootScriptEnabled = false
+                    }
+                }
+                if (targetMode != ServiceMode.ROOT_TUN) {
+                    rootBootScript = false
                 }
                 runMode = targetMode
                 withContext(Dispatchers.IO) {

@@ -318,7 +318,6 @@ object RuntimeTunInjector {
             if (params.autoRedirect) {
                 // sing-box v1.15 forbids route.default_mark and any DialerOptions.routing_mark when tun.auto_redirect is enabled.
                 routeObj.remove("default_mark")
-                stripRoutingMarks(root)
             } else {
                 // Keep Kotlin and root daemon mark semantics aligned: an explicit 0 falls back
                 // to DEFAULT_ROOT_TUN_MARK (Go parseOptionalMark treats 0 as unset).
@@ -385,6 +384,10 @@ object RuntimeTunInjector {
             root["inbounds"] = JsonArray(inboundsList)
         }
 
+        if (params.runMode == ServiceMode.ROOT_TUN && params.autoRedirect) {
+            stripRoutingMarks(root)
+        }
+
         return JsonObject(root)
     }
 
@@ -404,10 +407,10 @@ object RuntimeTunInjector {
         val host: String
         val port: Int
         if (existingProxyInbound != null) {
-            val rawListen = (existingProxyInbound["listen"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+            val rawListen = (existingProxyInbound["listen"] as? JsonPrimitive)?.contentOrNull.orEmpty().trim()
             host = when (rawListen) {
                 "", "0.0.0.0", "::", "[::]" -> "127.0.0.1"
-                else -> rawListen
+                else -> rawListen.removeSurrounding("[", "]")
             }
             port = existingProxyInbound["listen_port"]!!.jsonPrimitive.content.toInt()
         } else {
@@ -464,7 +467,7 @@ object RuntimeTunInjector {
             if (!action.isNullOrBlank() && action != "route") {
                 return@map elem
             }
-            val outbound = (obj["outbound"] as? JsonPrimitive)?.contentOrNull
+            val outbound = extractOutboundRefTag(obj["outbound"])
             if (outbound != null && outbound in directTags) {
                 changed = true
                 val map = LinkedHashMap<String, JsonElement>(obj)
@@ -587,8 +590,7 @@ object RuntimeTunInjector {
             val obj = elem as? JsonObject ?: return@map elem
             val type = (obj["type"] as? JsonPrimitive)?.contentOrNull ?: return@map elem
             if (type !in DIALER_OUTBOUND_TYPES) return@map elem
-            val detour = (obj["detour"] as? JsonPrimitive)?.contentOrNull
-            if (!detour.isNullOrBlank()) return@map elem
+            if (extractOutboundRefTag(obj["detour"]) != null) return@map elem
 
             val map = LinkedHashMap<String, JsonElement>(obj)
             if (params.tcpFastOpen) {
@@ -653,23 +655,82 @@ object RuntimeTunInjector {
         else -> emptyList()
     }
 
-    private fun stripRoutingMarksFromArray(array: JsonArray): Pair<JsonArray, Boolean> {
+    private fun extractOutboundRefTag(elem: JsonElement?): String? = when (elem) {
+        is JsonPrimitive -> elem.contentOrNull?.takeIf { it.isNotBlank() }
+        is JsonObject -> (elem["tag"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+        else -> null
+    }
+
+    private fun stripRoutingMarkFromObject(
+        obj: JsonObject,
+        nestedDialerKeys: List<String> = emptyList(),
+    ): Pair<JsonObject, Boolean> {
+        var changed = false
+        val map = LinkedHashMap<String, JsonElement>(obj)
+        if (map.remove("routing_mark") != null) {
+            changed = true
+        }
+        for (nestedKey in nestedDialerKeys) {
+            val nestedObj = map[nestedKey] as? JsonObject ?: continue
+            if (nestedObj.containsKey("routing_mark")) {
+                map[nestedKey] = JsonObject(nestedObj.filterKeys { it != "routing_mark" })
+                changed = true
+            }
+        }
+        return (if (changed) JsonObject(map) else obj) to changed
+    }
+
+    private fun stripRoutingMarksFromArray(
+        array: JsonArray,
+        nestedDialerKeys: List<String> = emptyList(),
+    ): Pair<JsonArray, Boolean> {
         var changed = false
         val updated = array.map { elem ->
             val obj = elem as? JsonObject ?: return@map elem
-            if (!obj.containsKey("routing_mark")) return@map elem
-            changed = true
-            JsonObject(obj.filterKeys { it != "routing_mark" })
+            val (stripped, itemChanged) = stripRoutingMarkFromObject(obj, nestedDialerKeys)
+            if (itemChanged) changed = true
+            stripped
         }
         return JsonArray(updated) to changed
     }
 
     private fun stripRoutingMarks(root: LinkedHashMap<String, JsonElement>) {
-        for (section in listOf("outbounds", "endpoints", "http_clients")) {
+        val arraySections = mapOf(
+            "outbounds" to emptyList(),
+            "endpoints" to listOf("derp_dialer", "wireguard_dialer"),
+            "http_clients" to emptyList(),
+            "services" to listOf("control_dialer", "tunnel_dialer"),
+        )
+        for ((section, nestedKeys) in arraySections) {
             val array = root[section] as? JsonArray ?: continue
-            val (updated, changed) = stripRoutingMarksFromArray(array)
+            val (updated, changed) = stripRoutingMarksFromArray(array, nestedKeys)
             if (changed) {
                 root[section] = updated
+            }
+        }
+        val inbounds = root["inbounds"] as? JsonArray
+        if (inbounds != null) {
+            var inboundsChanged = false
+            val updatedInbounds = inbounds.map { elem ->
+                val obj = elem as? JsonObject ?: return@map elem
+                val tlsObj = obj["tls"] as? JsonObject ?: return@map elem
+                val acmeObj = tlsObj["acme"] as? JsonObject ?: return@map elem
+                if (!acmeObj.containsKey("routing_mark")) return@map elem
+                inboundsChanged = true
+                val newAcme = JsonObject(acmeObj.filterKeys { it != "routing_mark" })
+                val newTls = LinkedHashMap<String, JsonElement>(tlsObj).apply { put("acme", newAcme) }
+                val newInbound = LinkedHashMap<String, JsonElement>(obj).apply { put("tls", JsonObject(newTls)) }
+                JsonObject(newInbound)
+            }
+            if (inboundsChanged) {
+                root["inbounds"] = JsonArray(updatedInbounds)
+            }
+        }
+        val ntpElem = root["ntp"] as? JsonObject
+        if (ntpElem != null) {
+            val (updatedNtp, changed) = stripRoutingMarkFromObject(ntpElem)
+            if (changed) {
+                root["ntp"] = updatedNtp
             }
         }
         val dnsElem = root["dns"] as? JsonObject

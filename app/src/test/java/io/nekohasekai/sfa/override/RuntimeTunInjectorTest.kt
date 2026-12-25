@@ -778,4 +778,119 @@ class RuntimeTunInjectorTest {
         assertNull(out["dns"]!!.jsonObject["servers"]!!.jsonArray[0].jsonObject["routing_mark"])
         assertNull(out["http_clients"]!!.jsonArray[0].jsonObject["routing_mark"])
     }
+
+    @Test
+    fun `applyDialerOptions skips parameterized object detour and applyRootBypassDirect handles object outbound`() {
+        val cfg = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            {
+              "inbounds": [
+                { "type": "tun", "tag": "tun-in", "address": ["172.19.0.1/30"], "auto_route": true }
+              ],
+              "outbounds": [
+                { "type": "direct", "tag": "direct" },
+                { "type": "socks", "tag": "hop-obj", "server": "1.1.1.1", "server_port": 1080, "detour": { "tag": "wg-ep", "peer": "p1" } },
+                { "type": "socks", "tag": "plain", "server": "2.2.2.2", "server_port": 1080 }
+              ],
+              "route": {
+                "rules": [
+                  { "domain": ["direct.example"], "outbound": { "tag": "direct" } }
+                ]
+              }
+            }
+            """.trimIndent(),
+        )
+        val out = RuntimeTunInjector.inject(
+            cfg,
+            RuntimeTunParams(
+                runMode = ServiceMode.ROOT_TUN,
+                autoRedirect = true,
+                rootBypassDirect = true,
+                tcpFastOpen = true,
+                connectTimeout = "5s",
+            ),
+        )
+        val outbounds = out["outbounds"]!!.jsonArray
+        val hopObj = outbounds.first { it.jsonObject["tag"]!!.jsonPrimitive.content == "hop-obj" }.jsonObject
+        val plain = outbounds.first { it.jsonObject["tag"]!!.jsonPrimitive.content == "plain" }.jsonObject
+        assertNull("must not inject dialer options onto outbound with object detour", hopObj["tcp_fast_open"])
+        assertNull(hopObj["connect_timeout"])
+        assertEquals("true", plain["tcp_fast_open"]!!.jsonPrimitive.content)
+        assertEquals("5s", plain["connect_timeout"]!!.jsonPrimitive.content)
+
+        val rule = out["route"]!!.jsonObject["rules"]!!.jsonArray[0].jsonObject
+        assertEquals("bypass", rule["action"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun `ROOT_TUN auto_redirect strips nested routing_mark in ntp, services, endpoints dialers, and acme`() {
+        val cfg = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            {
+              "inbounds": [
+                {
+                  "type": "tun",
+                  "tag": "tun-in",
+                  "address": ["172.19.0.1/30"],
+                  "tls": { "acme": { "routing_mark": 10 } }
+                }
+              ],
+              "endpoints": [
+                {
+                  "type": "tailscale",
+                  "tag": "ts",
+                  "routing_mark": 11,
+                  "derp_dialer": { "routing_mark": 12 },
+                  "wireguard_dialer": { "routing_mark": 13 }
+                }
+              ],
+              "services": [
+                {
+                  "type": "cloudflared",
+                  "tag": "cf",
+                  "routing_mark": 14,
+                  "control_dialer": { "routing_mark": 15 },
+                  "tunnel_dialer": { "routing_mark": 16 }
+                }
+              ],
+              "ntp": { "enabled": true, "server": "time.apple.com", "routing_mark": 17 }
+            }
+            """.trimIndent(),
+        )
+        val out = RuntimeTunInjector.inject(
+            cfg,
+            RuntimeTunParams(runMode = ServiceMode.ROOT_TUN, autoRedirect = true),
+        )
+        assertNull(out["inbounds"]!!.jsonArray[0].jsonObject["tls"]!!.jsonObject["acme"]!!.jsonObject["routing_mark"])
+        val ep = out["endpoints"]!!.jsonArray[0].jsonObject
+        assertNull(ep["routing_mark"])
+        assertNull(ep["derp_dialer"]!!.jsonObject["routing_mark"])
+        assertNull(ep["wireguard_dialer"]!!.jsonObject["routing_mark"])
+        val svc = out["services"]!!.jsonArray[0].jsonObject
+        assertNull(svc["routing_mark"])
+        assertNull(svc["control_dialer"]!!.jsonObject["routing_mark"])
+        assertNull(svc["tunnel_dialer"]!!.jsonObject["routing_mark"])
+        assertNull(out["ntp"]!!.jsonObject["routing_mark"])
+    }
+
+    @Test
+    fun `injectVpnHttpProxy trims and unbrackets IPv6 listen address`() {
+        val cfg = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            {
+              "inbounds": [
+                { "type": "tun", "tag": "tun-in", "address": ["172.19.0.1/30"], "auto_route": true },
+                { "type": "mixed", "tag": "mixed-in", "listen": " [::1] ", "listen_port": 7890 }
+              ]
+            }
+            """.trimIndent(),
+        )
+        val out = RuntimeTunInjector.inject(
+            cfg,
+            RuntimeTunParams(runMode = ServiceMode.VPN, appendHttpProxy = true),
+        )
+        val httpProxy = out["inbounds"]!!.jsonArray[0].jsonObject["platform"]!!.jsonObject["http_proxy"]!!.jsonObject
+        assertEquals("::1", httpProxy["server"]!!.jsonPrimitive.content)
+        assertEquals("7890", httpProxy["server_port"]!!.jsonPrimitive.content)
+    }
 }

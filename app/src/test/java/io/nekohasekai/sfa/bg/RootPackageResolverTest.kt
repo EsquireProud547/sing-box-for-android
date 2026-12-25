@@ -1,7 +1,9 @@
 package io.nekohasekai.sfa.bg
 
+import io.nekohasekai.sfa.override.RuntimeTunParams
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
 
 class RootPackageResolverTest {
@@ -62,5 +64,48 @@ class RootPackageResolverTest {
         val (uids, missing) = RootPackageResolver.mapSpecsToUids(entries, setOf("com.a", "com.gone", "com.a#99"))
         assertEquals(listOf(10001), uids)
         assertEquals(listOf("com.a#99", "com.gone"), missing)
+    }
+
+    @Test
+    fun `resolveForStartFromEntries skips uninstalled packages in exclude mode and partial include mode`() {
+        val entries = listOf(
+            MultiUserPackageEntry("com.a", 0, 10001),
+            MultiUserPackageEntry("com.b", 0, 10002),
+        )
+        val missingExclude = mutableListOf<String>()
+        val excludeUids = RootPackageResolver.resolveForStartFromEntries(
+            entries = entries,
+            specs = setOf("com.uninstalled"),
+            perAppMode = RuntimeTunParams.PER_APP_EXCLUDE,
+            onMissing = { missingExclude.addAll(it) },
+        )
+        assertTrue(excludeUids.isEmpty())
+        assertEquals(listOf("com.uninstalled"), missingExclude)
+
+        val missingInclude = mutableListOf<String>()
+        val includeUids = RootPackageResolver.resolveForStartFromEntries(
+            entries = entries,
+            specs = setOf("com.a", "com.uninstalled"),
+            perAppMode = RuntimeTunParams.PER_APP_INCLUDE,
+            onMissing = { missingInclude.addAll(it) },
+        )
+        assertEquals(listOf(10001), includeUids)
+        assertEquals(listOf("com.uninstalled"), missingInclude)
+    }
+
+    @Test
+    fun `resolveForStartFromEntries throws in include mode when all selected packages are missing`() {
+        val entries = listOf(MultiUserPackageEntry("com.a", 0, 10001))
+        try {
+            RootPackageResolver.resolveForStartFromEntries(
+                entries = entries,
+                specs = setOf("com.gone1", "com.gone2"),
+                perAppMode = RuntimeTunParams.PER_APP_INCLUDE,
+                onMissing = {},
+            )
+            fail("Expected IllegalArgumentException when all include packages are missing")
+        } catch (e: IllegalArgumentException) {
+            assertTrue(e.message!!.contains("com.gone1"))
+        }
     }
 }

@@ -24,6 +24,32 @@ class OverrideItem(
     var lastUpdated: Long = 0L,
     var scriptOptionsJson: String = "{}",
 ) : Parcelable {
+    fun copy(
+        id: Long = this.id,
+        userOrder: Long = this.userOrder,
+        name: String = this.name,
+        type: String = this.type,
+        enabled: Boolean = this.enabled,
+        scopeProfileId: Long = this.scopeProfileId,
+        path: String = this.path,
+        remoteUrl: String = this.remoteUrl,
+        autoUpdate: Boolean = this.autoUpdate,
+        lastUpdated: Long = this.lastUpdated,
+        scriptOptionsJson: String = this.scriptOptionsJson,
+    ): OverrideItem = OverrideItem(
+        id = id,
+        userOrder = userOrder,
+        name = name,
+        type = type,
+        enabled = enabled,
+        scopeProfileId = scopeProfileId,
+        path = path,
+        remoteUrl = remoteUrl,
+        autoUpdate = autoUpdate,
+        lastUpdated = lastUpdated,
+        scriptOptionsJson = scriptOptionsJson,
+    )
+
     companion object {
         const val TYPE_JS = "js"
         const val TYPE_YAML = "yaml"

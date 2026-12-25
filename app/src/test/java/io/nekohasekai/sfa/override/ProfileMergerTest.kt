@@ -226,4 +226,56 @@ class ProfileMergerTest {
             route["rules"]!!.jsonArray[0].jsonObject["outbound"]!!.jsonObject["tag"]!!.jsonPrimitive.content,
         )
     }
+
+    @Test
+    fun `merge preserves object outbound refs in existing groups, remaps object detours, and avoids empty existing groups`() {
+        val emptyGroup1 = """
+            {
+              "outbounds": [
+                { "type": "selector", "tag": "proxy", "outbounds": ["gone-node"] },
+                { "type": "direct", "tag": "direct" }
+              ]
+            }
+        """.trimIndent()
+        val emptyGroup2 = """{"outbounds":[{"type":"block","tag":"block"}]}"""
+        val mergedEmpty = YamlJsonCodec.parseConfigToJsonObject(
+            ProfileMerger.merge(listOf("A" to emptyGroup1, "B" to emptyGroup2)),
+        )
+        val selector = mergedEmpty["outbounds"]!!.jsonArray[0].jsonObject
+        assertEquals(listOf("direct"), selector["outbounds"]!!.jsonArray.map { it.jsonPrimitive.content })
+
+        val p1 = """
+            {
+              "endpoints": [
+                { "type": "wireguard", "tag": "wg-ep", "detour": { "tag": "relay", "peer": "x" } }
+              ],
+              "outbounds": [
+                { "type": "selector", "tag": "proxy", "outbounds": [{ "tag": "wg-ep", "peer": "p1" }, "relay"] },
+                { "type": "socks", "tag": "relay", "server": "1.1.1.1", "server_port": 1080 },
+                { "type": "socks", "tag": "exit", "server": "2.2.2.2", "server_port": 1080, "detour": { "tag": "relay", "opt": "v" } }
+              ]
+            }
+        """.trimIndent()
+        val p2 = """
+            {
+              "outbounds": [
+                { "type": "socks", "tag": "other", "server": "3.3.3.3", "server_port": 1080 }
+              ]
+            }
+        """.trimIndent()
+        val merged = YamlJsonCodec.parseConfigToJsonObject(
+            ProfileMerger.merge(listOf("S1" to p1, "S2" to p2), addPrefix = true, deduplicate = true),
+        )
+        val mergedSelector = merged["outbounds"]!!.jsonArray[0].jsonObject
+        val members = mergedSelector["outbounds"]!!.jsonArray
+        assertEquals("wg-ep", members[0].jsonObject["tag"]!!.jsonPrimitive.content)
+        assertEquals("p1", members[0].jsonObject["peer"]!!.jsonPrimitive.content)
+
+        val exitOb = merged["outbounds"]!!.jsonArray
+            .first { it.jsonObject["tag"]!!.jsonPrimitive.content == "[S1] exit" }.jsonObject
+        assertEquals("[S1] relay", exitOb["detour"]!!.jsonObject["tag"]!!.jsonPrimitive.content)
+
+        val ep = merged["endpoints"]!!.jsonArray[0].jsonObject
+        assertEquals("[S1] relay", ep["detour"]!!.jsonObject["tag"]!!.jsonPrimitive.content)
+    }
 }

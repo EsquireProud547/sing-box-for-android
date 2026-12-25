@@ -36,6 +36,8 @@ import io.nekohasekai.sfa.override.JsOverrideEngine
 import io.nekohasekai.sfa.override.ScriptMetadata
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -50,8 +52,22 @@ fun ScriptOptionsSheet(
     onOptionsUpdated: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
+    val saveMutex = remember { Mutex() }
     var metadata by remember { mutableStateOf<ScriptMetadata?>(null) }
     val optionValues = remember { mutableStateMapOf<String, Boolean>() }
+
+    fun persistSnapshot() {
+        val snapshot = optionValues.toMap()
+        val updatedItem = item.copy(
+            scriptOptionsJson = JsonObject(snapshot.mapValues { JsonPrimitive(it.value) }).toString(),
+        )
+        scope.launch(Dispatchers.IO) {
+            saveMutex.withLock {
+                runCatching { OverrideManager.update(updatedItem) }
+            }
+            withContext(Dispatchers.Main) { onOptionsUpdated() }
+        }
+    }
 
     LaunchedEffect(item.id) {
         val (meta, savedMap) = withContext(Dispatchers.IO) {
@@ -128,11 +144,7 @@ fun ScriptOptionsSheet(
                                     checked = optionValues[opt.key] ?: opt.defaultValue,
                                     onToggle = { newVal ->
                                         optionValues[opt.key] = newVal
-                                        val snapshot = optionValues.toMap()
-                                        scope.launch(Dispatchers.IO) {
-                                            saveOptions(item, snapshot)
-                                            withContext(Dispatchers.Main) { onOptionsUpdated() }
-                                        }
+                                        persistSnapshot()
                                     },
                                 )
                             }
@@ -162,11 +174,7 @@ fun ScriptOptionsSheet(
                                     checked = optionValues[opt.key] ?: opt.defaultValue,
                                     onToggle = { newVal ->
                                         optionValues[opt.key] = newVal
-                                        val snapshot = optionValues.toMap()
-                                        scope.launch(Dispatchers.IO) {
-                                            saveOptions(item, snapshot)
-                                            withContext(Dispatchers.Main) { onOptionsUpdated() }
-                                        }
+                                        persistSnapshot()
                                     },
                                 )
                             }
@@ -191,10 +199,4 @@ private fun OptionSwitchRow(
         },
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
     )
-}
-
-private suspend fun saveOptions(item: OverrideItem, values: Map<String, Boolean>) {
-    val obj = JsonObject(values.mapValues { JsonPrimitive(it.value) })
-    item.scriptOptionsJson = obj.toString()
-    OverrideManager.update(item)
 }

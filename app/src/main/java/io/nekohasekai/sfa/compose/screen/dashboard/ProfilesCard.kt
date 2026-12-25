@@ -665,6 +665,11 @@ fun ProfilesCard(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
+                    Text(
+                        text = stringResource(R.string.merge_base_profile_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                     profiles.forEach { p ->
                         Row(
                             modifier = Modifier
@@ -716,15 +721,20 @@ fun ProfilesCard(
                                 val configDir = File(context.filesDir, "configs").apply { mkdirs() }
                                 val outFile = File(configDir, "config_$nextId.json")
                                 outFile.writeText(mergedJson)
-                                val newProfile = Profile(
-                                    userOrder = ProfileManager.nextOrder(),
-                                    name = mergedName.trim(),
-                                    typed = TypedProfile().apply {
-                                        path = outFile.absolutePath
-                                        type = TypedProfile.Type.Local
-                                    },
-                                )
-                                ProfileManager.create(newProfile, andSelect = true)
+                                try {
+                                    val newProfile = Profile(
+                                        userOrder = ProfileManager.nextOrder(),
+                                        name = mergedName.trim(),
+                                        typed = TypedProfile().apply {
+                                            path = outFile.absolutePath
+                                            type = TypedProfile.Type.Local
+                                        },
+                                    )
+                                    ProfileManager.create(newProfile, andSelect = true)
+                                } catch (e: Throwable) {
+                                    runCatching { outFile.delete() }
+                                    throw e
+                                }
                             }.onFailure { err ->
                                 withContext(Dispatchers.Main) {
                                     context.errorDialogBuilder(err).show()

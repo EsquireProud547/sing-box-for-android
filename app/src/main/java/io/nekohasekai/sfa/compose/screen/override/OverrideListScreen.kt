@@ -434,15 +434,31 @@ fun OverrideListScreen(
                                     if (index > 0) {
                                         IconButton(
                                             onClick = {
+                                                val snapshot = overrides
+                                                if (index !in 1..snapshot.lastIndex) return@IconButton
+                                                val reordered = snapshot.mapIndexed { idx, o ->
+                                                    val targetItem = when (idx) {
+                                                        index - 1 -> snapshot[index]
+                                                        index -> snapshot[index - 1]
+                                                        else -> o
+                                                    }
+                                                    targetItem.copy(userOrder = idx.toLong())
+                                                }
                                                 scope.launch(Dispatchers.IO) {
-                                                    val mutable = overrides.toMutableList()
-                                                    val tmp = mutable[index - 1]
-                                                    mutable[index - 1] = mutable[index]
-                                                    mutable[index] = tmp
-                                                    mutable.forEachIndexed { idx, o -> o.userOrder = idx.toLong() }
-                                                    OverrideManager.update(mutable)
-                                                    withContext(Dispatchers.Main) {
-                                                        notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload)
+                                                    runCatching {
+                                                        OverrideManager.update(reordered)
+                                                    }.onSuccess {
+                                                        withContext(Dispatchers.Main) {
+                                                            notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload)
+                                                        }
+                                                    }.onFailure { err ->
+                                                        withContext(Dispatchers.Main) {
+                                                            Toast.makeText(
+                                                                context,
+                                                                err.message ?: err.toString(),
+                                                                Toast.LENGTH_LONG,
+                                                            ).show()
+                                                        }
                                                     }
                                                 }
                                             },
@@ -453,15 +469,31 @@ fun OverrideListScreen(
                                     if (index < overrides.lastIndex) {
                                         IconButton(
                                             onClick = {
+                                                val snapshot = overrides
+                                                if (index !in 0 until snapshot.lastIndex) return@IconButton
+                                                val reordered = snapshot.mapIndexed { idx, o ->
+                                                    val targetItem = when (idx) {
+                                                        index -> snapshot[index + 1]
+                                                        index + 1 -> snapshot[index]
+                                                        else -> o
+                                                    }
+                                                    targetItem.copy(userOrder = idx.toLong())
+                                                }
                                                 scope.launch(Dispatchers.IO) {
-                                                    val mutable = overrides.toMutableList()
-                                                    val tmp = mutable[index + 1]
-                                                    mutable[index + 1] = mutable[index]
-                                                    mutable[index] = tmp
-                                                    mutable.forEachIndexed { idx, o -> o.userOrder = idx.toLong() }
-                                                    OverrideManager.update(mutable)
-                                                    withContext(Dispatchers.Main) {
-                                                        notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload)
+                                                    runCatching {
+                                                        OverrideManager.update(reordered)
+                                                    }.onSuccess {
+                                                        withContext(Dispatchers.Main) {
+                                                            notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload)
+                                                        }
+                                                    }.onFailure { err ->
+                                                        withContext(Dispatchers.Main) {
+                                                            Toast.makeText(
+                                                                context,
+                                                                err.message ?: err.toString(),
+                                                                Toast.LENGTH_LONG,
+                                                            ).show()
+                                                        }
                                                     }
                                                 }
                                             },

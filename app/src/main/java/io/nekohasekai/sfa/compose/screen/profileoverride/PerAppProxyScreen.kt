@@ -69,6 +69,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -107,7 +108,12 @@ import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.zip.ZipFile
 
-private data class LoadResult(val proxyMode: Int, val packages: List<PackageCache>, val selectedUids: Set<Int>)
+private data class LoadResult(
+    val proxyMode: Int,
+    val packages: List<PackageCache>,
+    val selectedUids: Set<Int>,
+    val missingSelectedSpecs: List<String>,
+)
 
 private data class ScanProgress(val current: Int, val max: Int)
 
@@ -138,6 +144,7 @@ fun PerAppProxyScreen(
     var displayPackages by remember { mutableStateOf<List<PackageCache>>(emptyList()) }
     var currentPackages by remember { mutableStateOf<List<PackageCache>>(emptyList()) }
     var selectedUids by remember { mutableStateOf<Set<Int>>(emptySet()) }
+    var missingSelectedSpecs by remember { mutableStateOf<List<String>>(emptyList()) }
     var isLoading by remember { mutableStateOf(true) }
 
     var isSearchActive by remember { mutableStateOf(false) }
@@ -179,9 +186,11 @@ fun PerAppProxyScreen(
     }
 
     fun saveSelectedApplications(newUids: Set<Int>) {
+        val packageList = buildPackageList(newUids)
+        missingSelectedSpecs = emptyList()
         coroutineScope.launch {
             withContext(Dispatchers.IO) {
-                Settings.perAppProxyList = buildPackageList(newUids)
+                Settings.perAppProxyList = packageList
             }
             notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload)
         }
@@ -302,17 +311,21 @@ fun PerAppProxyScreen(
                         basePackageCaches
                     }
                     val selectedPackageNames = Settings.getEffectivePerAppProxyList().toMutableSet()
+                    val matchedSpecs = HashSet<String>()
                     val selectedUidSet =
                         packageCaches.mapNotNull { packageCache ->
-                            val matches = selectedPackageNames.contains(packageCache.spec) ||
-                                (packageCache.userId == 0 && selectedPackageNames.contains(packageCache.packageName))
-                            if (matches) {
+                            val matchesSpec = selectedPackageNames.contains(packageCache.spec)
+                            val matchesPlain = packageCache.userId == 0 && selectedPackageNames.contains(packageCache.packageName)
+                            if (matchesSpec || matchesPlain) {
+                                if (matchesSpec) matchedSpecs.add(packageCache.spec)
+                                if (matchesPlain) matchedSpecs.add(packageCache.packageName)
                                 packageCache.uid
                             } else {
                                 null
                             }
                         }.toSet()
-                    LoadResult(mode, packageCaches, selectedUidSet)
+                    val missingSpecs = selectedPackageNames.filter { it !in matchedSpecs }.sorted()
+                    LoadResult(mode, packageCaches, selectedUidSet, missingSpecs)
                 } catch (_: PrivilegedAccessRequiredException) {
                     loadError = context.getString(R.string.privileged_access_required)
                     null
@@ -333,6 +346,7 @@ fun PerAppProxyScreen(
         proxyMode = loadResult.proxyMode
         packages = loadResult.packages
         selectedUids = loadResult.selectedUids
+        missingSelectedSpecs = loadResult.missingSelectedSpecs
         applyFilter()
         isLoading = false
     }
@@ -484,6 +498,39 @@ fun PerAppProxyScreen(
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
                 style = MaterialTheme.typography.bodyMedium,
             )
+        }
+
+        if (missingSelectedSpecs.isNotEmpty()) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                color = MaterialTheme.colorScheme.errorContainer,
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = stringResource(
+                            R.string.per_app_missing_packages,
+                            missingSelectedSpecs.joinToString(", "),
+                        ),
+                        modifier = Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                    )
+                    TextButton(
+                        onClick = { saveSelectedApplications(selectedUids) },
+                    ) {
+                        Text(
+                            text = stringResource(R.string.per_app_clear_missing),
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                        )
+                    }
+                }
+            }
         }
 
         AnimatedVisibility(

@@ -35,7 +35,7 @@ go tool sing-ffi build experimental/libbox/ffi.json \
   --set "NDK_VERSION=$NDK_VERSION" \
   --set "OUT=$ANDROID_DIR/app/libs"
 
-echo "==> Building libbox-legacy.aar (flavor otherLegacy, minSdk 21)"
+echo "==> Building libbox-legacy.aar (flavor otherLegacy, minSdk 23)"
 go tool sing-ffi build experimental/libbox/ffi.json \
   --platform android-legacy \
   --target android/arm64 \

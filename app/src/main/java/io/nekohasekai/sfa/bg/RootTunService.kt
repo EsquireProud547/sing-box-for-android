@@ -27,6 +27,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
@@ -60,6 +61,9 @@ class RootTunService : Service() {
 
     @Volatile
     private var stoppedIntentionally = false
+
+    @Volatile
+    private var startedBySelf = false
     private var receiverRegistered = false
     private var lastProfileName = ""
 
@@ -75,9 +79,25 @@ class RootTunService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (status.value != Status.Stopped) return START_NOT_STICKY
+        val currentStatus = status.value
+        if (currentStatus != Status.Stopped) {
+            // Always satisfy Android's startForegroundService() contract even if the service is
+            // Stopping (after stopService called notification.close()) or Started via onBind().
+            val textRes = when (currentStatus) {
+                Status.Stopping -> R.string.status_stopping
+                Status.Started -> R.string.status_started
+                else -> R.string.status_starting
+            }
+            notification.show(lastProfileName, textRes)
+            if (currentStatus == Status.Started) {
+                startedBySelf = true
+                stoppedIntentionally = false
+            }
+            return START_NOT_STICKY
+        }
         // Reset on every start: a bound Service instance stays alive after stopSelf().
         stoppedIntentionally = false
+        startedBySelf = true
         status.value = Status.Starting
         notification.show(lastProfileName, R.string.status_starting)
         registerReceiversIfNeeded()
@@ -125,10 +145,12 @@ class RootTunService : Service() {
             runCatching { unregisterReceiver(receiver) }
             receiverRegistered = false
         }
-        if (!stoppedIntentionally) {
+        if (startedBySelf && !stoppedIntentionally) {
             // Service is being torn down by the system without stopService(): do not leak
             // the root TUN daemon and its global DNS rules. Run the blocking stop off the main
             // thread (Thread.sleep + libsu cleanup can take seconds; blocking onDestroy risks ANR).
+            // Only run when this Service instance actually started the daemon; a bound-only
+            // Stopped service (e.g. during ROOT_TUN -> VPN switch) must never trigger su cleanup.
             // The daemon's own App-UID watchdog is a second safety net if this is interrupted.
             Thread({
                 runBlocking(Dispatchers.IO) {
@@ -138,6 +160,7 @@ class RootTunService : Service() {
                 }
             }, "root-tun-stop").start()
         }
+        startedBySelf = false
         runCatching { notification.close() }
         serviceScope.cancel()
         binder.close()
@@ -168,8 +191,9 @@ class RootTunService : Service() {
         val overrides = OverrideManager.listEnabledForProfile(profile.id).map { item ->
             OverrideEntry(item, OverrideManager.readContent(item))
         }
+        val perAppMode = Settings.getEffectivePerAppProxyMode()
         val resolvedUids = if (Settings.perAppProxyEnabled) {
-            RootPackageResolver.resolveUidsStrict(Settings.getEffectivePerAppProxyList())
+            RootPackageResolver.resolveUidsForStart(Settings.getEffectivePerAppProxyList(), perAppMode)
         } else {
             emptyList()
         }
@@ -183,7 +207,7 @@ class RootTunService : Service() {
             rootBypassDirect = Settings.tunRootBypassDirect,
             overrideAndroidVpn = Settings.tunOverrideAndroidVpn,
             perAppEnabled = Settings.perAppProxyEnabled,
-            perAppMode = Settings.getEffectivePerAppProxyMode(),
+            perAppMode = perAppMode,
             perAppPackages = Settings.getEffectivePerAppProxyList(),
             resolvedUids = resolvedUids,
             myUid = Process.myUid(),
@@ -252,7 +276,9 @@ class RootTunService : Service() {
             return
         }
         if (!currentCoroutineContext().isActive || status.value != Status.Starting) {
-            RootDaemonController.stop()
+            withContext(NonCancellable) {
+                RootDaemonController.stop()
+            }
             return
         }
 
@@ -317,6 +343,8 @@ class RootTunService : Service() {
                 Settings.startedByUser = false
                 Settings.dataStore.flush()
                 withContext(Dispatchers.Main) {
+                    startedBySelf = false
+                    notification.close()
                     status.value = Status.Stopped
                     stopSelf()
                 }
@@ -326,20 +354,23 @@ class RootTunService : Service() {
 
     private suspend fun stopAndAlert(type: Alert, message: String? = null) {
         stoppedIntentionally = true
-        Settings.startedByUser = false
-        Settings.dataStore.flush()
-        RootDaemonController.stop()
-        withContext(Dispatchers.Main) {
-            if (receiverRegistered) {
-                runCatching { unregisterReceiver(receiver) }
-                receiverRegistered = false
+        withContext(NonCancellable) {
+            Settings.startedByUser = false
+            Settings.dataStore.flush()
+            RootDaemonController.stop()
+            withContext(Dispatchers.Main) {
+                startedBySelf = false
+                if (receiverRegistered) {
+                    runCatching { unregisterReceiver(receiver) }
+                    receiverRegistered = false
+                }
+                notification.close()
+                binder.broadcast { callback ->
+                    callback.onServiceAlert(type.ordinal, message)
+                }
+                status.value = Status.Stopped
+                stopSelf()
             }
-            notification.close()
-            binder.broadcast { callback ->
-                callback.onServiceAlert(type.ordinal, message)
-            }
-            status.value = Status.Stopped
-            stopSelf()
         }
     }
 }

@@ -128,6 +128,7 @@ fun EditOverrideScreen(
     var canUndo by remember { mutableStateOf(false) }
     var canRedo by remember { mutableStateOf(false) }
     var debugResult by remember { mutableStateOf<CompileResult?>(null) }
+    var isSaving by remember { mutableStateOf(false) }
 
     LaunchedEffect(overrideId) {
         val draft = if (overrideId <= 0) OverrideDraftStore.consume() else null
@@ -177,92 +178,131 @@ fun EditOverrideScreen(
     }
 
     fun saveOverride() {
+        if (isSaving) return
+        isSaving = true
         val code = currentCodeText()
+        val currentExisting = existingItem
+        val resolvedName = name.ifBlank { "Override (${type.uppercase()})" }
+        val targetType = type
+        val targetScopeId = scopeProfileId
+        val targetRemoteUrl = remoteUrl.trim()
+        val itemToPersist = if (currentExisting != null) {
+            currentExisting.copy(
+                name = resolvedName,
+                type = targetType,
+                scopeProfileId = targetScopeId,
+                remoteUrl = targetRemoteUrl,
+            )
+        } else {
+            OverrideItem(
+                name = resolvedName,
+                type = targetType,
+                scopeProfileId = targetScopeId,
+                remoteUrl = targetRemoteUrl,
+            )
+        }
         scope.launch(Dispatchers.IO) {
-            val item = existingItem ?: OverrideItem()
-            item.name = name.ifBlank { "Override (${type.uppercase()})" }
-            item.type = type
-            item.scopeProfileId = scopeProfileId
-            item.remoteUrl = remoteUrl.trim()
-            if (existingItem == null) {
-                OverrideManager.create(item, code)
-            } else {
-                OverrideManager.update(item, code)
+            val saveRes = runCatching {
+                if (currentExisting == null) {
+                    OverrideManager.create(itemToPersist, code)
+                } else {
+                    OverrideManager.update(itemToPersist, code)
+                }
             }
             withContext(Dispatchers.Main) {
-                Toast.makeText(context, R.string.override_saved, Toast.LENGTH_SHORT).show()
-                notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload)
-                navController.navigateUp()
+                isSaving = false
+                saveRes.onSuccess {
+                    Toast.makeText(context, R.string.override_saved, Toast.LENGTH_SHORT).show()
+                    notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload)
+                    navController.navigateUp()
+                }.onFailure { err ->
+                    Toast.makeText(
+                        context,
+                        err.message ?: err.toString(),
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
             }
         }
     }
 
     fun runDebugTest() {
         val code = currentCodeText()
+        val testName = name.ifBlank { "Test" }
+        val testType = type
+        val testScriptOptions = existingItem?.scriptOptionsJson ?: "{}"
         scope.launch(Dispatchers.IO) {
-            val selectedId = Settings.selectedProfile
-            val profile = if (selectedId != -1L) ProfileManager.get(selectedId) else null
-            val baseConfig = profile?.let {
-                runCatching { File(it.typed.path).readText() }.getOrNull()
-            }?.takeIf { it.isNotBlank() } ?: DEFAULT_TEST_CONFIG
+            val result = runCatching {
+                val selectedId = Settings.selectedProfile
+                val profile = if (selectedId != -1L) ProfileManager.get(selectedId) else null
+                val baseConfig = profile?.let {
+                    runCatching { File(it.typed.path).readText() }.getOrNull()
+                }?.takeIf { it.isNotBlank() } ?: DEFAULT_TEST_CONFIG
 
-            val tempItem = OverrideItem(
-                name = name.ifBlank { "Test" },
-                type = type,
-                enabled = true,
-                scriptOptionsJson = existingItem?.scriptOptionsJson ?: "{}",
-            )
-            val resolvedUids = if (Settings.runMode == ServiceMode.ROOT_TUN && Settings.perAppProxyEnabled) {
-                RootPackageResolver.resolveUids(Settings.getEffectivePerAppProxyList())
-            } else {
-                emptyList()
+                val tempItem = OverrideItem(
+                    name = testName,
+                    type = testType,
+                    enabled = true,
+                    scriptOptionsJson = testScriptOptions,
+                )
+                val resolvedUids = if (Settings.runMode == ServiceMode.ROOT_TUN && Settings.perAppProxyEnabled) {
+                    RootPackageResolver.resolveUids(Settings.getEffectivePerAppProxyList())
+                } else {
+                    emptyList()
+                }
+                ConfigCompiler.compile(
+                    rawConfig = baseConfig,
+                    overrides = listOf(OverrideEntry(tempItem, code)),
+                    tunParams = RuntimeTunParams(
+                        runMode = Settings.runMode,
+                        mtu = Settings.tunMtu,
+                        ipv6Enabled = Settings.tunIpv6Enabled,
+                        strictRoute = Settings.tunStrictRoute,
+                        bypassPrivateNetwork = Settings.tunBypassPrivateNetwork,
+                        autoRedirect = if (Settings.runMode == ServiceMode.ROOT_TUN) Settings.tunAutoRedirect else Settings.autoRedirect,
+                        rootBypassDirect = Settings.tunRootBypassDirect,
+                        overrideAndroidVpn = Settings.tunOverrideAndroidVpn,
+                        perAppEnabled = Settings.perAppProxyEnabled,
+                        perAppMode = Settings.getEffectivePerAppProxyMode(),
+                        perAppPackages = Settings.getEffectivePerAppProxyList(),
+                        resolvedUids = resolvedUids,
+                        myUid = Process.myUid(),
+                        myPackageName = context.packageName,
+                        sharedInterfaces = Settings.tunSharedInterfaces.toList(),
+                        bypassRuleSetTags = Settings.tunBypassRuleSetTags.toList(),
+                        stack = Settings.tunStack,
+                        udpMapping = Settings.tunUdpMapping,
+                        udpFiltering = Settings.tunUdpFiltering,
+                        udpTimeout = Settings.tunUdpTimeout,
+                        udpNatMax = Settings.tunUdpNatMax,
+                        appendHttpProxy = Settings.tunAppendHttpProxy,
+                        dnsOptimisticEnabled = Settings.dnsOptimisticEnabled,
+                        dnsOptimisticTimeout = Settings.dnsOptimisticTimeout,
+                        cacheStoreDns = Settings.cacheStoreDns,
+                        dnsStrategy = Settings.dnsStrategy,
+                        dnsTimeout = Settings.dnsTimeout,
+                        dnsCacheCapacity = Settings.dnsCacheCapacity,
+                        networkStrategy = Settings.routeNetworkStrategy,
+                        fallbackDelay = Settings.routeFallbackDelay,
+                        findProcess = Settings.routeFindProcess,
+                        sniffMode = Settings.routeSniffMode,
+                        sniffTimeout = Settings.routeSniffTimeout,
+                        tcpFastOpen = Settings.dialerTcpFastOpen,
+                        tcpMultiPath = Settings.dialerTcpMultiPath,
+                        udpFragment = Settings.dialerUdpFragment,
+                        connectTimeout = Settings.dialerConnectTimeout,
+                        tcpKeepAliveMode = Settings.dialerTcpKeepAliveMode,
+                        ensureTunInbound = Settings.runMode == ServiceMode.VPN,
+                    ),
+                    disableAllOverrides = false,
+                    validator = { checkConfig(it) },
+                )
+            }.getOrElse { err ->
+                CompileResult(
+                    compiledJson = "",
+                    error = err.message ?: err.toString(),
+                )
             }
-            val result = ConfigCompiler.compile(
-                rawConfig = baseConfig,
-                overrides = listOf(OverrideEntry(tempItem, code)),
-                tunParams = RuntimeTunParams(
-                    runMode = Settings.runMode,
-                    mtu = Settings.tunMtu,
-                    ipv6Enabled = Settings.tunIpv6Enabled,
-                    strictRoute = Settings.tunStrictRoute,
-                    bypassPrivateNetwork = Settings.tunBypassPrivateNetwork,
-                    autoRedirect = if (Settings.runMode == ServiceMode.ROOT_TUN) Settings.tunAutoRedirect else Settings.autoRedirect,
-                    rootBypassDirect = Settings.tunRootBypassDirect,
-                    overrideAndroidVpn = Settings.tunOverrideAndroidVpn,
-                    perAppEnabled = Settings.perAppProxyEnabled,
-                    perAppMode = Settings.getEffectivePerAppProxyMode(),
-                    perAppPackages = Settings.getEffectivePerAppProxyList(),
-                    resolvedUids = resolvedUids,
-                    myUid = Process.myUid(),
-                    myPackageName = context.packageName,
-                    sharedInterfaces = Settings.tunSharedInterfaces.toList(),
-                    bypassRuleSetTags = Settings.tunBypassRuleSetTags.toList(),
-                    stack = Settings.tunStack,
-                    udpMapping = Settings.tunUdpMapping,
-                    udpFiltering = Settings.tunUdpFiltering,
-                    udpTimeout = Settings.tunUdpTimeout,
-                    udpNatMax = Settings.tunUdpNatMax,
-                    appendHttpProxy = Settings.tunAppendHttpProxy,
-                    dnsOptimisticEnabled = Settings.dnsOptimisticEnabled,
-                    dnsOptimisticTimeout = Settings.dnsOptimisticTimeout,
-                    cacheStoreDns = Settings.cacheStoreDns,
-                    dnsStrategy = Settings.dnsStrategy,
-                    dnsTimeout = Settings.dnsTimeout,
-                    dnsCacheCapacity = Settings.dnsCacheCapacity,
-                    networkStrategy = Settings.routeNetworkStrategy,
-                    fallbackDelay = Settings.routeFallbackDelay,
-                    findProcess = Settings.routeFindProcess,
-                    sniffMode = Settings.routeSniffMode,
-                    sniffTimeout = Settings.routeSniffTimeout,
-                    tcpFastOpen = Settings.dialerTcpFastOpen,
-                    tcpMultiPath = Settings.dialerTcpMultiPath,
-                    udpFragment = Settings.dialerUdpFragment,
-                    connectTimeout = Settings.dialerConnectTimeout,
-                    tcpKeepAliveMode = Settings.dialerTcpKeepAliveMode,
-                ),
-                disableAllOverrides = false,
-                validator = { checkConfig(it) },
-            )
             withContext(Dispatchers.Main) {
                 debugResult = result
             }
@@ -316,7 +356,7 @@ fun EditOverrideScreen(
                         contentDescription = stringResource(R.string.override_test_debug),
                     )
                 }
-                IconButton(onClick = { saveOverride() }) {
+                IconButton(enabled = !isSaving, onClick = { saveOverride() }) {
                     Icon(
                         imageVector = Icons.Default.Save,
                         contentDescription = stringResource(R.string.save),

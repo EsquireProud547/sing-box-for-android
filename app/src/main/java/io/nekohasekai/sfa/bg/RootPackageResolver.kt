@@ -1,5 +1,7 @@
 package io.nekohasekai.sfa.bg
 
+import android.util.Log
+import io.nekohasekai.sfa.override.RuntimeTunParams
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -13,7 +15,9 @@ data class MultiUserPackageEntry(
 }
 
 object RootPackageResolver {
+    private const val TAG = "RootPackageResolver"
     private const val CACHE_TTL_MS = 5 * 60 * 1000L
+    private const val PACKAGE_LIST_CMD = "cmd package list packages --user all -U 2>/dev/null || pm list packages -U 2>/dev/null"
 
     @Volatile
     private var cachedEntries: List<MultiUserPackageEntry> = emptyList()
@@ -31,16 +35,20 @@ object RootPackageResolver {
 
     suspend fun listAllUserPackages(forceRefresh: Boolean = false): List<MultiUserPackageEntry> = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
-        if (!forceRefresh && cachedEntries.isNotEmpty() && now - cachedAtMs < CACHE_TTL_MS) {
-            return@withContext cachedEntries
+        synchronized(this@RootPackageResolver) {
+            if (!forceRefresh && cachedEntries.isNotEmpty() && now - cachedAtMs < CACHE_TTL_MS) {
+                return@withContext cachedEntries
+            }
         }
-        val result = LibsuConfig.job("cmd package list packages --user all -U").exec()
+        val result = LibsuConfig.job(PACKAGE_LIST_CMD).exec()
         if (!result.isSuccess) {
-            return@withContext cachedEntries
+            return@withContext synchronized(this@RootPackageResolver) { cachedEntries }
         }
         val parsed = parsePackageListOutput(result.out)
-        cachedEntries = parsed
-        cachedAtMs = now
+        synchronized(this@RootPackageResolver) {
+            cachedEntries = parsed
+            cachedAtMs = System.currentTimeMillis()
+        }
         parsed
     }
 
@@ -53,12 +61,57 @@ object RootPackageResolver {
     /**
      * Strict resolution for starting/reloading root TUN: always queries a fresh package list
      * and fails loudly if the shell query fails or any requested package/user cannot be resolved.
-     * Falling back silently here would invert per-app include/exclude scopes.
      */
     suspend fun resolveUidsStrict(specs: Set<String>): List<Int> {
         if (specs.isEmpty()) return emptyList()
+        val parsed = queryFreshPackages()
+        val (uids, missing) = mapSpecsToUids(parsed, specs)
+        require(missing.isEmpty()) {
+            "Cannot resolve UIDs for per-app packages (uninstalled for user or unavailable): ${missing.joinToString(", ")}"
+        }
+        return uids
+    }
+
+    /**
+     * Mode-aware resolution for starting/reloading Root TUN:
+     * - Fails loudly if the package query shell itself fails or returns empty (avoids silent bypass/inversion).
+     * - In EXCLUDE mode, uninstalled packages cannot generate traffic and are skipped with a warning
+     *   so uninstalling an app never locks the user out of Root TUN.
+     * - In INCLUDE mode, warns and skips uninstalled apps as long as at least one selected app resolves;
+     *   fails only when none of the selected apps can be resolved (which would invert include semantics).
+     */
+    suspend fun resolveUidsForStart(specs: Set<String>, perAppMode: Int): List<Int> {
+        if (specs.isEmpty()) return emptyList()
+        val parsed = queryFreshPackages()
+        return resolveForStartFromEntries(parsed, specs, perAppMode)
+    }
+
+    internal fun resolveForStartFromEntries(
+        entries: List<MultiUserPackageEntry>,
+        specs: Set<String>,
+        perAppMode: Int,
+        onMissing: (List<String>) -> Unit = { missing ->
+            runCatching {
+                Log.w(TAG, "Skipping unavailable/uninstalled per-app packages: ${missing.joinToString(", ")}")
+            }
+        },
+    ): List<Int> {
+        if (specs.isEmpty()) return emptyList()
+        val (uids, missing) = mapSpecsToUids(entries, specs)
+        if (missing.isNotEmpty()) {
+            onMissing(missing)
+            if (perAppMode == RuntimeTunParams.PER_APP_INCLUDE && uids.isEmpty()) {
+                throw IllegalArgumentException(
+                    "None of the selected include per-app packages could be resolved: ${missing.joinToString(", ")}",
+                )
+            }
+        }
+        return uids
+    }
+
+    private suspend fun queryFreshPackages(): List<MultiUserPackageEntry> {
         val result = withContext(Dispatchers.IO) {
-            LibsuConfig.job("cmd package list packages --user all -U").exec()
+            LibsuConfig.job(PACKAGE_LIST_CMD).exec()
         }
         check(result.isSuccess) {
             "Failed to query packages for per-app UID resolution: ${result.err.joinToString("\n")}"
@@ -69,11 +122,7 @@ object RootPackageResolver {
             cachedEntries = parsed
             cachedAtMs = System.currentTimeMillis()
         }
-        val (uids, missing) = mapSpecsToUids(parsed, specs)
-        require(missing.isEmpty()) {
-            "Cannot resolve UIDs for per-app packages (uninstalled for user or unavailable): ${missing.joinToString(", ")}"
-        }
-        return uids
+        return parsed
     }
 
     internal fun mapSpecsToUids(

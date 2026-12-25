@@ -2,7 +2,9 @@ package io.nekohasekai.sfa.utils
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.fail
 import org.junit.Test
+import java.net.URL
 
 class HTTPClientTest {
     @Test
@@ -38,5 +40,24 @@ class HTTPClientTest {
         assertNull(HTTPClient.parseSubscriptionUserInfo("   "))
         assertNull(HTTPClient.parseSubscriptionUserInfo("foo=bar; baz=1"))
         assertNull(HTTPClient.parseSubscriptionUserInfo("upload=abc; total=xyz"))
+    }
+
+    @Test
+    fun `validateRedirectUrl allows same-protocol and upgrade redirects and rejects non-http or downgrade`() {
+        assertEquals(
+            "https://example.com/sub2",
+            HTTPClient.validateRedirectUrl(URL("https://example.com/sub1"), "/sub2").toString(),
+        )
+        assertEquals(
+            "https://example.com/sub",
+            HTTPClient.validateRedirectUrl(URL("http://example.com/sub"), "https://example.com/sub").toString(),
+        )
+        for (bad in listOf("file:///etc/passwd", "http://example.com/downgrade")) {
+            try {
+                HTTPClient.validateRedirectUrl(URL("https://example.com/sub"), bad)
+                fail("Expected redirect rejection for $bad")
+            } catch (_: IllegalArgumentException) {
+            }
+        }
     }
 }

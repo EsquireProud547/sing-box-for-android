@@ -135,19 +135,23 @@ class VPNService :
                     builder.tryAddRoute(address, exclude = true)
                 }
             } else {
+                val inet4RouteRange = options.inet4RouteRange.toList()
                 var addedInet4Range = false
-                for (address in options.inet4RouteRange) {
+                for (address in inet4RouteRange) {
                     if (builder.tryAddRouteLegacy(address)) addedInet4Range = true
                 }
-                if (!addedInet4Range && addedInet4) {
+                if (inet4RouteRange.isNotEmpty() && !addedInet4Range && addedInet4) {
+                    Log.w(TAG, "all legacy inet4 route_range entries invalid, falling back to 0.0.0.0/0")
                     builder.tryAddRouteString("0.0.0.0", 0)
                 }
 
+                val inet6RouteRange = options.inet6RouteRange.toList()
                 var addedInet6Range = false
-                for (address in options.inet6RouteRange) {
+                for (address in inet6RouteRange) {
                     if (builder.tryAddRouteLegacy(address)) addedInet6Range = true
                 }
-                if (!addedInet6Range && addedInet6) {
+                if (inet6RouteRange.isNotEmpty() && !addedInet6Range && addedInet6) {
+                    Log.w(TAG, "all legacy inet6 route_range entries invalid, falling back to ::/0")
                     builder.tryAddRouteString("::", 0)
                 }
             }
@@ -169,28 +173,33 @@ class VPNService :
             }
         }
 
-        if (options.httpProxyEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        if (options.httpProxyEnabled) {
             val proxyHost = options.httpProxyServer
             val proxyPort = options.httpProxyServerPort
             val proxyValid = proxyHost.isNotBlank() && proxyPort in 1..65535
-            systemProxyAvailable = proxyValid
-            systemProxyEnabled = proxyValid && Settings.systemProxyEnabled
             activeHttpProxy = if (proxyValid) proxyHost to proxyPort else null
-            if (systemProxyEnabled) {
-                try {
-                    builder.setHttpProxy(
-                        ProxyInfo.buildDirectProxy(
-                            proxyHost,
-                            proxyPort,
-                            options.httpProxyBypassDomain,
-                        ),
-                    )
-                } catch (e: Exception) {
-                    Log.w(TAG, "skip invalid http proxy $proxyHost:$proxyPort: ${e.message}")
-                    systemProxyEnabled = false
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                systemProxyAvailable = proxyValid
+                systemProxyEnabled = proxyValid && Settings.systemProxyEnabled
+                if (systemProxyEnabled) {
+                    try {
+                        builder.setHttpProxy(
+                            ProxyInfo.buildDirectProxy(
+                                proxyHost,
+                                proxyPort,
+                                options.httpProxyBypassDomain,
+                            ),
+                        )
+                    } catch (e: Exception) {
+                        Log.w(TAG, "skip invalid http proxy $proxyHost:$proxyPort: ${e.message}")
+                        systemProxyEnabled = false
+                    }
+                } else if (!proxyValid) {
+                    Log.w(TAG, "skip invalid http proxy $proxyHost:$proxyPort")
                 }
-            } else if (!proxyValid) {
-                Log.w(TAG, "skip invalid http proxy $proxyHost:$proxyPort")
+            } else {
+                systemProxyAvailable = false
+                systemProxyEnabled = false
             }
         } else {
             systemProxyAvailable = false

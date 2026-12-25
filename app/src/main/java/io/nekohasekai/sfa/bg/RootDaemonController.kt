@@ -7,11 +7,17 @@ import android.util.Log
 import io.nekohasekai.libbox.newStandaloneCommandClient
 import io.nekohasekai.libbox.setCommandSocketPath
 import io.nekohasekai.sfa.Application
+import io.nekohasekai.sfa.override.YamlJsonCodec
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import java.io.File
 
 object RootDaemonController {
@@ -139,14 +145,18 @@ object RootDaemonController {
         return runCatching { f.readText().trim().toIntOrNull() }.getOrNull()?.takeIf { it > 0 }
     }
 
-    /** Resolve a live daemon process we can prove is ours, using state or fallback pid file. */
-    private fun resolveTargetDaemon(): DaemonState? {
+    /** Resolve a live daemon process we can prove is ours, using state, pid file, or an explicit launched PID. */
+    private fun resolveTargetDaemon(fallbackPid: Int? = null): DaemonState? {
         val state = readState()
         if (state != null && isProcessAlive(state)) return state
         val pidFromFile = readPidFile()
         if (pidFromFile != null && isPidAliveNonZombie(pidFromFile) && isNaraboxDaemonPid(pidFromFile)) {
             val ticks = readProcStat(pidFromFile)?.ticks ?: 0L
             return DaemonState(pidFromFile, ticks)
+        }
+        if (fallbackPid != null && fallbackPid > 0 && isPidAliveNonZombie(fallbackPid) && isNaraboxDaemonPid(fallbackPid)) {
+            val ticks = readProcStat(fallbackPid)?.ticks ?: 0L
+            return DaemonState(fallbackPid, ticks)
         }
         return null
     }
@@ -188,6 +198,7 @@ object RootDaemonController {
     }
 
     suspend fun start(compiledJson: String): Result<Unit> = withContext(Dispatchers.IO) {
+        var launchedPid: Int? = null
         try {
             val bin = binaryFile()
             require(bin.exists()) { "libboxcore.so missing at ${bin.absolutePath}" }
@@ -233,6 +244,7 @@ object RootDaemonController {
             }
             val pid = launchRes.out.lastOrNull { it.trim().toIntOrNull() != null }?.trim()?.toInt()
                 ?: error("Failed to capture narabox-root PID")
+            launchedPid = pid
 
             var ticks = readProcStat(pid)?.ticks ?: 0L
             var state = DaemonState(pid, ticks)
@@ -262,21 +274,21 @@ object RootDaemonController {
                 val alive = if (ticks != 0L) isProcessAlive(state) else isPidAliveNonZombie(pid)
                 if (!alive) {
                     val tail = runCatching { logFile.readText().lines().takeLast(12).joinToString("\n") }.getOrDefault("")
-                    stopInternal()
+                    stopInternal(fallbackPid = launchedPid)
                     error("narabox-root exited early:\n$tail")
                 }
                 delay(150L)
             }
             val tail = runCatching { logFile.readText().lines().takeLast(12).joinToString("\n") }.getOrDefault("")
-            stopInternal()
+            stopInternal(fallbackPid = launchedPid)
             error("Timed out waiting for narabox-root command.sock\n$tail")
         } catch (e: CancellationException) {
-            stopInternal()
+            stopInternal(fallbackPid = launchedPid)
             throw e
         } catch (e: Throwable) {
             // Never leave a half-launched daemon, config or state file behind on errors
             // after the initial stopInternal().
-            runCatching { stopInternal() }
+            runCatching { stopInternal(fallbackPid = launchedPid) }
             Result.failure(e)
         }
     }
@@ -300,28 +312,32 @@ object RootDaemonController {
                 error("Failed to atomically replace runtime config")
             }
 
+            var rpcSucceeded = false
             try {
                 // Use the same synchronous gRPC ManagedService.ReloadService path as VPN mode
                 // so config errors or failed reloads are reported to the caller immediately.
+                // Go's naraboxroot.ServiceReload enforces a 40s server-side deadline; the 45s
+                // outer timeout guards against transport-level hangs and is converted to a failure.
                 Application.application.setupLibbox()
                 withTimeout(45_000L) {
                     checkNotNull(newStandaloneCommandClient()).use { client ->
                         client.serviceReload()
+                        rpcSucceeded = true
                     }
                 }
                 if (!isProcessAlive(state)) {
                     error("Root TUN daemon exited during reload")
                 }
                 Result.success(Unit)
+            } catch (e: TimeoutCancellationException) {
+                if (!rpcSucceeded && oldContent != null) {
+                    restoreConfigFile(cfg, oldContent)
+                }
+                Result.failure(IllegalStateException("Timed out waiting for Root TUN reload", e))
             } catch (t: Throwable) {
                 // Daemon rolls back in memory to its last good config; restore disk config to match.
-                if (oldContent != null) {
-                    val restoreTmp = File(cfg.parentFile, "$CONFIG_FILE_NAME.restore.tmp")
-                    runCatching {
-                        restoreTmp.writeText(oldContent)
-                        LibsuConfig.job("chmod 600 ${shellQuote(restoreTmp.absolutePath)}").exec()
-                        restoreTmp.renameTo(cfg)
-                    }
+                if (!rpcSucceeded && oldContent != null) {
+                    restoreConfigFile(cfg, oldContent)
                 }
                 throw t
             }
@@ -332,15 +348,39 @@ object RootDaemonController {
         }
     }
 
+    private fun restoreConfigFile(cfg: File, oldContent: String) {
+        val restoreTmp = File(cfg.parentFile, "$CONFIG_FILE_NAME.restore.tmp")
+        runCatching {
+            restoreTmp.writeText(oldContent)
+            LibsuConfig.job("chmod 600 ${shellQuote(restoreTmp.absolutePath)}").exec()
+            restoreTmp.renameTo(cfg)
+        }
+    }
+
+    private fun extractConfiguredRouteTables(cfg: File): Set<Int> {
+        if (!cfg.exists()) return emptySet()
+        return runCatching {
+            val obj = YamlJsonCodec.parseConfigToJsonObject(cfg.readText())
+            val inbounds = obj["inbounds"] as? JsonArray ?: return@runCatching emptySet()
+            inbounds.mapNotNull { elem ->
+                val inb = elem as? JsonObject ?: return@mapNotNull null
+                if ((inb["type"] as? JsonPrimitive)?.contentOrNull != "tun") return@mapNotNull null
+                (inb["iproute2_table_index"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull()
+                    ?.takeIf { it > 0 && it != 2022 }
+            }.toSet()
+        }.getOrDefault(emptySet())
+    }
+
     suspend fun stop() = withContext(Dispatchers.IO) {
         stopInternal()
     }
 
-    private fun stopInternal() {
+    private fun stopInternal(fallbackPid: Int? = null) {
         // Restore the default client socket path first so VPN/NORMAL standalone clients never dial root-tun.
         applyCommandSocketPath(false)
+        val extraTables = extractConfiguredRouteTables(configFile())
         try {
-            val target = resolveTargetDaemon()
+            val target = resolveTargetDaemon(fallbackPid)
             if (target != null) {
                 LibsuConfig.job("kill -TERM ${target.pid} 2>/dev/null || true").exec()
                 // Daemon cleanup timeout is at most ~5s iptables + 1s gRPC + 2s ndc; wait past it before SIGKILL.
@@ -359,7 +399,7 @@ object RootDaemonController {
                 }
             }
             // Clean up residual iptables/ip rule state (covers SIGKILL, crash, or leftover auto_redirect chains).
-            runCatching { runResidualCleanupShell() }
+            runCatching { runResidualCleanupShell(includeSharedSingTun = true, extraRouteTables = extraTables) }
         } finally {
             stateFile().delete()
             pidFile().delete()
@@ -375,12 +415,16 @@ object RootDaemonController {
         }
     }
 
-    private fun runResidualCleanupShell(includeSharedSingTun: Boolean = true) {
+    private fun runResidualCleanupShell(
+        includeSharedSingTun: Boolean = true,
+        extraRouteTables: Set<Int> = emptySet(),
+    ) {
         val script = buildResidualCleanupScript(
             rulesFilePath = dnsRulesFile().absolutePath,
             legacyRulesFilePath = File(filesDir(), DNS_RULES_FILE_NAME).absolutePath,
             legacyPrioFilePath = File(filesDir(), "root-tun-dns.prio").absolutePath,
             includeSharedSingTun = includeSharedSingTun,
+            extraRouteTables = extraRouteTables,
         )
         LibsuConfig.job(script).exec()
     }
@@ -390,21 +434,32 @@ object RootDaemonController {
         legacyRulesFilePath: String,
         legacyPrioFilePath: String,
         includeSharedSingTun: Boolean = true,
+        extraRouteTables: Set<Int> = emptySet(),
     ): String {
         val rulesPath = shellQuote(rulesFilePath)
         val rulesTmpPath = shellQuote("$rulesFilePath.tmp")
         val legacyRulesPath = shellQuote(legacyRulesFilePath)
         val legacyRulesTmpPath = shellQuote("$legacyRulesFilePath.tmp")
         val legacyPrioPath = shellQuote(legacyPrioFilePath)
+        val tablesToClean = (setOf(2022) + extraRouteTables.filter { it > 0 }).sorted()
         val sharedCleanScript = if (includeSharedSingTun) {
+            val tableLoops = tablesToClean.joinToString("\n") { table ->
+                """
+            i=0
+            while [ "${'$'}i" -lt 32 ] && ip rule del table $table >/dev/null 2>&1; do i=${'$'}((i + 1)); done
+            i=0
+            while [ "${'$'}i" -lt 32 ] && ip -6 rule del table $table >/dev/null 2>&1; do i=${'$'}((i + 1)); done
+                """.trimIndent()
+            }
             """
             clean_singtun_iptables "${'$'}IPT"
             clean_singtun_iptables "${'$'}IP6T"
 
+            $tableLoops
             i=0
-            while [ "${'$'}i" -lt 32 ] && ip rule del table 2022 >/dev/null 2>&1; do i=${'$'}((i + 1)); done
+            while [ "${'$'}i" -lt 32 ] && ip rule del pref 1 >/dev/null 2>&1; do i=${'$'}((i + 1)); done
             i=0
-            while [ "${'$'}i" -lt 32 ] && ip -6 rule del table 2022 >/dev/null 2>&1; do i=${'$'}((i + 1)); done
+            while [ "${'$'}i" -lt 32 ] && ip -6 rule del pref 1 >/dev/null 2>&1; do i=${'$'}((i + 1)); done
             """
         } else {
             ""
@@ -433,7 +488,9 @@ object RootDaemonController {
               bin="${'$'}1"
               for tbl in nat mangle filter; do
                 "${'$'}bin" -w 2 -t "${'$'}tbl" -S 2>/dev/null | awk '/^-A / && /-j sing-box(-[A-Za-z0-9_.-]+)?( |${'$'})/ {print}' | while IFS= read -r line; do
+                  set -f
                   set -- ${'$'}line
+                  set +f
                   hk="${'$'}2"
                   shift 2
                   "${'$'}bin" -w 2 -t "${'$'}tbl" -D "${'$'}hk" "${'$'}@" >/dev/null 2>&1 || true

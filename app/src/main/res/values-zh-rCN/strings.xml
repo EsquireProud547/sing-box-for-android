@@ -863,4 +863,8 @@
     <string name="tuning_find_process_desc">关闭可降低建连开销</string>
     <string name="tuning_sniff">协议嗅探</string>
     <string name="tuning_sniff_timeout">嗅探超时</string>
+    <string name="update_via_proxy_desc">通过当前本地代理更新，并解析订阅流量与到期信息</string>
+    <string name="merge_base_profile_hint">勾选的第一个配置将作为基准（保留其路由、DNS 与策略组）。</string>
+    <string name="per_app_missing_packages">已保存列表中存在已卸载或不可用应用：%s</string>
+    <string name="per_app_clear_missing">清理</string>
 </resources>
