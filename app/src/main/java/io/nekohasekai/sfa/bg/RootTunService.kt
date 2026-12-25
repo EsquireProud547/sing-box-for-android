@@ -328,6 +328,7 @@ class RootTunService : Service() {
             overrides = overrides,
             tunParams = tunParams,
             disableAllOverrides = Settings.disableAllOverrides,
+            prettyPrint = false,
             validator = { checkConfig(it) },
         )
         if (compiled.error != null) {
@@ -364,9 +365,10 @@ class RootTunService : Service() {
             stopAndAlert(Alert.StartService, startRes.exceptionOrNull()?.message, sessionId)
             return
         }
+        val startedGen = RootDaemonController.currentGeneration().takeIf { it > 0L }
         if (!currentCoroutineContext().isActive || status.value != Status.Starting || serviceSessionSeq.get() != sessionId) {
             withContext(NonCancellable) {
-                RootDaemonController.stop()
+                RootDaemonController.stop(expectedGeneration = startedGen)
             }
             return
         }
@@ -375,7 +377,7 @@ class RootTunService : Service() {
             if (status.value != Status.Starting || stoppedIntentionally || serviceSessionSeq.get() != sessionId) {
                 false
             } else {
-                activeLaunchGeneration = RootDaemonController.currentGeneration()
+                activeLaunchGeneration = startedGen ?: RootDaemonController.currentGeneration()
                 setServiceStatus(Status.Started)
                 notification.show(lastProfileName, R.string.status_started)
                 true
@@ -383,7 +385,7 @@ class RootTunService : Service() {
         }
         if (!transitioned) {
             withContext(NonCancellable) {
-                RootDaemonController.stop()
+                RootDaemonController.stop(expectedGeneration = startedGen)
             }
             return
         }

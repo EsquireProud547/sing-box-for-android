@@ -1220,4 +1220,70 @@ class RuntimeTunInjectorTest {
         val meshEntry = out["services"]!!.jsonArray[0].jsonObject["mesh_with"]!!.jsonArray[0].jsonObject
         assertNull(meshEntry["routing_mark"])
     }
+
+    @Test
+    fun `auto_redirect strips routing_mark from cloudflared dialers and inline http_client options`() {
+        val cfg = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            {
+              "inbounds": [
+                {
+                  "type": "cloudflared",
+                  "tag": "cf-in",
+                  "control_dialer": { "routing_mark": 100 },
+                  "tunnel_dialer": { "routing_mark": 101 }
+                },
+                {
+                  "type": "hysteria2",
+                  "tag": "hy2-in",
+                  "realm": { "http_client": { "routing_mark": 102 } },
+                  "tls": { "acme": { "http_client": { "routing_mark": 103 } } }
+                },
+                {
+                  "type": "tailcat",
+                  "tag": "tc-in",
+                  "http_client": { "routing_mark": 104 }
+                }
+              ],
+              "outbounds": [
+                { "type": "tailcat", "tag": "tc-out", "http_client": { "routing_mark": 105 } },
+                { "type": "direct", "tag": "direct" }
+              ],
+              "services": [
+                {
+                  "type": "derp",
+                  "tag": "derp-svc",
+                  "verify_client_url": [
+                    "https://plain.example.com",
+                    { "url": "https://verify.example.com", "routing_mark": 106 }
+                  ]
+                }
+              ],
+              "route": {
+                "rule_set": [
+                  { "tag": "rs-remote", "type": "remote", "url": "https://example.com/rs.srs", "http_client": { "routing_mark": 107 } }
+                ]
+              }
+            }
+            """.trimIndent(),
+        )
+        val out = RuntimeTunInjector.inject(
+            cfg,
+            RuntimeTunParams(runMode = ServiceMode.ROOT_TUN, autoRedirect = true, myUid = 10100),
+        )
+        val inboundsByTag = out["inbounds"]!!.jsonArray.associateBy { it.jsonObject["tag"]?.jsonPrimitive?.content }
+        assertNull(inboundsByTag["cf-in"]!!.jsonObject["control_dialer"]!!.jsonObject["routing_mark"])
+        assertNull(inboundsByTag["cf-in"]!!.jsonObject["tunnel_dialer"]!!.jsonObject["routing_mark"])
+        assertNull(inboundsByTag["hy2-in"]!!.jsonObject["realm"]!!.jsonObject["http_client"]!!.jsonObject["routing_mark"])
+        assertNull(
+            inboundsByTag["hy2-in"]!!.jsonObject["tls"]!!.jsonObject["acme"]!!.jsonObject["http_client"]!!.jsonObject["routing_mark"],
+        )
+        assertNull(inboundsByTag["tc-in"]!!.jsonObject["http_client"]!!.jsonObject["routing_mark"])
+        val tcOut = out["outbounds"]!!.jsonArray.first { it.jsonObject["tag"]?.jsonPrimitive?.content == "tc-out" }.jsonObject
+        assertNull(tcOut["http_client"]!!.jsonObject["routing_mark"])
+        val verifyObj = out["services"]!!.jsonArray[0].jsonObject["verify_client_url"]!!.jsonArray[1].jsonObject
+        assertNull(verifyObj["routing_mark"])
+        val rsHttpClient = out["route"]!!.jsonObject["rule_set"]!!.jsonArray[0].jsonObject["http_client"]!!.jsonObject
+        assertNull(rsHttpClient["routing_mark"])
+    }
 }

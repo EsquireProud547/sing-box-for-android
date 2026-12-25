@@ -514,4 +514,97 @@ class ProfileMergerTest {
             merged["dns"]!!.jsonObject["servers"]!!.jsonArray[0].jsonObject["detour"]!!.jsonPrimitive.content,
         )
     }
+
+    @Test
+    fun `merge remaps object-form selector default and extended 1_15 detour references`() {
+        val p1 = """
+            {
+              "inbounds": [
+                {
+                  "type": "cloudflared",
+                  "tag": "cf-in",
+                  "control_dialer": { "detour": "nodeA" },
+                  "tunnel_dialer": { "detour": { "tag": "nodeA", "network": "tcp" } }
+                },
+                {
+                  "type": "tailcat",
+                  "tag": "tc-in",
+                  "detour": "nodeA"
+                },
+                {
+                  "type": "mixed",
+                  "tag": "mixed-in",
+                  "detour": "other-in"
+                }
+              ],
+              "outbounds": [
+                {
+                  "type": "selector",
+                  "tag": "proxy",
+                  "outbounds": ["nodeA"],
+                  "default": { "tag": "nodeA", "network": "tcp" }
+                },
+                { "type": "socks", "tag": "nodeA", "server": "1.1.1.1", "server_port": 1080 },
+                { "type": "direct", "tag": "direct" }
+              ],
+              "route": {
+                "geoip": { "download_detour": "nodeA" },
+                "geosite": { "download_detour": "nodeA" },
+                "rule_set": [
+                  { "tag": "rs1", "type": "remote", "url": "https://example.com/a.srs", "http_client": { "detour": "nodeA" } }
+                ]
+              },
+              "services": [
+                {
+                  "type": "derp",
+                  "tag": "d",
+                  "mesh_with": [{ "server": "m.example.com", "server_port": 443, "detour": "nodeA" }],
+                  "verify_client_url": [{ "url": "https://v.example.com", "detour": "nodeA" }]
+                }
+              ],
+              "experimental": {
+                "clash_api": { "external_ui_download_detour": "nodeA" }
+              }
+            }
+        """.trimIndent()
+        val p2 = """
+            {
+              "outbounds": [
+                { "type": "socks", "tag": "nodeB", "server": "2.2.2.2", "server_port": 1080 }
+              ]
+            }
+        """.trimIndent()
+        val merged = YamlJsonCodec.parseConfigToJsonObject(
+            ProfileMerger.merge(listOf("S1" to p1, "S2" to p2), addPrefix = true, deduplicate = false),
+        )
+        val proxyGrp = merged["outbounds"]!!.jsonArray.first { it.jsonObject["tag"]!!.jsonPrimitive.content == "proxy" }.jsonObject
+        val defaultObj = proxyGrp["default"]!!.jsonObject
+        assertEquals("[S1] nodeA", defaultObj["tag"]!!.jsonPrimitive.content)
+        assertEquals("tcp", defaultObj["network"]!!.jsonPrimitive.content)
+
+        val route = merged["route"]!!.jsonObject
+        assertEquals("[S1] nodeA", route["geoip"]!!.jsonObject["download_detour"]!!.jsonPrimitive.content)
+        assertEquals("[S1] nodeA", route["geosite"]!!.jsonObject["download_detour"]!!.jsonPrimitive.content)
+        assertEquals(
+            "[S1] nodeA",
+            route["rule_set"]!!.jsonArray[0].jsonObject["http_client"]!!.jsonObject["detour"]!!.jsonPrimitive.content,
+        )
+        assertEquals(
+            "[S1] nodeA",
+            merged["experimental"]!!.jsonObject["clash_api"]!!.jsonObject["external_ui_download_detour"]!!.jsonPrimitive.content,
+        )
+        val derp = merged["services"]!!.jsonArray[0].jsonObject
+        assertEquals("[S1] nodeA", derp["mesh_with"]!!.jsonArray[0].jsonObject["detour"]!!.jsonPrimitive.content)
+        assertEquals("[S1] nodeA", derp["verify_client_url"]!!.jsonArray[0].jsonObject["detour"]!!.jsonPrimitive.content)
+
+        val inboundsByTag = merged["inbounds"]!!.jsonArray.associateBy { it.jsonObject["tag"]!!.jsonPrimitive.content }
+        assertEquals("[S1] nodeA", inboundsByTag["cf-in"]!!.jsonObject["control_dialer"]!!.jsonObject["detour"]!!.jsonPrimitive.content)
+        assertEquals(
+            "[S1] nodeA",
+            inboundsByTag["cf-in"]!!.jsonObject["tunnel_dialer"]!!.jsonObject["detour"]!!.jsonObject["tag"]!!.jsonPrimitive.content,
+        )
+        assertEquals("[S1] nodeA", inboundsByTag["tc-in"]!!.jsonObject["detour"]!!.jsonPrimitive.content)
+        // Non-tailcat ListenOptions.detour references another inbound tag and must NOT be remapped.
+        assertEquals("other-in", inboundsByTag["mixed-in"]!!.jsonObject["detour"]!!.jsonPrimitive.content)
+    }
 }

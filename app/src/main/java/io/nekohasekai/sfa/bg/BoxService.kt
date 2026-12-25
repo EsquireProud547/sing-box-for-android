@@ -128,6 +128,9 @@ class BoxService(private val service: Service, private val platformInterface: Pl
          * can migrate it to sing-tun's native Go stack (libbox.aar is built without with_gvisor).
          */
         internal fun hasLegacyGvisorStack(rawContent: String): Boolean {
+            // Fast pre-check: avoid full JSON/YAML DOM parse on profiles that do not configure
+            // a TUN `stack` key (previously checking "mixed" alone matched `"type": "mixed"`).
+            if (!rawContent.contains("stack")) return false
             if (!rawContent.contains("gvisor") && !rawContent.contains("mixed")) return false
             return runCatching {
                 val obj = YamlJsonCodec.parseConfigToJsonObject(rawContent)
@@ -498,14 +501,17 @@ class BoxService(private val service: Service, private val platformInterface: Pl
         DefaultNetworkMonitor.stop()
         closeCommandServer()
         withContext(Dispatchers.Main) {
-            if (receiverRegistered) {
-                service.unregisterReceiver(receiver)
-                receiverRegistered = false
-            }
-            notification.close()
             binder.broadcast { callback ->
                 callback.onServiceAlert(type.ordinal, message)
             }
+            if (status.value == Status.Stopping) {
+                return@withContext
+            }
+            if (receiverRegistered) {
+                runCatching { service.unregisterReceiver(receiver) }
+                receiverRegistered = false
+            }
+            notification.close()
             service.stopSelf()
             setServiceStatus(Status.Stopped)
         }
@@ -709,6 +715,7 @@ class BoxService(private val service: Service, private val platformInterface: Pl
             overrides = overrides,
             tunParams = tunParams,
             disableAllOverrides = Settings.disableAllOverrides,
+            prettyPrint = false,
             validator = { checkConfig(it) },
         )
         if (result.error != null) {

@@ -37,6 +37,9 @@ class RootDaemonControllerScriptTest {
         assertTrue(script.contains("table 2022"))
         assertTrue(script.contains("ip rule del pref 1"))
         assertTrue(script.contains("ip -6 rule del pref 1"))
+        assertTrue(script.contains("-D \"\$hk\" -p udp --dport 53 -j \"\$ch\""))
+        assertTrue(script.contains("-D \"\$hk\" -p tcp --dport 53 -j \"\$ch\""))
+        assertTrue(script.contains("-D \"\$hk\" -j \"\$ch\""))
         // Flush loop must appear before delete loop so cross-chain references do not block -X.
         val flushIdx = script.indexOf("-F \"\$ch\"")
         val deleteIdx = script.indexOf("-X \"\$ch\"")
@@ -120,7 +123,8 @@ class RootDaemonControllerScriptTest {
     @Test
     fun `buildVerifiedSignalScript checks non-zombie state and starttime ticks before signaling`() {
         val script = RootDaemonController.buildVerifiedSignalScript(pid = 4321, expectedTicks = 987654L, signal = "USR1")
-        assertTrue(script.contains("/proc/4321/stat"))
+        assertTrue(script.contains("IFS= read -r stat_line < /proc/4321/stat 2>/dev/null || exit 0"))
+        assertFalse(script.contains("cat /proc/4321/stat"))
         assertTrue(script.contains("set -f"))
         assertTrue(script.contains("\"\$1\" != \"Z\""))
         assertTrue(script.contains("\"\${20}\" = \"987654\""))
@@ -130,7 +134,8 @@ class RootDaemonControllerScriptTest {
     @Test
     fun `buildStopAndWaitScript verifies starttime ticks before SIGTERM and SIGKILL in one shell`() {
         val verified = RootDaemonController.buildStopAndWaitScript(pid = 4321, expectedTicks = 987654L)
-        assertTrue(verified.contains("/proc/4321/stat"))
+        assertTrue(verified.contains("IFS= read -r stat_line < /proc/4321/stat 2>/dev/null || return 1"))
+        assertFalse(verified.contains("cat /proc/4321/stat"))
         assertTrue(verified.contains("set -f"))
         assertTrue(verified.contains("\"\$1\" != \"Z\""))
         assertTrue(verified.contains("\"\${20}\" = \"987654\""))

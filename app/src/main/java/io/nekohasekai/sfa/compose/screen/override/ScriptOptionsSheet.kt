@@ -34,6 +34,7 @@ import io.nekohasekai.sfa.database.OverrideItem
 import io.nekohasekai.sfa.database.OverrideManager
 import io.nekohasekai.sfa.override.JsOverrideEngine
 import io.nekohasekai.sfa.override.ScriptMetadata
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -60,9 +61,8 @@ fun ScriptOptionsSheet(
     fun persistSnapshot() {
         val version = saveVersion.incrementAndGet()
         val snapshot = optionValues.toMap()
-        val updatedItem = item.copy(
-            scriptOptionsJson = JsonObject(snapshot.mapValues { JsonPrimitive(it.value) }).toString(),
-        )
+        val serializedOptions = JsonObject(snapshot.mapValues { JsonPrimitive(it.value) }).toString()
+        val itemId = item.id
         // Persist on ServiceTransitions.scope so immediately dismissing the sheet after toggling
         // never cancels the database write.
         ServiceTransitions.scope.launch {
@@ -70,7 +70,15 @@ fun ScriptOptionsSheet(
             saveMutex.withLock {
                 // Skip superseded snapshots if concurrent coroutines enter the mutex out of order.
                 if (version != saveVersion.get()) return@withLock
-                persisted = runCatching { OverrideManager.update(updatedItem) }.isSuccess
+                persisted = try {
+                    val latest = OverrideManager.get(itemId) ?: return@withLock
+                    OverrideManager.update(latest.copy(scriptOptionsJson = serializedOptions))
+                    true
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    false
+                }
             }
             if (persisted) {
                 withContext(Dispatchers.Main) { onOptionsUpdated() }

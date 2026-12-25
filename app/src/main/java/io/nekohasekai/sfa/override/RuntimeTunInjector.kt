@@ -732,7 +732,7 @@ object RuntimeTunInjector {
 
     private fun stripRoutingMarks(root: LinkedHashMap<String, JsonElement>) {
         val arraySections = mapOf(
-            "outbounds" to emptyList(),
+            "outbounds" to listOf("http_client"),
             "endpoints" to listOf("derp_dialer", "wireguard_dialer"),
             "http_clients" to emptyList(),
             "services" to listOf("control_dialer", "tunnel_dialer"),
@@ -744,18 +744,41 @@ object RuntimeTunInjector {
                 root[section] = updated
             }
         }
-        // DERP service mesh_with entries embed DialerOptions (option/tailscale.go DERPMeshOptions).
+        // DERP service mesh_with (DialerOptions) and verify_client_url (HTTPClientOptions) embed routing_mark.
         val services = root["services"] as? JsonArray
         if (services != null) {
             var servicesChanged = false
             val updatedServices = services.map { elem ->
                 val obj = elem as? JsonObject ?: return@map elem
-                val meshWith = obj["mesh_with"] as? JsonArray ?: return@map elem
-                val (strippedMesh, meshChanged) = stripRoutingMarksFromArray(meshWith)
-                if (meshChanged) {
+                var map: LinkedHashMap<String, JsonElement>? = null
+                val meshWith = obj["mesh_with"] as? JsonArray
+                if (meshWith != null) {
+                    val (strippedMesh, meshChanged) = stripRoutingMarksFromArray(meshWith)
+                    if (meshChanged) {
+                        map = LinkedHashMap(obj)
+                        map["mesh_with"] = strippedMesh
+                    }
+                }
+                val verifyUrls = (map ?: obj)["verify_client_url"]
+                when (verifyUrls) {
+                    is JsonArray -> {
+                        val (strippedUrls, urlsChanged) = stripRoutingMarksFromArray(verifyUrls)
+                        if (urlsChanged) {
+                            if (map == null) map = LinkedHashMap(obj)
+                            map["verify_client_url"] = strippedUrls
+                        }
+                    }
+                    is JsonObject -> {
+                        val (strippedUrl, urlChanged) = stripRoutingMarkFromObject(verifyUrls)
+                        if (urlChanged) {
+                            if (map == null) map = LinkedHashMap(obj)
+                            map["verify_client_url"] = strippedUrl
+                        }
+                    }
+                    else -> {}
+                }
+                if (map != null) {
                     servicesChanged = true
-                    val map = LinkedHashMap<String, JsonElement>(obj)
-                    map["mesh_with"] = strippedMesh
                     JsonObject(map)
                 } else {
                     elem
@@ -776,6 +799,16 @@ object RuntimeTunInjector {
             }
             if (inboundsChanged) {
                 root["inbounds"] = JsonArray(updatedInbounds)
+            }
+        }
+        val routeElem = root["route"] as? JsonObject
+        val ruleSets = routeElem?.get("rule_set") as? JsonArray
+        if (routeElem != null && ruleSets != null) {
+            val (updatedRuleSets, rsChanged) = stripRoutingMarksFromArray(ruleSets, listOf("http_client"))
+            if (rsChanged) {
+                val routeMap = LinkedHashMap<String, JsonElement>(routeElem)
+                routeMap["rule_set"] = updatedRuleSets
+                root["route"] = JsonObject(routeMap)
             }
         }
         val ntpElem = root["ntp"] as? JsonObject
@@ -808,14 +841,36 @@ object RuntimeTunInjector {
             changed = true
         }
 
+        // Cloudflared inbound (control_dialer, tunnel_dialer) & Tailcat inbound (inline http_client).
+        for (nestedKey in listOf("control_dialer", "tunnel_dialer", "http_client")) {
+            val nestedObj = inboundMap[nestedKey] as? JsonObject ?: continue
+            if (nestedObj.containsKey("routing_mark")) {
+                inboundMap[nestedKey] = JsonObject(nestedObj.filterKeys { it != "routing_mark" })
+                changed = true
+            }
+        }
+
+        // Hysteria2 inbound realm.http_client embeds DialerOptions (option/hysteria2.go).
+        val realmObj = inboundMap["realm"] as? JsonObject
+        val realmHttpClient = realmObj?.get("http_client") as? JsonObject
+        if (realmObj != null && realmHttpClient != null && realmHttpClient.containsKey("routing_mark")) {
+            val realmMap = LinkedHashMap<String, JsonElement>(realmObj)
+            realmMap["http_client"] = JsonObject(realmHttpClient.filterKeys { it != "routing_mark" })
+            inboundMap["realm"] = JsonObject(realmMap)
+            changed = true
+        }
+
         val tlsObj = inboundMap["tls"] as? JsonObject
         if (tlsObj != null) {
             val tlsMap = LinkedHashMap<String, JsonElement>(tlsObj)
             var tlsChanged = false
             val acmeObj = tlsMap["acme"] as? JsonObject
-            if (acmeObj != null && acmeObj.containsKey("routing_mark")) {
-                tlsMap["acme"] = JsonObject(acmeObj.filterKeys { it != "routing_mark" })
-                tlsChanged = true
+            if (acmeObj != null) {
+                val (strippedAcme, acmeChanged) = stripRoutingMarkFromObject(acmeObj, listOf("http_client"))
+                if (acmeChanged) {
+                    tlsMap["acme"] = strippedAcme
+                    tlsChanged = true
+                }
             }
             val realityObj = tlsMap["reality"] as? JsonObject
             val realityHandshake = realityObj?.get("handshake") as? JsonObject

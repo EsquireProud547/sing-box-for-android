@@ -142,6 +142,7 @@ fun EditOverrideScreen(
     var canRedo by remember { mutableStateOf(false) }
     var debugResult by remember { mutableStateOf<CompileResult?>(null) }
     var isSaving by remember { mutableStateOf(false) }
+    var isActiveComposition by remember { mutableStateOf(true) }
 
     LaunchedEffect(overrideId) {
         val draft = if (!editorState.initialized && overrideId <= 0) OverrideDraftStore.consume() else null
@@ -185,6 +186,10 @@ fun EditOverrideScreen(
 
     DisposableEffect(Unit) {
         onDispose {
+            isActiveComposition = false
+            // Snapshot editor body on teardown (e.g. config change) instead of copying up to
+            // 2 MB of text on every keystroke.
+            editorRef?.let { editorState.codeText = it.getText() }
             editorRef?.release()
             editorRef = null
         }
@@ -241,7 +246,9 @@ fun EditOverrideScreen(
                 if (saveError == null) {
                     Toast.makeText(appContext, R.string.override_saved, Toast.LENGTH_SHORT).show()
                     notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload)
-                    navController.navigateUp()
+                    if (isActiveComposition) {
+                        navController.navigateUp()
+                    }
                 } else {
                     Toast.makeText(
                         appContext,
@@ -558,7 +565,6 @@ fun EditOverrideScreen(
                 factory = { ctx ->
                     ProfileCodeEditor(ctx, syntaxForType(type)).also { editor ->
                         editor.onTextChanged = {
-                            editorState.codeText = editor.getText()
                             canUndo = editor.canUndo()
                             canRedo = editor.canRedo()
                         }

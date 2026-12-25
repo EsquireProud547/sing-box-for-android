@@ -125,21 +125,21 @@ class ServiceNotification(private val status: MutableLiveData<Status>, private v
 
     suspend fun start() {
         if (Settings.dynamicNotification && checkPermission()) {
-            val shouldConnect = withContext(Dispatchers.Main) {
-                if (status.value != Status.Started) {
-                    false
-                } else {
-                    registerReceiver()
-                    Application.powerManager.isInteractive
+            withContext(Dispatchers.Main) {
+                synchronized(notificationBuilderLock) {
+                    if (closed || status.value != Status.Started) {
+                        return@withContext
+                    }
+                    registerReceiverLocked()
+                    if (Application.powerManager.isInteractive) {
+                        commandClient.connect()
+                    }
                 }
-            }
-            if (shouldConnect) {
-                commandClient.connect()
             }
         }
     }
 
-    private fun registerReceiver() {
+    private fun registerReceiverLocked() {
         if (receiverRegistered) return
         ContextCompat.registerReceiver(
             service,
@@ -174,8 +174,10 @@ class ServiceNotification(private val status: MutableLiveData<Status>, private v
     override fun onReceive(context: Context, intent: Intent) {
         when (intent.action) {
             Intent.ACTION_SCREEN_ON -> {
-                if (status.value == Status.Started) {
-                    commandClient.connect()
+                synchronized(notificationBuilderLock) {
+                    if (!closed && status.value == Status.Started) {
+                        commandClient.connect()
+                    }
                 }
             }
 
@@ -186,18 +188,20 @@ class ServiceNotification(private val status: MutableLiveData<Status>, private v
     }
 
     fun close() {
+        val shouldUnregister: Boolean
         synchronized(notificationBuilderLock) {
             closed = true
             lastStatusText = null
             lastUplink = -1L
             lastDownlink = -1L
+            commandClient.disconnect()
+            shouldUnregister = receiverRegistered
+            receiverRegistered = false
             ServiceCompat.stopForeground(service, ServiceCompat.STOP_FOREGROUND_REMOVE)
             Application.notificationManager.cancel(notificationId)
         }
-        commandClient.disconnect()
-        if (receiverRegistered) {
+        if (shouldUnregister) {
             runCatching { service.unregisterReceiver(this) }
-            receiverRegistered = false
         }
     }
 }

@@ -21,6 +21,7 @@ object ConfigCompiler {
         overrides: List<OverrideEntry>,
         tunParams: RuntimeTunParams,
         disableAllOverrides: Boolean = false,
+        prettyPrint: Boolean = true,
         jsRuntime: JsRuntime = QuickJsRuntime,
         validator: ((String) -> Unit)? = null,
     ): CompileResult {
@@ -87,7 +88,11 @@ object ConfigCompiler {
         // Always run RuntimeTunInjector so ROOT_TUN keeps auto_route/exclude_uid/default_mark/auto_redirect
         // even when user overrides are disabled. NORMAL mode returns the base object unchanged.
         currentObj = RuntimeTunInjector.inject(currentObj, tunParams)
-        val compiledJson = YamlJsonCodec.prettyJson(currentObj)
+        val compiledJson = if (prettyPrint) {
+            YamlJsonCodec.prettyJson(currentObj)
+        } else {
+            YamlJsonCodec.compactJson(currentObj)
+        }
 
         val validationErr = validator?.let { check ->
             runCatching { check(compiledJson) }.exceptionOrNull()?.message

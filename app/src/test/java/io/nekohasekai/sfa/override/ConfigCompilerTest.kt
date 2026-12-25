@@ -169,4 +169,33 @@ class ConfigCompilerTest {
         )
         assertEquals("invalid route rule", validationErr.error)
     }
+
+    @Test
+    fun `compile emits compact JSON when prettyPrint is false`() = runTest {
+        val raw = """
+            {
+              "outbounds": [{"type": "direct", "tag": "direct"}],
+              "route": {"rules": []}
+            }
+        """.trimIndent()
+        val pretty = ConfigCompiler.compile(
+            rawConfig = raw,
+            overrides = emptyList(),
+            tunParams = RuntimeTunParams(runMode = ServiceMode.NORMAL),
+            prettyPrint = true,
+        )
+        val compact = ConfigCompiler.compile(
+            rawConfig = raw,
+            overrides = emptyList(),
+            tunParams = RuntimeTunParams(runMode = ServiceMode.NORMAL),
+            prettyPrint = false,
+        )
+        assertNull(compact.error)
+        assertTrue(pretty.compiledJson.contains("\n"))
+        assertTrue(!compact.compiledJson.contains("\n"))
+        assertEquals(
+            Json.parseToJsonElement(pretty.compiledJson),
+            Json.parseToJsonElement(compact.compiledJson),
+        )
+    }
 }

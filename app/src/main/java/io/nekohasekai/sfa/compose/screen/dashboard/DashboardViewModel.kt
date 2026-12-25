@@ -22,7 +22,9 @@ import io.nekohasekai.sfa.utils.CommandClient
 import io.nekohasekai.sfa.utils.CommandTarget
 import io.nekohasekai.sfa.utils.HTTPClient
 import io.nekohasekai.sfa.utils.RemoteControlManager
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -124,6 +126,7 @@ class DashboardViewModel :
     CommandClient.Handler {
     private val _serviceStatus = MutableStateFlow(Status.Stopped)
     val serviceStatus: StateFlow<Status> = _serviceStatus.asStateFlow()
+    private var reloadStartedAtJob: Job? = null
 
     internal val commandClient =
         CommandClient(
@@ -484,6 +487,8 @@ class DashboardViewModel :
             }
 
             Status.Stopped -> {
+                reloadStartedAtJob?.cancel()
+                reloadStartedAtJob = null
                 if (isRemote) {
                     return
                 }
@@ -515,7 +520,8 @@ class DashboardViewModel :
     }
 
     private fun reloadStartedAt() {
-        viewModelScope.launch(Dispatchers.IO) {
+        reloadStartedAtJob?.cancel()
+        reloadStartedAtJob = viewModelScope.launch(Dispatchers.IO) {
             repeat(6) { attempt ->
                 try {
                     val startedAt = checkNotNull(newStandaloneCommandClient()).use { it.getStartedAt() }
@@ -527,6 +533,8 @@ class DashboardViewModel :
                         }
                         return@launch
                     }
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (_: Exception) {
                 }
                 if (attempt < 5) {

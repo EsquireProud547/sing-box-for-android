@@ -80,5 +80,11 @@ class BoxServiceTest {
                 """{"inbounds":[{"type":"tun","tag":"tun-in"}]}""",
             ),
         )
+        // Fast-path pre-check: profiles with "type": "mixed" but no "stack" key skip DOM parsing altogether.
+        assertFalse(
+            BoxService.hasLegacyGvisorStack(
+                """not-valid-json-but-contains-mixed-and-gvisor-without-stack-key""",
+            ),
+        )
     }
 }

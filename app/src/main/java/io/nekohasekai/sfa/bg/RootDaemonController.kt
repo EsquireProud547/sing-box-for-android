@@ -12,6 +12,7 @@ import io.nekohasekai.sfa.ktx.writeTextAtomically
 import io.nekohasekai.sfa.override.YamlJsonCodec
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
@@ -143,7 +144,7 @@ object RootDaemonController {
 
     private fun readProcStat(pid: Int): ProcStat? {
         if (pid <= 0) return null
-        val res = LibsuConfig.job("cat /proc/$pid/stat 2>/dev/null").exec()
+        val res = LibsuConfig.job("IFS= read -r stat_line < /proc/$pid/stat 2>/dev/null && printf '%s\\n' \"\$stat_line\"").exec()
         if (!res.isSuccess || res.out.isEmpty()) return null
         val statLine = res.out.firstOrNull() ?: return null
         val rparen = statLine.lastIndexOf(')')
@@ -158,11 +159,6 @@ object RootDaemonController {
     private fun isProcessAlive(state: DaemonState): Boolean {
         val current = readProcStat(state.pid) ?: return false
         return current.state != 'Z' && current.ticks == state.startTimeTicks
-    }
-
-    private fun isPidAliveNonZombie(pid: Int): Boolean {
-        val st = readProcStat(pid) ?: return false
-        return st.state != 'Z'
     }
 
     private fun isNaraboxDaemonPid(pid: Int): Boolean {
@@ -182,13 +178,17 @@ object RootDaemonController {
         val state = readState()
         if (state != null && isProcessAlive(state)) return state
         val pidFromFile = readPidFile()
-        if (pidFromFile != null && isPidAliveNonZombie(pidFromFile) && isNaraboxDaemonPid(pidFromFile)) {
-            val ticks = readProcStat(pidFromFile)?.ticks ?: 0L
-            return DaemonState(pidFromFile, ticks)
+        if (pidFromFile != null) {
+            val st = readProcStat(pidFromFile)
+            if (st != null && st.state != 'Z' && isNaraboxDaemonPid(pidFromFile)) {
+                return DaemonState(pidFromFile, st.ticks)
+            }
         }
-        if (fallbackPid != null && fallbackPid > 0 && isPidAliveNonZombie(fallbackPid) && isNaraboxDaemonPid(fallbackPid)) {
-            val ticks = readProcStat(fallbackPid)?.ticks ?: 0L
-            return DaemonState(fallbackPid, ticks)
+        if (fallbackPid != null && fallbackPid > 0) {
+            val st = readProcStat(fallbackPid)
+            if (st != null && st.state != 'Z' && isNaraboxDaemonPid(fallbackPid)) {
+                return DaemonState(fallbackPid, st.ticks)
+            }
         }
         return null
     }
@@ -419,18 +419,23 @@ object RootDaemonController {
                 }
                 Result.success(Unit)
             } catch (e: TimeoutCancellationException) {
-                operationMutex.withLock {
-                    if (!rpcSucceeded && oldContent != null && !stopping.get() && launchGeneration.get() == generation && stateFile().exists()) {
-                        restoreConfigFile(cfg, oldContent)
+                withContext(NonCancellable) {
+                    operationMutex.withLock {
+                        if (!rpcSucceeded && oldContent != null && !stopping.get() && launchGeneration.get() == generation && stateFile().exists()) {
+                            restoreConfigFile(cfg, oldContent)
+                        }
                     }
                 }
                 Result.failure(IllegalStateException("Timed out waiting for Root TUN reload", e))
             } catch (t: Throwable) {
                 // Daemon rolls back in memory to its last good config; restore disk config to match
                 // unless the daemon is being stopped (which deletes runtime-root.json) or restarted.
-                operationMutex.withLock {
-                    if (!rpcSucceeded && oldContent != null && !stopping.get() && launchGeneration.get() == generation && stateFile().exists()) {
-                        restoreConfigFile(cfg, oldContent)
+                // Run under NonCancellable so caller cancellation does not skip the mutex/restore.
+                withContext(NonCancellable) {
+                    operationMutex.withLock {
+                        if (!rpcSucceeded && oldContent != null && !stopping.get() && launchGeneration.get() == generation && stateFile().exists()) {
+                            restoreConfigFile(cfg, oldContent)
+                        }
                     }
                 }
                 throw t
@@ -510,7 +515,7 @@ object RootDaemonController {
     }
 
     internal fun buildVerifiedSignalScript(pid: Int, expectedTicks: Long, signal: String): String = """
-        stat_line=${'$'}(cat /proc/$pid/stat 2>/dev/null) || exit 0
+        IFS= read -r stat_line < /proc/$pid/stat 2>/dev/null || exit 0
         rest=${'$'}{stat_line##*) }
         set -f
         set -- ${'$'}rest
@@ -521,7 +526,8 @@ object RootDaemonController {
     /**
      * Single-shell stop script: verifies non-zombie state and starttime ticks (when expectedTicks > 0)
      * before sending SIGTERM and before escalating to SIGKILL, avoiding PID-reuse TOCTOU and replacing
-     * up to ~120 per-100ms Java->su round-trips with one root shell invocation.
+     * up to ~120 per-100ms Java->su round-trips with one root shell invocation (using POSIX sh
+     * builtin `read` to avoid forking `cat` on every poll iteration).
      */
     internal fun buildStopAndWaitScript(
         pid: Int,
@@ -536,7 +542,7 @@ object RootDaemonController {
         }
         return """
             is_target_alive() {
-              stat_line=${'$'}(cat /proc/$pid/stat 2>/dev/null) || return 1
+              IFS= read -r stat_line < /proc/$pid/stat 2>/dev/null || return 1
               rest=${'$'}{stat_line##*) }
               set -f
               set -- ${'$'}rest
@@ -750,6 +756,14 @@ object RootDaemonController {
             clean_chain() {
               bin="${'$'}1"; tbl="${'$'}2"; hk="${'$'}3"; ch="${'$'}4"
               i=0
+              while [ "${'$'}i" -lt 32 ] && "${'$'}bin" -w 2 -t "${'$'}tbl" -D "${'$'}hk" -p udp --dport 53 -j "${'$'}ch" >/dev/null 2>&1; do
+                i=${'$'}((i + 1))
+              done
+              i=0
+              while [ "${'$'}i" -lt 32 ] && "${'$'}bin" -w 2 -t "${'$'}tbl" -D "${'$'}hk" -p tcp --dport 53 -j "${'$'}ch" >/dev/null 2>&1; do
+                i=${'$'}((i + 1))
+              done
+              i=0
               while [ "${'$'}i" -lt 32 ] && "${'$'}bin" -w 2 -t "${'$'}tbl" -D "${'$'}hk" -j "${'$'}ch" >/dev/null 2>&1; do
                 i=${'$'}((i + 1))
               done
@@ -816,8 +830,9 @@ object RootDaemonController {
                 return@withContext Result.success(Unit)
             }
             val script = buildBootScript(Application.application.packageName)
+            val tmpPath = "$BOOT_SCRIPT_PATH.tmp"
             val res = LibsuConfig.job(
-                "mkdir -p /data/adb/service.d && printf '%s\\n' ${shellQuote(script)} > ${shellQuote(BOOT_SCRIPT_PATH)} && chmod 755 ${shellQuote(BOOT_SCRIPT_PATH)}",
+                "mkdir -p /data/adb/service.d && printf '%s\\n' ${shellQuote(script)} > ${shellQuote(tmpPath)} && chmod 755 ${shellQuote(tmpPath)} && mv -f ${shellQuote(tmpPath)} ${shellQuote(BOOT_SCRIPT_PATH)}",
             ).exec()
             if (!res.isSuccess) {
                 error("Failed to write boot script: ${res.err.joinToString("\n")}")

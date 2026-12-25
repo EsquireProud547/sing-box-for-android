@@ -345,23 +345,12 @@ fun OverrideListScreen(
                                     Switch(
                                         checked = item.enabled,
                                         onCheckedChange = { checked ->
-                                            val updated = OverrideItem(
-                                                id = item.id,
-                                                userOrder = item.userOrder,
-                                                name = item.name,
-                                                type = item.type,
-                                                enabled = checked,
-                                                scopeProfileId = item.scopeProfileId,
-                                                path = item.path,
-                                                remoteUrl = item.remoteUrl,
-                                                autoUpdate = item.autoUpdate,
-                                                lastUpdated = item.lastUpdated,
-                                                scriptOptionsJson = item.scriptOptionsJson,
-                                            )
+                                            val itemId = item.id
                                             val appContext = context.applicationContext
                                             ServiceTransitions.scope.launch {
                                                 try {
-                                                    OverrideManager.update(updated)
+                                                    val latest = OverrideManager.get(itemId) ?: return@launch
+                                                    OverrideManager.update(latest.copy(enabled = checked))
                                                     withContext(Dispatchers.Main) {
                                                         notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload)
                                                     }
@@ -414,7 +403,8 @@ fun OverrideListScreen(
                                                         require(body.toByteArray(StandardCharsets.UTF_8).size <= MAX_OVERRIDE_IMPORT_BYTES) {
                                                             appContext.getString(R.string.override_import_too_large)
                                                         }
-                                                        val updated = item.copy(
+                                                        val latest = OverrideManager.get(item.id) ?: return@launch
+                                                        val updated = latest.copy(
                                                             lastUpdated = System.currentTimeMillis(),
                                                         )
                                                         OverrideManager.update(updated, body)

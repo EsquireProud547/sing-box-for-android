@@ -240,11 +240,12 @@ object ProfileMerger {
                 }
                 val memberTags = finalElems.mapNotNull(::extractOutboundRefTag).toSet()
                 grpMap["outbounds"] = JsonArray(finalElems)
-                val oldDefault = (grp["default"] as? JsonPrimitive)?.contentOrNull
-                if (!oldDefault.isNullOrBlank()) {
-                    val remappedDefault = baseTagRenameMap[oldDefault] ?: oldDefault
-                    if (remappedDefault in memberTags) {
-                        grpMap["default"] = JsonPrimitive(remappedDefault)
+                val defaultElem = grp["default"]
+                val oldDefaultTag = extractOutboundRefTag(defaultElem)
+                if (oldDefaultTag != null) {
+                    val remappedDefaultTag = baseTagRenameMap[oldDefaultTag] ?: oldDefaultTag
+                    if (remappedDefaultTag in memberTags) {
+                        grpMap["default"] = remapOutboundRef(defaultElem, baseTagRenameMap) ?: defaultElem!!
                     } else {
                         grpMap.remove("default")
                     }
@@ -268,8 +269,8 @@ object ProfileMerger {
                             return@mapNotNull null
                         }
                         grpMap["outbounds"] = JsonArray(filtered)
-                        val curDefault = (grpMap["default"] as? JsonPrimitive)?.contentOrNull
-                        if (curDefault != null && curDefault in droppedGroupTags) {
+                        val curDefaultTag = extractOutboundRefTag(grpMap["default"])
+                        if (curDefaultTag != null && curDefaultTag in droppedGroupTags) {
                             grpMap.remove("default")
                         }
                         JsonObject(grpMap)
@@ -292,14 +293,8 @@ object ProfileMerger {
             if (fallbackTag != null) {
                 val droppedRemap = droppedGroupTags.associateWith { fallbackTag }
                 val remappedOutbounds = mergedOutbounds.map { ob ->
-                    val remappedDetour = remapOutboundRef(ob["detour"], droppedRemap)
-                    if (remappedDetour != null) {
-                        val updated = LinkedHashMap<String, JsonElement>(ob)
-                        updated["detour"] = remappedDetour
-                        JsonObject(updated)
-                    } else {
-                        ob
-                    }
+                    val (updatedOb, _) = remapDetourInObject(ob, droppedRemap, listOf("http_client"))
+                    updatedOb
                 }
                 base["outbounds"] = JsonArray(remappedOutbounds)
                 remapBaseReferences(base, droppedRemap)
@@ -408,11 +403,22 @@ object ProfileMerger {
                 var rsChanged = false
                 val updatedRs = ruleSets.map { elem ->
                     val obj = elem as? JsonObject ?: return@map elem
+                    var map: LinkedHashMap<String, JsonElement>? = null
                     val remappedDetour = remapOutboundRef(obj["download_detour"], renameMap)
                     if (remappedDetour != null) {
-                        rsChanged = true
-                        val map = LinkedHashMap<String, JsonElement>(obj)
+                        map = LinkedHashMap(obj)
                         map["download_detour"] = remappedDetour
+                    }
+                    val httpClient = (map ?: obj)["http_client"] as? JsonObject
+                    if (httpClient != null) {
+                        val (updatedHc, hcChanged) = remapDetourInObject(httpClient, renameMap)
+                        if (hcChanged) {
+                            if (map == null) map = LinkedHashMap(obj)
+                            map["http_client"] = updatedHc
+                        }
+                    }
+                    if (map != null) {
+                        rsChanged = true
                         JsonObject(map)
                     } else {
                         elem
@@ -423,8 +429,30 @@ object ProfileMerger {
                     routeChanged = true
                 }
             }
+            for (geoKey in listOf("geoip", "geosite")) {
+                val geoObj = routeMap[geoKey] as? JsonObject ?: continue
+                val remappedGeoDetour = remapOutboundRef(geoObj["download_detour"], renameMap)
+                if (remappedGeoDetour != null) {
+                    val geoMap = LinkedHashMap<String, JsonElement>(geoObj)
+                    geoMap["download_detour"] = remappedGeoDetour
+                    routeMap[geoKey] = JsonObject(geoMap)
+                    routeChanged = true
+                }
+            }
             if (routeChanged) {
                 base["route"] = JsonObject(routeMap)
+            }
+        }
+        val expElem = base["experimental"] as? JsonObject
+        val clashApi = expElem?.get("clash_api") as? JsonObject
+        if (expElem != null && clashApi != null) {
+            val remappedUiDetour = remapOutboundRef(clashApi["external_ui_download_detour"], renameMap)
+            if (remappedUiDetour != null) {
+                val clashMap = LinkedHashMap<String, JsonElement>(clashApi)
+                clashMap["external_ui_download_detour"] = remappedUiDetour
+                val expMap = LinkedHashMap<String, JsonElement>(expElem)
+                expMap["clash_api"] = JsonObject(clashMap)
+                base["experimental"] = JsonObject(expMap)
             }
         }
         val dnsElem = base["dns"] as? JsonObject
@@ -448,6 +476,20 @@ object ProfileMerger {
                 base["ntp"] = JsonObject(ntpMap)
             }
         }
+        val outboundsArray = base["outbounds"] as? JsonArray
+        if (outboundsArray != null) {
+            val (updatedOutbounds, obHcChanged) = remapNestedOnlyInArray(outboundsArray, renameMap, listOf("http_client"))
+            if (obHcChanged) {
+                base["outbounds"] = updatedOutbounds
+            }
+        }
+        val inboundsArray = base["inbounds"] as? JsonArray
+        if (inboundsArray != null) {
+            val (updatedInbounds, inbChanged) = remapInboundDetours(inboundsArray, renameMap)
+            if (inbChanged) {
+                base["inbounds"] = updatedInbounds
+            }
+        }
         val sectionNestedDialers = mapOf(
             "endpoints" to listOf("derp_dialer", "wireguard_dialer"),
             "http_clients" to emptyList(),
@@ -460,6 +502,188 @@ object ProfileMerger {
                 base[section] = updated
             }
         }
+        val servicesArray = base["services"] as? JsonArray
+        if (servicesArray != null) {
+            var svcChanged = false
+            val updatedServices = servicesArray.map { elem ->
+                val obj = elem as? JsonObject ?: return@map elem
+                var map: LinkedHashMap<String, JsonElement>? = null
+                val meshWith = obj["mesh_with"] as? JsonArray
+                if (meshWith != null) {
+                    val (updatedMesh, meshChanged) = remapDetourInArray(meshWith, renameMap)
+                    if (meshChanged) {
+                        map = LinkedHashMap(obj)
+                        map["mesh_with"] = updatedMesh
+                    }
+                }
+                val verifyUrls = (map ?: obj)["verify_client_url"]
+                when (verifyUrls) {
+                    is JsonArray -> {
+                        val (updatedUrls, urlsChanged) = remapDetourInArray(verifyUrls, renameMap)
+                        if (urlsChanged) {
+                            if (map == null) map = LinkedHashMap(obj)
+                            map["verify_client_url"] = updatedUrls
+                        }
+                    }
+                    is JsonObject -> {
+                        val (updatedUrl, urlChanged) = remapDetourInObject(verifyUrls, renameMap)
+                        if (urlChanged) {
+                            if (map == null) map = LinkedHashMap(obj)
+                            map["verify_client_url"] = updatedUrl
+                        }
+                    }
+                    else -> {}
+                }
+                if (map != null) {
+                    svcChanged = true
+                    JsonObject(map)
+                } else {
+                    elem
+                }
+            }
+            if (svcChanged) {
+                base["services"] = JsonArray(updatedServices)
+            }
+        }
+    }
+
+    private fun remapNestedOnlyInArray(
+        array: JsonArray,
+        renameMap: Map<String, String>,
+        nestedDialerKeys: List<String>,
+    ): Pair<JsonArray, Boolean> {
+        var changed = false
+        val updated = array.map { elem ->
+            val obj = elem as? JsonObject ?: return@map elem
+            var map: LinkedHashMap<String, JsonElement>? = null
+            for (nestedKey in nestedDialerKeys) {
+                val nestedObj = obj[nestedKey] as? JsonObject ?: continue
+                val (updatedNested, nestedChanged) = remapDetourInObject(nestedObj, renameMap)
+                if (nestedChanged) {
+                    if (map == null) map = LinkedHashMap(obj)
+                    map[nestedKey] = updatedNested
+                }
+            }
+            if (map != null) {
+                changed = true
+                JsonObject(map)
+            } else {
+                elem
+            }
+        }
+        return JsonArray(updated) to changed
+    }
+
+    private fun remapInboundDetours(
+        inbounds: JsonArray,
+        renameMap: Map<String, String>,
+    ): Pair<JsonArray, Boolean> {
+        var changed = false
+        val updated = inbounds.map { elem ->
+            val obj = elem as? JsonObject ?: return@map elem
+            var map: LinkedHashMap<String, JsonElement>? = null
+            // Note: ListenOptions.detour references another inbound tag, NOT an outbound; only
+            // TailcatInboundOptions embeds DialerOptions.detour at the top level.
+            if ((obj["type"] as? JsonPrimitive)?.contentOrNull == "tailcat") {
+                val remappedTop = remapOutboundRef(obj["detour"], renameMap)
+                if (remappedTop != null) {
+                    map = LinkedHashMap(obj)
+                    map["detour"] = remappedTop
+                }
+            }
+            for (nestedKey in listOf("control_dialer", "tunnel_dialer", "http_client", "handshake")) {
+                val nestedObj = (map ?: obj)[nestedKey] as? JsonObject ?: continue
+                val (updatedNested, nestedChanged) = remapDetourInObject(nestedObj, renameMap)
+                if (nestedChanged) {
+                    if (map == null) map = LinkedHashMap(obj)
+                    map[nestedKey] = updatedNested
+                }
+            }
+            val realmObj = (map ?: obj)["realm"] as? JsonObject
+            val realmHc = realmObj?.get("http_client") as? JsonObject
+            if (realmObj != null && realmHc != null) {
+                val (updatedHc, hcChanged) = remapDetourInObject(realmHc, renameMap)
+                if (hcChanged) {
+                    if (map == null) map = LinkedHashMap(obj)
+                    val realmMap = LinkedHashMap<String, JsonElement>(realmObj)
+                    realmMap["http_client"] = updatedHc
+                    map["realm"] = JsonObject(realmMap)
+                }
+            }
+            val tlsObj = (map ?: obj)["tls"] as? JsonObject
+            if (tlsObj != null) {
+                var tlsMap: LinkedHashMap<String, JsonElement>? = null
+                val acmeObj = tlsObj["acme"] as? JsonObject
+                if (acmeObj != null) {
+                    val (updatedAcme, acmeChanged) = remapDetourInObject(acmeObj, renameMap, listOf("http_client"))
+                    if (acmeChanged) {
+                        tlsMap = LinkedHashMap(tlsObj)
+                        tlsMap["acme"] = updatedAcme
+                    }
+                }
+                val realityObj = (tlsMap ?: tlsObj)["reality"] as? JsonObject
+                val realityHandshake = realityObj?.get("handshake") as? JsonObject
+                if (realityObj != null && realityHandshake != null) {
+                    val (updatedHs, hsChanged) = remapDetourInObject(realityHandshake, renameMap)
+                    if (hsChanged) {
+                        if (tlsMap == null) tlsMap = LinkedHashMap(tlsObj)
+                        val realityMap = LinkedHashMap<String, JsonElement>(realityObj)
+                        realityMap["handshake"] = updatedHs
+                        tlsMap["reality"] = JsonObject(realityMap)
+                    }
+                }
+                if (tlsMap != null) {
+                    if (map == null) map = LinkedHashMap(obj)
+                    map["tls"] = JsonObject(tlsMap)
+                }
+            }
+            val handshakeBySni = (map ?: obj)["handshake_for_server_name"] as? JsonObject
+            if (handshakeBySni != null) {
+                var sniChanged = false
+                val sniMap = LinkedHashMap<String, JsonElement>(handshakeBySni)
+                for ((sni, hsElem) in handshakeBySni) {
+                    val hsObj = hsElem as? JsonObject ?: continue
+                    val (updatedHs, hsChanged) = remapDetourInObject(hsObj, renameMap)
+                    if (hsChanged) {
+                        sniMap[sni] = updatedHs
+                        sniChanged = true
+                    }
+                }
+                if (sniChanged) {
+                    if (map == null) map = LinkedHashMap(obj)
+                    map["handshake_for_server_name"] = JsonObject(sniMap)
+                }
+            }
+            if (map != null) {
+                changed = true
+                JsonObject(map)
+            } else {
+                elem
+            }
+        }
+        return JsonArray(updated) to changed
+    }
+
+    private fun remapDetourInObject(
+        obj: JsonObject,
+        renameMap: Map<String, String>,
+        nestedDialerKeys: List<String> = emptyList(),
+    ): Pair<JsonObject, Boolean> {
+        var map: LinkedHashMap<String, JsonElement>? = null
+        val remappedDetour = remapOutboundRef(obj["detour"], renameMap)
+        if (remappedDetour != null) {
+            map = LinkedHashMap(obj)
+            map["detour"] = remappedDetour
+        }
+        for (nestedKey in nestedDialerKeys) {
+            val nestedObj = (map?.get(nestedKey) ?: obj[nestedKey]) as? JsonObject ?: continue
+            val (updatedNested, nestedChanged) = remapDetourInObject(nestedObj, renameMap)
+            if (nestedChanged) {
+                if (map == null) map = LinkedHashMap(obj)
+                map[nestedKey] = updatedNested
+            }
+        }
+        return if (map != null) JsonObject(map) to true else obj to false
     }
 
     private fun cleanupDroppedGroupFinal(

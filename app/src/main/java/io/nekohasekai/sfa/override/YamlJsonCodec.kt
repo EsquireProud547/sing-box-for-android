@@ -23,6 +23,12 @@ object YamlJsonCodec {
         encodeDefaults = true
     }
 
+    private val compactJsonCodec = Json {
+        ignoreUnknownKeys = true
+        prettyPrint = false
+        encodeDefaults = true
+    }
+
     private val loadSettings = LoadSettings.builder().build()
     private val dumpSettings = DumpSettings.builder()
         .setDefaultFlowStyle(FlowStyle.BLOCK)
@@ -146,6 +152,8 @@ object YamlJsonCodec {
     }
 
     fun prettyJson(element: JsonElement): String = json.encodeToString(JsonElement.serializer(), element)
+
+    fun compactJson(element: JsonElement): String = compactJsonCodec.encodeToString(JsonElement.serializer(), element)
 
     fun anyToJsonElement(value: Any?): JsonElement = when (value) {
         null -> JsonNull
