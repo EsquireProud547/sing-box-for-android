@@ -376,12 +376,26 @@ object RootDaemonController {
     }
 
     private fun runResidualCleanupShell(includeSharedSingTun: Boolean = true) {
-        val rulesPath = shellQuote(dnsRulesFile().absolutePath)
-        val rulesTmpPath = shellQuote("${dnsRulesFile().absolutePath}.tmp")
-        val legacyRulesFile = File(filesDir(), DNS_RULES_FILE_NAME)
-        val legacyRulesPath = shellQuote(legacyRulesFile.absolutePath)
-        val legacyRulesTmpPath = shellQuote("${legacyRulesFile.absolutePath}.tmp")
-        val legacyPrioPath = shellQuote(File(filesDir(), "root-tun-dns.prio").absolutePath)
+        val script = buildResidualCleanupScript(
+            rulesFilePath = dnsRulesFile().absolutePath,
+            legacyRulesFilePath = File(filesDir(), DNS_RULES_FILE_NAME).absolutePath,
+            legacyPrioFilePath = File(filesDir(), "root-tun-dns.prio").absolutePath,
+            includeSharedSingTun = includeSharedSingTun,
+        )
+        LibsuConfig.job(script).exec()
+    }
+
+    internal fun buildResidualCleanupScript(
+        rulesFilePath: String,
+        legacyRulesFilePath: String,
+        legacyPrioFilePath: String,
+        includeSharedSingTun: Boolean = true,
+    ): String {
+        val rulesPath = shellQuote(rulesFilePath)
+        val rulesTmpPath = shellQuote("$rulesFilePath.tmp")
+        val legacyRulesPath = shellQuote(legacyRulesFilePath)
+        val legacyRulesTmpPath = shellQuote("$legacyRulesFilePath.tmp")
+        val legacyPrioPath = shellQuote(legacyPrioFilePath)
         val sharedCleanScript = if (includeSharedSingTun) {
             """
             clean_singtun_iptables "${'$'}IPT"
@@ -395,7 +409,7 @@ object RootDaemonController {
         } else {
             ""
         }
-        val script = """
+        return """
             IPT=/system/bin/iptables
             [ -x "${'$'}IPT" ] || IPT=iptables
             IP6T=/system/bin/ip6tables
@@ -452,7 +466,6 @@ object RootDaemonController {
             $sharedCleanScript
             ndc resolver flushdefaultif >/dev/null 2>&1 || true
         """.trimIndent()
-        LibsuConfig.job(script).exec()
     }
 
     suspend fun syncBootScript(enabled: Boolean): Result<Unit> = withContext(Dispatchers.IO) {

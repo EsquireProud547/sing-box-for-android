@@ -134,4 +134,50 @@ class DeclarativePatcherTest {
         val tags2 = result2["outbounds"]!!.jsonArray.map { it.jsonObject["tag"]!!.jsonPrimitive.content }
         assertEquals(listOf("nodeB", "nodeA"), tags2)
     }
+
+    @Test
+    fun `supports _replace, key-force, key-end, and ignores -key false`() {
+        val base = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            {
+              "keep": "yes",
+              "log": { "level": "info", "timestamp": true },
+              "inbounds": [
+                { "type": "tun", "tag": "tun-in", "mtu": 9000, "strict_route": true }
+              ],
+              "route": {
+                "rules": [{ "protocol": "dns", "action": "hijack-dns" }]
+              }
+            }
+            """.trimIndent(),
+        )
+        val patch = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            -keep: false
+            log-force:
+              level: error
+            inbounds:
+              - tag: tun-in
+                type: tun
+                mtu: 1400
+                _replace: true
+            route:
+              rules-end:
+                - ip_is_private: true
+                  outbound: direct
+            """.trimIndent(),
+        )
+
+        val result = DeclarativePatcher.applyPatch(base, patch)
+        assertEquals("yes", result["keep"]!!.jsonPrimitive.content)
+        assertEquals("error", result["log"]!!.jsonObject["level"]!!.jsonPrimitive.content)
+        assertNull(result["log"]!!.jsonObject["timestamp"])
+        val tun = result["inbounds"]!!.jsonArray[0].jsonObject
+        assertEquals(JsonPrimitive(1400), tun["mtu"])
+        assertNull(tun["strict_route"])
+        assertNull(tun["_replace"])
+        val rules = result["route"]!!.jsonObject["rules"]!!.jsonArray
+        assertEquals(2, rules.size)
+        assertEquals("direct", rules[1].jsonObject["outbound"]!!.jsonPrimitive.content)
+    }
 }

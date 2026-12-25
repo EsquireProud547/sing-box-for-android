@@ -1,0 +1,42 @@
+package io.nekohasekai.sfa.utils
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Test
+
+class HTTPClientTest {
+    @Test
+    fun `parseSubscriptionUserInfo parses complete, partial, and case-insensitive headers`() {
+        val full = HTTPClient.parseSubscriptionUserInfo(
+            "upload=1024; DOWNLOAD=2048; Total=1048576; expire=1800000000",
+        )
+        assertEquals(
+            SubscriptionUserInfo(
+                upload = 1024L,
+                download = 2048L,
+                total = 1048576L,
+                expire = 1800000000L,
+            ),
+            full,
+        )
+
+        val partial = HTTPClient.parseSubscriptionUserInfo("total=500000; garbage; unknown=123; expire=bad")
+        assertEquals(
+            SubscriptionUserInfo(
+                upload = -1L,
+                download = -1L,
+                total = 500000L,
+                expire = -1L,
+            ),
+            partial,
+        )
+    }
+
+    @Test
+    fun `parseSubscriptionUserInfo returns null for blank or invalid headers`() {
+        assertNull(HTTPClient.parseSubscriptionUserInfo(null))
+        assertNull(HTTPClient.parseSubscriptionUserInfo("   "))
+        assertNull(HTTPClient.parseSubscriptionUserInfo("foo=bar; baz=1"))
+        assertNull(HTTPClient.parseSubscriptionUserInfo("upload=abc; total=xyz"))
+    }
+}

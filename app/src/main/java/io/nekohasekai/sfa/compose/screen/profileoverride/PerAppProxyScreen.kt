@@ -1,5 +1,7 @@
 package io.nekohasekai.sfa.compose.screen.profileoverride
 
+import android.Manifest
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.os.BadParcelableException
@@ -276,15 +278,15 @@ fun PerAppProxyScreen(
                                         explicitUid = entry.uid,
                                     )
                                 } else {
-                                    val syntheticAppInfo = android.content.pm.ApplicationInfo().apply {
+                                    val syntheticAppInfo = ApplicationInfo().apply {
                                         packageName = entry.packageName
                                         uid = entry.uid
-                                        flags = android.content.pm.ApplicationInfo.FLAG_INSTALLED
+                                        flags = ApplicationInfo.FLAG_INSTALLED
                                     }
-                                    val syntheticPkgInfo = android.content.pm.PackageInfo().apply {
+                                    val syntheticPkgInfo = PackageInfo().apply {
                                         packageName = entry.packageName
                                         applicationInfo = syntheticAppInfo
-                                        requestedPermissions = arrayOf(android.Manifest.permission.INTERNET)
+                                        requestedPermissions = arrayOf(Manifest.permission.INTERNET)
                                     }
                                     PackageCache(
                                         info = syntheticPkgInfo,

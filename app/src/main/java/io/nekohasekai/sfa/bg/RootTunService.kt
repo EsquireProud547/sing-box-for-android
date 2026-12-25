@@ -23,7 +23,6 @@ import io.nekohasekai.sfa.database.Settings
 import io.nekohasekai.sfa.override.ConfigCompiler
 import io.nekohasekai.sfa.override.OverrideEntry
 import io.nekohasekai.sfa.override.RuntimeTunParams
-import io.nekohasekai.sfa.override.YamlJsonCodec
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -39,10 +38,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.contentOrNull
 import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -225,23 +220,12 @@ class RootTunService : Service() {
         if (compiled.error != null) {
             error(compiled.error)
         }
-        if (containsNaiveOutbound(compiled.compiledJson)) {
-            error("NaiveProxy outbound is not included in the ROOT_TUN binary (libboxcore.so is built with CGO_ENABLED=0 without with_naive_outbound). Switch to VPN mode or remove naive outbounds.")
-        }
         Result.success(profile.name to compiled.compiledJson)
     } catch (e: CancellationException) {
         throw e
     } catch (e: Throwable) {
         Result.failure(e)
     }
-
-    private fun containsNaiveOutbound(compiledJson: String): Boolean = runCatching {
-        val root = YamlJsonCodec.parseConfigToJsonObject(compiledJson)
-        val outbounds = root["outbounds"] as? JsonArray ?: return@runCatching false
-        outbounds.any { elem ->
-            ((elem as? JsonObject)?.get("type") as? JsonPrimitive)?.contentOrNull == "naive"
-        }
-    }.getOrDefault(false)
 
     private suspend fun startInternal() {
         val compileResult = compileActiveProfile()

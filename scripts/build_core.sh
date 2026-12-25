@@ -25,8 +25,8 @@ fi
 
 cd "$ROOT_DIR"
 
-# All bundled AARs and Root libboxcore.so target arm64-v8a (matching app/build.gradle.kts splits.abi).
-echo "==> Building libbox.aar via sing-ffi (non-Root VPN Service, NDK $NDK_VERSION)"
+# All bundled AARs and Root launcher libboxcore.so target arm64-v8a (matching app/build.gradle.kts splits.abi).
+echo "==> Building libbox.aar via sing-ffi (VPN + Root shared core, NDK $NDK_VERSION)"
 mkdir -p "$ANDROID_DIR/app/libs"
 go tool sing-ffi build experimental/libbox/ffi.json \
   --platform android-main \
@@ -43,11 +43,29 @@ go tool sing-ffi build experimental/libbox/ffi.json \
   --set "NDK_VERSION=$NDK_VERSION" \
   --set "OUT=$ANDROID_DIR/app/libs"
 
-echo "==> Building libboxcore.so (Root TUN standalone binary)"
-mkdir -p "$ANDROID_DIR/app/src/main/jniLibs/arm64-v8a"
-CGO_ENABLED=0 GOOS=android GOARCH=arm64 go build -trimpath -buildvcs=false \
-  -tags "with_gvisor,with_quic,with_wireguard,with_utls,with_clash_api,with_openvpn,with_openconnect,with_ikev2,with_sstp,with_usbip,with_tailscale,badlinkname,tfogo_checklinkname0" \
-  -ldflags "-X github.com/sagernet/sing-box/constant.Version=$VERSION -X runtime.godebugDefault=multipathtcp=0,tlssha1=1 -checklinkname=0 -s -w -buildid=" \
-  -o "$ANDROID_DIR/app/src/main/jniLibs/arm64-v8a/libboxcore.so" ./cmd/sing-box
+echo "==> Verifying exported narabox_run_root symbol in libbox.so"
+TMP_LIB="$(mktemp)"
+trap 'rm -f "$TMP_LIB"' EXIT
+for aar in "$ANDROID_DIR/app/libs/libbox.aar" "$ANDROID_DIR/app/libs/libbox-legacy.aar"; do
+  unzip -p "$aar" jni/arm64-v8a/libbox.so > "$TMP_LIB"
+  if ! nm -D "$TMP_LIB" | grep -E ' T narabox_run_root$' >/dev/null; then
+    echo "ERROR: $aar libbox.so does not export narabox_run_root!" >&2
+    exit 1
+  fi
+done
 
+echo "==> Building lightweight libboxcore.so launcher (delegates to sibling libbox.so)"
+mkdir -p "$ANDROID_DIR/app/src/main/jniLibs/arm64-v8a"
+HOST_OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
+NDK_CLANG="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/${HOST_OS}-x86_64/bin/aarch64-linux-android23-clang"
+if [ ! -x "$NDK_CLANG" ]; then
+  echo "ERROR: NDK clang not found at $NDK_CLANG" >&2
+  exit 1
+fi
+"$NDK_CLANG" -Os -Wall -Wextra -fPIE -pie \
+  -Wl,-z,max-page-size=16384 -s \
+  -o "$ANDROID_DIR/app/src/main/jniLibs/arm64-v8a/libboxcore.so" \
+  "$ANDROID_DIR/scripts/narabox_launcher.c" -ldl
+
+ls -lh "$ANDROID_DIR/app/libs/libbox.aar" "$ANDROID_DIR/app/libs/libbox-legacy.aar" "$ANDROID_DIR/app/src/main/jniLibs/arm64-v8a/libboxcore.so"
 echo "Done."

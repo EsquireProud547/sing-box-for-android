@@ -49,5 +49,14 @@ class YamlJsonCodecTest {
         val inbounds = obj["inbounds"]?.jsonArray
         assertTrue(inbounds != null && inbounds.size == 1)
         assertEquals(JsonPrimitive(9000), inbounds!![0].jsonObject["mtu"])
+
+        val roundTripped = YamlJsonCodec.parseConfigToJsonObject(YamlJsonCodec.jsonElementToYaml(obj))
+        assertEquals(obj, roundTripped)
+    }
+
+    @Test
+    fun `parseConfigToJsonObject rejects non-object root`() {
+        val result = runCatching { YamlJsonCodec.parseConfigToJsonObject("[1, 2, 3]") }
+        assertTrue(result.isFailure)
     }
 }

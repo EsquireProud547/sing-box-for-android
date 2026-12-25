@@ -21,11 +21,7 @@ object ServiceTransitions {
      */
     suspend fun prepareNonRootStart() {
         transitionMutex.withLock {
-            if (RootDaemonController.hasLeftoverState() || RootDaemonController.probeRunning()) {
-                withTimeoutOrNull(15_000L) {
-                    stopEverythingLocked()
-                }
-            }
+            prepareNonRootStartLocked()
         }
     }
 
@@ -57,10 +53,12 @@ object ServiceTransitions {
     }
 
     private suspend fun prepareNonRootStartLocked() {
-        if (RootDaemonController.hasLeftoverState() || RootDaemonController.probeRunning()) {
+        if (RootDaemonController.hasLeftoverState()) {
             withTimeoutOrNull(15_000L) {
                 stopEverythingLocked()
             }
+        } else {
+            RootDaemonController.clearCommandSocketPathOverride()
         }
     }
 

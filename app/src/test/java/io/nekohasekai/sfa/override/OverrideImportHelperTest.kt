@@ -8,9 +8,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class OverrideImportHelperTest {
-
     @Test
-    fun detectOverrideType_prefersExtensionIncludingQueryAndFragment() {
+    fun `detectOverrideType prefers extension including query and fragment`() {
         assertEquals(
             OverrideItem.TYPE_YAML,
             detectOverrideType("https://example.com/patch.yaml?raw=1#section", "const a = 1;"),
@@ -30,7 +29,7 @@ class OverrideImportHelperTest {
     }
 
     @Test
-    fun detectOverrideType_sniffsContentWhenNoExtension() {
+    fun `detectOverrideType sniffs content when no extension`() {
         assertEquals(
             OverrideItem.TYPE_JSON,
             detectOverrideType(null, "  { \"log\": { \"level\": \"info\" } }  "),
@@ -61,7 +60,7 @@ class OverrideImportHelperTest {
     }
 
     @Test
-    fun extractOverrideNameFromFileName_stripsKnownExtensions() {
+    fun `extractOverrideNameFromFileName strips known extensions`() {
         assertEquals("my-patch", extractOverrideNameFromFileName("my-patch.yaml"))
         assertEquals("script", extractOverrideNameFromFileName("/storage/emulated/0/Download/script.js"))
         assertEquals("config", extractOverrideNameFromFileName("config.JSON"))
@@ -71,7 +70,7 @@ class OverrideImportHelperTest {
     }
 
     @Test
-    fun extractOverrideNameFromUrl_handlesQueryEncodedAndRootUrls() {
+    fun `extractOverrideNameFromUrl handles query, encoded, and root urls`() {
         assertEquals(
             "my-override",
             extractOverrideNameFromUrl("https://example.com/scripts/my-override.js?raw=1#top"),
