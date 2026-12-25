@@ -39,7 +39,14 @@ object RootClient {
     private val connectionMutex = Mutex()
 
     suspend fun checkRootAvailable(): Boolean {
-        Shell.getCachedShell()?.close()
+        // Reuse an already-alive root shell instead of tearing it down on every service start,
+        // which avoids unnecessary su respawns and disrupting concurrent LibsuConfig jobs.
+        val cached = Shell.getCachedShell()
+        if (cached != null && cached.isAlive && cached.isRoot) {
+            _rootAvailable.value = true
+            return true
+        }
+        cached?.close()
         return suspendCancellableCoroutine { continuation ->
             Shell.getShell { shell ->
                 val available = shell.isRoot

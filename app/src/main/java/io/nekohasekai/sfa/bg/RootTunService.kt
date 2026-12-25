@@ -5,7 +5,9 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import android.os.Process
 import android.util.Log
 import androidx.core.content.ContextCompat
@@ -74,6 +76,14 @@ class RootTunService : Service() {
                     if (!intent.getBooleanExtra(Action.EXTRA_SKIP_ROOT, false)) stopService()
                 }
                 Action.SERVICE_RELOAD -> reloadService()
+                PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED -> {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && status.value == Status.Started) {
+                        val idle = Application.powerManager.isDeviceIdleMode
+                        serviceScope.launch {
+                            RootDaemonController.setDeviceIdle(idle)
+                        }
+                    }
+                }
             }
         }
     }
@@ -175,6 +185,9 @@ class RootTunService : Service() {
             IntentFilter().apply {
                 addAction(Action.SERVICE_CLOSE)
                 addAction(Action.SERVICE_RELOAD)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    addAction(PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED)
+                }
             },
             ContextCompat.RECEIVER_NOT_EXPORTED,
         )
@@ -205,6 +218,7 @@ class RootTunService : Service() {
             bypassPrivateNetwork = Settings.tunBypassPrivateNetwork,
             autoRedirect = Settings.tunAutoRedirect,
             rootBypassDirect = Settings.tunRootBypassDirect,
+            multiQueue = Settings.tunMultiQueue,
             overrideAndroidVpn = Settings.tunOverrideAndroidVpn,
             perAppEnabled = Settings.perAppProxyEnabled,
             perAppMode = perAppMode,

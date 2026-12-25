@@ -7,6 +7,7 @@ import android.util.Log
 import io.nekohasekai.libbox.newStandaloneCommandClient
 import io.nekohasekai.libbox.setCommandSocketPath
 import io.nekohasekai.sfa.Application
+import io.nekohasekai.sfa.database.Settings
 import io.nekohasekai.sfa.override.YamlJsonCodec
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -203,12 +204,14 @@ object RootDaemonController {
             val bin = binaryFile()
             require(bin.exists()) { "libboxcore.so missing at ${bin.absolutePath}" }
 
-            stopInternal()
+            if (hasLeftoverState() || resolveTargetDaemon() != null) {
+                stopInternal()
+            }
 
             val cfg = configFile()
             val tmpCfg = File(cfg.parentFile, "$CONFIG_FILE_NAME.start.tmp")
             tmpCfg.writeText(compiledJson)
-            LibsuConfig.job("chmod 600 ${shellQuote(tmpCfg.absolutePath)}").exec()
+            setOwnerOnlyPermissions(tmpCfg)
             if (!tmpCfg.renameTo(cfg)) {
                 tmpCfg.delete()
                 error("Failed to write runtime root config")
@@ -234,6 +237,16 @@ object RootDaemonController {
                 append(" --uid ").append(myUid)
                 append(" --gid ").append(myUid)
                 append(" --pid-file ").append(shellQuote(pidPath))
+                if (Settings.oomKillerEnabled) {
+                    append(" --oom-killer-enabled")
+                }
+                if (Settings.oomKillerDisabled) {
+                    append(" --oom-killer-disabled")
+                }
+                val limitMB = Settings.oomMemoryLimitMB
+                if (limitMB > 0) {
+                    append(" --oom-memory-limit ").append(limitMB.toLong() * 1024L * 1024L)
+                }
                 append(" > ").append(shellQuote(logFile.absolutePath))
                 append(" 2>&1 </dev/null & echo $!")
             }
@@ -306,7 +319,7 @@ object RootDaemonController {
             val oldContent = if (cfg.exists()) cfg.readText() else null
             val tmpCfg = File(cfg.parentFile, "$CONFIG_FILE_NAME.tmp")
             tmpCfg.writeText(compiledJson)
-            LibsuConfig.job("chmod 600 ${shellQuote(tmpCfg.absolutePath)}").exec()
+            setOwnerOnlyPermissions(tmpCfg)
             if (!tmpCfg.renameTo(cfg)) {
                 tmpCfg.delete()
                 error("Failed to atomically replace runtime config")
@@ -352,8 +365,25 @@ object RootDaemonController {
         val restoreTmp = File(cfg.parentFile, "$CONFIG_FILE_NAME.restore.tmp")
         runCatching {
             restoreTmp.writeText(oldContent)
-            LibsuConfig.job("chmod 600 ${shellQuote(restoreTmp.absolutePath)}").exec()
+            setOwnerOnlyPermissions(restoreTmp)
             restoreTmp.renameTo(cfg)
+        }
+    }
+
+    private fun setOwnerOnlyPermissions(file: File) {
+        file.setReadable(false, false)
+        file.setWritable(false, false)
+        file.setExecutable(false, false)
+        file.setReadable(true, true)
+        file.setWritable(true, true)
+    }
+
+    /** Signals the running root daemon to pause/wake on Android Doze transitions (SIGUSR1/SIGUSR2). */
+    suspend fun setDeviceIdle(idle: Boolean) = withContext(Dispatchers.IO) {
+        val target = resolveTargetDaemon() ?: return@withContext
+        val signal = if (idle) "USR1" else "USR2"
+        runCatching {
+            LibsuConfig.job("kill -$signal ${target.pid} 2>/dev/null || true").exec()
         }
     }
 
@@ -379,6 +409,7 @@ object RootDaemonController {
         // Restore the default client socket path first so VPN/NORMAL standalone clients never dial root-tun.
         applyCommandSocketPath(false)
         val extraTables = extractConfiguredRouteTables(configFile())
+        var exitedCleanlyOnTerm = false
         try {
             val target = resolveTargetDaemon(fallbackPid)
             if (target != null) {
@@ -386,10 +417,13 @@ object RootDaemonController {
                 // Daemon cleanup timeout is at most ~5s iptables + 1s gRPC + 2s ndc; wait past it before SIGKILL.
                 val deadline = System.currentTimeMillis() + TERM_WAIT_MS
                 while (System.currentTimeMillis() < deadline) {
-                    if (!isPidAliveNonZombie(target.pid)) break
+                    if (!isPidAliveNonZombie(target.pid)) {
+                        exitedCleanlyOnTerm = true
+                        break
+                    }
                     Thread.sleep(100L)
                 }
-                if (isPidAliveNonZombie(target.pid)) {
+                if (!exitedCleanlyOnTerm && isPidAliveNonZombie(target.pid)) {
                     LibsuConfig.job("kill -KILL ${target.pid} 2>/dev/null || true").exec()
                     val killDeadline = System.currentTimeMillis() + KILL_WAIT_MS
                     while (System.currentTimeMillis() < killDeadline) {
@@ -398,19 +432,29 @@ object RootDaemonController {
                     }
                 }
             }
-            // Clean up residual iptables/ip rule state (covers SIGKILL, crash, or leftover auto_redirect chains).
-            runCatching { runResidualCleanupShell(includeSharedSingTun = true, extraRouteTables = extraTables) }
+            // On clean SIGTERM exit, narabox-root's cleanup() already tore down iptables/routes,
+            // flushed DNS, removed rulesFile/pid/sock, and chowned workingDir. Run the full
+            // residual shell cleanup whenever the daemon crashed, was SIGKILLed, or left rules behind.
+            val needsResidualCleanup = !exitedCleanlyOnTerm ||
+                dnsRulesFile().exists() ||
+                File(filesDir(), DNS_RULES_FILE_NAME).exists() ||
+                commandSockFile().exists()
+            if (needsResidualCleanup) {
+                runCatching { runResidualCleanupShell(includeSharedSingTun = true, extraRouteTables = extraTables) }
+            }
         } finally {
             stateFile().delete()
             pidFile().delete()
             configFile().delete()
             commandSockFile().delete()
 
-            val myUid = Process.myUid()
-            val workDir = workingDir()
-            // -h prevents chown from dereferencing symlinks pointing outside workingDir.
-            runCatching {
-                LibsuConfig.job("chown -h -R $myUid:$myUid ${shellQuote(workDir.absolutePath)} 2>/dev/null || true").exec()
+            if (!exitedCleanlyOnTerm) {
+                val myUid = Process.myUid()
+                val workDir = workingDir()
+                // -h prevents chown from dereferencing symlinks pointing outside workingDir.
+                runCatching {
+                    LibsuConfig.job("chown -h -R $myUid:$myUid ${shellQuote(workDir.absolutePath)} 2>/dev/null || true").exec()
+                }
             }
         }
     }

@@ -157,6 +157,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 class MainActivity :
     AppCompatActivity(),
@@ -355,7 +356,10 @@ class MainActivity :
                     return@launch
                 }
             } else if (Settings.serviceMode == ServiceMode.ROOT_TUN) {
-                if (!RootClient.checkRootAvailable()) {
+                val hasRoot = withTimeoutOrNull(12_000L) {
+                    RootClient.checkRootAvailable()
+                } ?: false
+                if (!hasRoot) {
                     withContext(Dispatchers.Main) {
                         onServiceAlert(Alert.StartService, getString(R.string.root_access_required))
                     }
@@ -1496,8 +1500,15 @@ class MainActivity :
             return
         }
 
-        BoxService.stop()
-        while (true) {
+        if (Settings.serviceMode == ServiceMode.ROOT_TUN) {
+            withContext(Dispatchers.IO) {
+                ServiceTransitions.stopEverything(15_000L)
+            }
+        } else {
+            BoxService.stop()
+        }
+        val deadline = System.currentTimeMillis() + 15_000L
+        while (System.currentTimeMillis() < deadline) {
             when (currentServiceStatus) {
                 Status.Stopped -> {
                     startService()

@@ -18,6 +18,7 @@ data class RuntimeTunParams(
     val bypassPrivateNetwork: Boolean = false,
     val autoRedirect: Boolean = false,
     val rootBypassDirect: Boolean = false,
+    val multiQueue: Boolean = false,
     val overrideAndroidVpn: Boolean = false,
     val perAppEnabled: Boolean = false,
     val perAppMode: Int = PER_APP_EXCLUDE,
@@ -151,11 +152,17 @@ object RuntimeTunInjector {
             tunMap["mtu"] = JsonPrimitive(params.mtu)
         }
 
-        if (params.stack == "go") {
-            // In sing-box 1.15+, omitting `stack` selects the native Go stack without deprecation warnings.
-            tunMap.remove("stack")
-        } else if (params.stack.isNotBlank()) {
-            tunMap["stack"] = JsonPrimitive(params.stack)
+        when (params.stack) {
+            // In sing-box 1.15+ (built without with_gvisor), omitting `stack` selects sing-tun's
+            // native Go stack without deprecation warnings; also auto-migrate legacy saved gvisor/mixed.
+            "go", "gvisor", "mixed" -> tunMap.remove("stack")
+            "" -> {
+                val existingStack = (tunMap["stack"] as? JsonPrimitive)?.contentOrNull
+                if (existingStack == "gvisor" || existingStack == "mixed") {
+                    tunMap.remove("stack")
+                }
+            }
+            else -> tunMap["stack"] = JsonPrimitive(params.stack)
         }
 
         if (params.udpMapping.isNotBlank()) {
@@ -258,6 +265,12 @@ object RuntimeTunInjector {
         } else if (params.runMode == ServiceMode.ROOT_TUN) {
             tunMap["auto_route"] = JsonPrimitive(true)
             tunMap["auto_redirect"] = JsonPrimitive(params.autoRedirect)
+            val effectiveStack = (tunMap["stack"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+            if (params.multiQueue && (effectiveStack.isEmpty() || effectiveStack == "go")) {
+                tunMap["multi_queue"] = JsonPrimitive(true)
+            } else if (effectiveStack == "system") {
+                tunMap.remove("multi_queue")
+            }
             tunMap.remove("platform")
             tunMap.remove("include_package")
             tunMap.remove("exclude_package")

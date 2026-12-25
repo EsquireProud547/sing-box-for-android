@@ -25,6 +25,13 @@ object RootPackageResolver {
     @Volatile
     private var cachedAtMs: Long = 0L
 
+    fun invalidateCache() {
+        synchronized(this) {
+            cachedEntries = emptyList()
+            cachedAtMs = 0L
+        }
+    }
+
     fun parseSpec(spec: String): Pair<String, Int> {
         val idx = spec.indexOf('#')
         if (idx < 0) return spec to 0

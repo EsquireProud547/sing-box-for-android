@@ -892,4 +892,6 @@
     <string name="merge_base_profile_hint">The first checked profile is used as the base (routing, DNS, and groups).</string>
     <string name="per_app_missing_packages">Unavailable / uninstalled packages in saved list: %s</string>
     <string name="per_app_clear_missing">Clean up</string>
+    <string name="tun_multi_queue">Multi-queue TUN</string>
+    <string name="tun_multi_queue_desc">Parallel multi-core TUN I/O on native Go stack (Root TUN only)</string>
 </resources>

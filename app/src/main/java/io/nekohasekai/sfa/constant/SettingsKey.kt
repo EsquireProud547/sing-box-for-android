@@ -43,6 +43,7 @@ object SettingsKey {
 
     // NaraBox Network Performance Tuning (P1 & P2)
     const val TUN_STACK = "tun_stack"
+    const val TUN_MULTI_QUEUE = "tun_multi_queue"
     const val TUN_ROOT_BYPASS_DIRECT = "tun_root_bypass_direct"
     const val TUN_UDP_MAPPING = "tun_udp_mapping"
     const val TUN_UDP_FILTERING = "tun_udp_filtering"

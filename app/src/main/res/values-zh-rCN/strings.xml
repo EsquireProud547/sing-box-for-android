@@ -867,4 +867,6 @@
     <string name="merge_base_profile_hint">勾选的第一个配置将作为基准（保留其路由、DNS 与策略组）。</string>
     <string name="per_app_missing_packages">已保存列表中存在已卸载或不可用应用：%s</string>
     <string name="per_app_clear_missing">清理</string>
+    <string name="tun_multi_queue">TUN 多队列（Multi-Queue）</string>
+    <string name="tun_multi_queue_desc">原生 Go 栈下开启多核并行收发包，提升高速网络吞吐</string>
 </resources>

@@ -109,13 +109,21 @@ fun ServiceSettingsScreen(
     var isBatteryOptimizationIgnored by remember { mutableStateOf(false) }
     var allowBypass by remember { mutableStateOf(Settings.allowBypass) }
     var runMode by remember { mutableStateOf(Settings.runMode) }
-    var tunStack by remember { mutableStateOf(Settings.tunStack) }
+    var tunStack by remember {
+        mutableStateOf(
+            when (val saved = Settings.tunStack) {
+                "go", "system" -> saved
+                else -> ""
+            },
+        )
+    }
     var tunMtu by remember { mutableStateOf(Settings.tunMtu) }
     var tunIpv6 by remember { mutableStateOf(Settings.tunIpv6Enabled) }
     var tunStrictRoute by remember { mutableStateOf(Settings.tunStrictRoute) }
     var tunBypassPrivate by remember { mutableStateOf(Settings.tunBypassPrivateNetwork) }
     var tunAutoRedirect by remember { mutableStateOf(Settings.tunAutoRedirect) }
     var tunRootBypassDirect by remember { mutableStateOf(Settings.tunRootBypassDirect) }
+    var tunMultiQueue by remember { mutableStateOf(Settings.tunMultiQueue) }
     var tunOverrideVpn by remember { mutableStateOf(Settings.tunOverrideAndroidVpn) }
     var tunSharedInterfaces by remember { mutableStateOf(Settings.tunSharedInterfaces.joinToString(", ")) }
     var tunBypassRuleSets by remember { mutableStateOf(Settings.tunBypassRuleSetTags.joinToString(", ")) }
@@ -371,9 +379,7 @@ fun ServiceSettingsScreen(
                         Text(
                             when (tunStack) {
                                 "go" -> stringResource(R.string.tun_stack_go)
-                                "mixed" -> stringResource(R.string.tun_stack_mixed)
                                 "system" -> stringResource(R.string.tun_stack_system)
-                                "gvisor" -> stringResource(R.string.tun_stack_gvisor)
                                 else -> stringResource(R.string.tun_stack_auto)
                             },
                         )
@@ -500,6 +506,24 @@ fun ServiceSettingsScreen(
                                     tunRootBypassDirect = checked
                                     scope.launch(Dispatchers.IO) {
                                         Settings.tunRootBypassDirect = checked
+                                        withContext(Dispatchers.Main) { notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload) }
+                                    }
+                                },
+                            )
+                        },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    )
+                    ListItem(
+                        headlineContent = { Text(stringResource(R.string.tun_multi_queue)) },
+                        supportingContent = { Text(stringResource(R.string.tun_multi_queue_desc)) },
+                        trailingContent = {
+                            Switch(
+                                checked = tunMultiQueue && tunStack != "system",
+                                enabled = tunStack != "system",
+                                onCheckedChange = { checked ->
+                                    tunMultiQueue = checked
+                                    scope.launch(Dispatchers.IO) {
+                                        Settings.tunMultiQueue = checked
                                         withContext(Dispatchers.Main) { notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload) }
                                     }
                                 },
@@ -659,9 +683,7 @@ fun ServiceSettingsScreen(
         val options = listOf(
             "" to stringResource(R.string.tun_stack_auto),
             "go" to stringResource(R.string.tun_stack_go),
-            "mixed" to stringResource(R.string.tun_stack_mixed),
             "system" to stringResource(R.string.tun_stack_system),
-            "gvisor" to stringResource(R.string.tun_stack_gvisor),
         )
         AlertDialog(
             onDismissRequest = { showStackDialog = false },
@@ -697,8 +719,8 @@ fun ServiceSettingsScreen(
 
     if (showMtuDialog) {
         val presets = listOf(0, 1500, 1400, 1280)
-        var selectedPreset by remember { mutableStateOf(if (tunMtu in presets) tunMtu else -1) }
-        var mtuInput by remember { mutableStateOf(if (tunMtu > 0) tunMtu.toString() else "") }
+        var selectedPreset by remember(showMtuDialog, tunMtu) { mutableStateOf(if (tunMtu in presets) tunMtu else -1) }
+        var mtuInput by remember(showMtuDialog, tunMtu) { mutableStateOf(if (tunMtu > 0) tunMtu.toString() else "") }
         AlertDialog(
             onDismissRequest = { showMtuDialog = false },
             title = { Text(stringResource(R.string.tun_mtu)) },
@@ -773,7 +795,7 @@ fun ServiceSettingsScreen(
     }
 
     if (showSharedIfacesDialog) {
-        var input by remember { mutableStateOf(tunSharedInterfaces) }
+        var input by remember(showSharedIfacesDialog, tunSharedInterfaces) { mutableStateOf(tunSharedInterfaces) }
         AlertDialog(
             onDismissRequest = { showSharedIfacesDialog = false },
             title = { Text(stringResource(R.string.tun_shared_interfaces)) },
@@ -809,7 +831,7 @@ fun ServiceSettingsScreen(
     }
 
     if (showBypassRuleSetsDialog) {
-        var input by remember { mutableStateOf(tunBypassRuleSets) }
+        var input by remember(showBypassRuleSetsDialog, tunBypassRuleSets) { mutableStateOf(tunBypassRuleSets) }
         AlertDialog(
             onDismissRequest = { showBypassRuleSetsDialog = false },
             title = { Text(stringResource(R.string.tun_bypass_rule_sets)) },

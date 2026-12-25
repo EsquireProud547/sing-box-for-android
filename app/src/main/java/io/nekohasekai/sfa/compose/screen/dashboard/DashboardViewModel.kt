@@ -297,7 +297,7 @@ class DashboardViewModel :
             return
         }
         BoxService.stop()
-        for (i in 0 until 30) {
+        for (i in 0 until 120) {
             if (_serviceStatus.value == Status.Stopped) {
                 break
             }

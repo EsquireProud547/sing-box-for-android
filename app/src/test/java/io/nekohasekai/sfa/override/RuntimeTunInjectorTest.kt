@@ -893,4 +893,43 @@ class RuntimeTunInjectorTest {
         assertEquals("::1", httpProxy["server"]!!.jsonPrimitive.content)
         assertEquals("7890", httpProxy["server_port"]!!.jsonPrimitive.content)
     }
+
+    @Test
+    fun `legacy gvisor and mixed stacks migrate to native go stack and multiQueue applies only on ROOT_TUN go stack`() {
+        val cfg = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            {
+              "inbounds": [
+                { "type": "tun", "tag": "tun-in", "address": ["172.19.0.1/30"], "stack": "gvisor", "auto_route": true }
+              ]
+            }
+            """.trimIndent(),
+        )
+        // Legacy gvisor/mixed saved in params or profile must be stripped so build without with_gvisor starts cleanly.
+        for (legacyStack in listOf("", "gvisor", "mixed")) {
+            val out = RuntimeTunInjector.inject(
+                cfg,
+                RuntimeTunParams(runMode = ServiceMode.ROOT_TUN, stack = legacyStack, multiQueue = true),
+            )
+            val tun = out["inbounds"]!!.jsonArray[0].jsonObject
+            assertNull("legacy stack $legacyStack must be omitted for native Go stack", tun["stack"])
+            assertEquals("true", tun["multi_queue"]!!.jsonPrimitive.content)
+        }
+
+        // System stack must not keep multi_queue (upstream rejects multi_queue with non-Go stack).
+        val sysOut = RuntimeTunInjector.inject(
+            cfg,
+            RuntimeTunParams(runMode = ServiceMode.ROOT_TUN, stack = "system", multiQueue = true),
+        )
+        val sysTun = sysOut["inbounds"]!!.jsonArray[0].jsonObject
+        assertEquals("system", sysTun["stack"]!!.jsonPrimitive.content)
+        assertNull(sysTun["multi_queue"])
+
+        // VPN mode must never inject multi_queue (Linux native TUN only).
+        val vpnOut = RuntimeTunInjector.inject(
+            cfg,
+            RuntimeTunParams(runMode = ServiceMode.VPN, stack = "go", multiQueue = true),
+        )
+        assertNull(vpnOut["inbounds"]!!.jsonArray[0].jsonObject["multi_queue"])
+    }
 }

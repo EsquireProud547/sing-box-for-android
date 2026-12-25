@@ -357,6 +357,7 @@ class BoxService(private val service: Service, private val platformInterface: Pl
             Settings.startedByUser = false
             Settings.dataStore.flush()
             withContext(Dispatchers.Main) {
+                notification.close()
                 status.value = Status.Stopped
                 service.stopSelf()
             }
@@ -401,6 +402,9 @@ class BoxService(private val service: Service, private val platformInterface: Pl
             pfd.close()
             fileDescriptor = null
         }
+        if (service is VPNService) {
+            VPNService.activeHttpProxy = null
+        }
         DefaultNetworkMonitor.stop()
         closeCommandServer()
         withContext(Dispatchers.Main) {
@@ -420,7 +424,17 @@ class BoxService(private val service: Service, private val platformInterface: Pl
     @OptIn(DelicateCoroutinesApi::class)
     @Suppress("SameReturnValue")
     internal fun onStartCommand(): Int {
-        if (status.value != Status.Stopped) return Service.START_NOT_STICKY
+        val currentStatus = status.value
+        if (currentStatus != Status.Stopped) {
+            // Always satisfy Android 12+'s startForegroundService() contract even during Stopping.
+            val textRes = when (currentStatus) {
+                Status.Stopping -> R.string.status_stopping
+                Status.Started -> R.string.status_started
+                else -> R.string.status_starting
+            }
+            notification.show(lastProfileName, textRes)
+            return Service.START_NOT_STICKY
+        }
         status.value = Status.Starting
         notification.show(lastProfileName, R.string.status_starting)
 
