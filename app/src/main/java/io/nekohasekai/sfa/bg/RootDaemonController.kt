@@ -30,6 +30,7 @@ import java.util.concurrent.atomic.AtomicLong
 
 object RootDaemonController {
     private const val STATE_FILE_NAME = "root-tun.state"
+    private const val SHARED_DIRTY_FILE_NAME = "root-tun.shared-dirty"
     private const val CONFIG_FILE_NAME = "runtime-root.json"
     private const val STDERR_FILE_NAME = "root-stderr.log"
     private const val PID_FILE_NAME = "root-tun.pid"
@@ -61,6 +62,8 @@ object RootDaemonController {
     private fun binaryFile(): File = File(Application.application.applicationInfo.nativeLibraryDir, "libboxcore.so")
 
     private fun stateFile(): File = File(filesDir(), STATE_FILE_NAME)
+
+    private fun sharedDirtyFile(): File = File(filesDir(), SHARED_DIRTY_FILE_NAME)
 
     private fun configFile(): File = File(filesDir(), CONFIG_FILE_NAME)
 
@@ -203,30 +206,60 @@ object RootDaemonController {
 
     suspend fun probeRunning(): Boolean = withContext(Dispatchers.IO) {
         operationMutex.withLock {
-            val state = readState()
-            if (state != null && isProcessAlive(state)) {
+            val target = resolveTargetDaemon()
+            if (target != null) {
+                if (readState() == null && target.startTimeTicks > 0L) {
+                    runCatching { writeState(target) }
+                }
                 val ready = isCommandSocketReady()
                 if (ready) applyCommandSocketPath(true)
                 return@withLock ready
             }
-            // Only clean narabox-owned artifacts when leftovers exist; never touch shared sing-box/table 2022.
-            if (hasLeftoverState()) {
+            // Only clean narabox-owned artifacts during probe (never touch shared sing-box/table 2022
+            // here in case VPN auto_redirect is active). Persist a shared-dirty marker so the next
+            // stopInternal() / ServiceTransitions pass still cleans crashed sing-tun chains & routes.
+            if (hasNaraboxLeftoverArtifacts()) {
+                val extraTables = extractConfiguredRouteTables(configFile())
+                val mergedTables = parseSharedDirtyTables(sharedDirtyFile()) + extraTables
+                runCatching {
+                    sharedDirtyFile().writeTextAtomically(formatSharedDirtyMarker(mergedTables))
+                }
                 runResidualCleanupShell(includeSharedSingTun = false)
                 stateFile().delete()
                 pidFile().delete()
                 commandSockFile().delete()
+                commandSockTmpFile().delete()
             }
             applyCommandSocketPath(false)
             false
         }
     }
 
-    /** Pure file check (no root shell spawned): detects leftover Root TUN state before VPN starts. */
-    fun hasLeftoverState(): Boolean {
+    private fun hasNaraboxLeftoverArtifacts(): Boolean {
         val legacyRules = File(filesDir(), DNS_RULES_FILE_NAME)
         return stateFile().exists() || pidFile().exists() ||
             commandSockFile().exists() || commandSockTmpFile().exists() ||
             dnsRulesFile().exists() || legacyRules.exists()
+    }
+
+    /** Pure file check (no root shell spawned): detects leftover Root TUN state before VPN starts. */
+    fun hasLeftoverState(): Boolean = hasNaraboxLeftoverArtifacts() || sharedDirtyFile().exists()
+
+    internal fun formatSharedDirtyMarker(extraTables: Set<Int>): String = extraTables
+        .filter { it > 0 && it != 2022 }
+        .sorted()
+        .joinToString(",")
+        .ifEmpty { "dirty" }
+
+    internal fun parseSharedDirtyTables(file: File): Set<Int> {
+        if (!file.exists()) return emptySet()
+        return runCatching {
+            file.readText()
+                .split(',', '\n', ' ')
+                .mapNotNull { it.trim().toIntOrNull() }
+                .filter { it > 0 && it != 2022 }
+                .toSet()
+        }.getOrDefault(emptySet())
     }
 
     suspend fun start(compiledJson: String): Result<Unit> = withContext(Dispatchers.IO) {
@@ -291,7 +324,7 @@ object RootDaemonController {
                         if (ticks == 0L) {
                             // Retry briefly (and check pidFile written by daemon) so we never
                             // succeed while persisting an unreadable "pid:0" state file.
-                            repeat(5) {
+                            for (attempt in 0 until 5) {
                                 val candidatePid = readPidFile() ?: trackedPid
                                 val refreshed = readProcStat(candidatePid)
                                 if (refreshed != null && refreshed.state != 'Z' && refreshed.ticks > 0L) {
@@ -299,7 +332,7 @@ object RootDaemonController {
                                     ticks = refreshed.ticks
                                     state = DaemonState(trackedPid, ticks)
                                     writeState(state)
-                                    return@repeat
+                                    break
                                 }
                                 delay(50L)
                             }
@@ -521,8 +554,12 @@ object RootDaemonController {
                 echo EXITED_CLEAN
                 exit 0
               fi
-              sleep 0.1 2>/dev/null || sleep 1
-              i=${'$'}((i + 1))
+              if sleep 0.1 2>/dev/null; then
+                i=${'$'}((i + 1))
+              else
+                sleep 1
+                i=${'$'}((i + 10))
+              fi
             done
             if is_target_alive; then
               kill -KILL $pid 2>/dev/null || true
@@ -531,8 +568,12 @@ object RootDaemonController {
                 if ! is_target_alive; then
                   break
                 fi
-                sleep 0.1 2>/dev/null || sleep 1
-                i=${'$'}((i + 1))
+                if sleep 0.1 2>/dev/null; then
+                  i=${'$'}((i + 1))
+                else
+                  sleep 1
+                  i=${'$'}((i + 10))
+                fi
               done
               echo KILLED
             else
@@ -592,9 +633,12 @@ object RootDaemonController {
         // Restore the default client socket path first so VPN/NORMAL standalone clients never dial root-tun.
         applyCommandSocketPath(false)
         val hadLeftovers = hasLeftoverState()
-        val extraTables = extractConfiguredRouteTables(configFile())
+        val hadSharedDirty = sharedDirtyFile().exists()
+        val extraTables = extractConfiguredRouteTables(configFile()) + parseSharedDirtyTables(sharedDirtyFile())
         var target: DaemonState? = null
         var exitedCleanlyOnTerm = false
+        var needsResidualCleanup = false
+        var sharedCleanupSucceeded = !hadSharedDirty
         try {
             target = resolveTargetDaemon(fallbackPid)
             if (target != null) {
@@ -602,20 +646,25 @@ object RootDaemonController {
                 // and SIGKILL escalation while re-checking starttime ticks to prevent PID-reuse kills.
                 val stopRes = LibsuConfig.job(buildStopAndWaitScript(target.pid, target.startTimeTicks)).exec()
                 val outcome = stopRes.out.lastOrNull { it.isNotBlank() }?.trim()
-                exitedCleanlyOnTerm = outcome == "EXITED_CLEAN" || outcome == "NOT_RUNNING"
+                // Only treat EXITED_CLEAN as a verified graceful SIGTERM shutdown; NOT_RUNNING
+                // means the daemon vanished unexpectedly (e.g. SIGKILL/lmkd) and still needs cleanup.
+                exitedCleanlyOnTerm = outcome == "EXITED_CLEAN"
             }
             // On clean SIGTERM exit, narabox-root's cleanup() already tore down iptables/routes,
             // flushed DNS, removed rulesFile/pid/sock, and chowned workingDir. Run the full
             // residual shell cleanup only when a daemon crashed/was SIGKILLed or leftover files exist
             // (never when stop() is called after a pre-launch failure with no running daemon or state).
-            val needsResidualCleanup = (target != null && !exitedCleanlyOnTerm) ||
+            needsResidualCleanup = hadSharedDirty ||
+                (target != null && !exitedCleanlyOnTerm) ||
                 (target == null && hadLeftovers) ||
                 dnsRulesFile().exists() ||
                 File(filesDir(), DNS_RULES_FILE_NAME).exists() ||
                 commandSockFile().exists() ||
                 commandSockTmpFile().exists()
             if (needsResidualCleanup) {
-                runCatching { runResidualCleanupShell(includeSharedSingTun = true, extraRouteTables = extraTables) }
+                sharedCleanupSucceeded = runCatching {
+                    runResidualCleanupShell(includeSharedSingTun = true, extraRouteTables = extraTables)
+                }.getOrDefault(false)
             }
         } finally {
             stateFile().delete()
@@ -623,8 +672,15 @@ object RootDaemonController {
             configFile().delete()
             commandSockFile().delete()
             commandSockTmpFile().delete()
+            if (sharedCleanupSucceeded) {
+                sharedDirtyFile().delete()
+            } else if (needsResidualCleanup) {
+                runCatching {
+                    sharedDirtyFile().writeTextAtomically(formatSharedDirtyMarker(extraTables))
+                }
+            }
 
-            val needsChown = (target != null && !exitedCleanlyOnTerm) || (target == null && hadLeftovers)
+            val needsChown = hadSharedDirty || (target != null && !exitedCleanlyOnTerm) || (target == null && hadLeftovers)
             if (needsChown) {
                 val myUid = Process.myUid()
                 val workDir = workingDir()
@@ -639,7 +695,7 @@ object RootDaemonController {
     private fun runResidualCleanupShell(
         includeSharedSingTun: Boolean = true,
         extraRouteTables: Set<Int> = emptySet(),
-    ) {
+    ): Boolean {
         val script = buildResidualCleanupScript(
             rulesFilePath = dnsRulesFile().absolutePath,
             legacyRulesFilePath = File(filesDir(), DNS_RULES_FILE_NAME).absolutePath,
@@ -647,7 +703,7 @@ object RootDaemonController {
             includeSharedSingTun = includeSharedSingTun,
             extraRouteTables = extraRouteTables,
         )
-        LibsuConfig.job(script).exec()
+        return LibsuConfig.job(script).exec().isSuccess
     }
 
     internal fun buildResidualCleanupScript(
@@ -753,7 +809,10 @@ object RootDaemonController {
     suspend fun syncBootScript(enabled: Boolean): Result<Unit> = withContext(Dispatchers.IO) {
         try {
             if (!enabled) {
-                LibsuConfig.job("rm -f ${shellQuote(BOOT_SCRIPT_PATH)}").exec()
+                val res = LibsuConfig.job("rm -f ${shellQuote(BOOT_SCRIPT_PATH)}").exec()
+                if (!res.isSuccess) {
+                    error("Failed to remove boot script: ${res.err.joinToString("\n")}")
+                }
                 return@withContext Result.success(Unit)
             }
             val script = buildBootScript(Application.application.packageName)

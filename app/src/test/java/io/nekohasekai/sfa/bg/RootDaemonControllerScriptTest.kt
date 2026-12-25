@@ -142,6 +142,27 @@ class RootDaemonControllerScriptTest {
         val fallback = RootDaemonController.buildStopAndWaitScript(pid = 4321, expectedTicks = 0L)
         assertFalse(fallback.contains("\"\${20}\" = \"0\""))
         assertTrue(fallback.contains("[ \"\$1\" != \"Z\" ] && true"))
+        // Legacy toybox without fractional sleep must advance by 10 tenths on 1s fallback.
+        assertTrue(verified.contains("if sleep 0.1 2>/dev/null; then"))
+        assertTrue(verified.contains("i=\$((i + 10))"))
+    }
+
+    @Test
+    fun `formatSharedDirtyMarker and parseSharedDirtyTables preserve custom route tables`() {
+        val marker = RootDaemonController.formatSharedDirtyMarker(setOf(2022, 2099, 2050, 0, -1))
+        assertEquals("2050,2099", marker)
+        assertEquals("dirty", RootDaemonController.formatSharedDirtyMarker(emptySet()))
+
+        val tmp = File.createTempFile("narabox-shared-dirty-test", ".tmp")
+        try {
+            tmp.writeText(marker)
+            assertEquals(setOf(2050, 2099), RootDaemonController.parseSharedDirtyTables(tmp))
+
+            tmp.writeText("dirty")
+            assertEquals(emptySet<Int>(), RootDaemonController.parseSharedDirtyTables(tmp))
+        } finally {
+            tmp.delete()
+        }
     }
 
     @Test

@@ -132,7 +132,7 @@ fun OverrideListScreen(
     ) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch(Dispatchers.IO) {
-            runCatching {
+            try {
                 val input = context.contentResolver.openInputStream(uri)
                     ?: error("Unable to open selected file")
                 val bytes = input.use { stream ->
@@ -157,7 +157,7 @@ fun OverrideListScreen(
                     withContext(Dispatchers.Main) {
                         Toast.makeText(context, R.string.override_import_empty, Toast.LENGTH_SHORT).show()
                     }
-                    return@runCatching
+                    return@launch
                 }
                 val displayName = queryDisplayName(context, uri)
                 val name = extractOverrideNameFromFileName(displayName)
@@ -172,7 +172,9 @@ fun OverrideListScreen(
                 withContext(Dispatchers.Main) {
                     navController.navigate("settings/overrides/edit/-1?type=$detectedType")
                 }
-            }.onFailure { err ->
+            } catch (e: CancellationException) {
+                throw e
+            } catch (err: Throwable) {
                 withContext(Dispatchers.Main) {
                     Toast.makeText(
                         context,
@@ -654,10 +656,16 @@ fun OverrideListScreen(
                         isLoading = true
                         errorText = null
                         scope.launch(Dispatchers.IO) {
-                            val res = runCatching {
-                                HTTPClient().use {
-                                    it.getWithHeaders(trimmed, maxBytes = MAX_OVERRIDE_IMPORT_BYTES).body
-                                }
+                            val res = try {
+                                Result.success(
+                                    HTTPClient().use {
+                                        it.getWithHeaders(trimmed, maxBytes = MAX_OVERRIDE_IMPORT_BYTES).body
+                                    },
+                                )
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (err: Throwable) {
+                                Result.failure(err)
                             }
                             withContext(Dispatchers.Main) {
                                 isLoading = false

@@ -446,4 +446,72 @@ class ProfileMergerTest {
         assertEquals("direct-v4", byTag["[S2] nodeB"]!!["detour"]!!.jsonPrimitive.content)
         assertNull(byTag["[S2] nodeC"]!!["detour"])
     }
+
+    @Test
+    fun `merge drops secondary endpoint detour and same-name secondary group cyclic detour`() {
+        val p1 = """
+            {
+              "outbounds": [
+                { "type": "selector", "tag": "auto", "outbounds": ["nodeA"] },
+                { "type": "socks", "tag": "nodeA", "server": "1.1.1.1", "server_port": 1080 },
+                { "type": "direct", "tag": "direct" }
+              ]
+            }
+        """.trimIndent()
+        val p2 = """
+            {
+              "endpoints": [
+                { "type": "wireguard", "tag": "wg-ep" }
+              ],
+              "outbounds": [
+                { "type": "urltest", "tag": "auto", "outbounds": ["nodeB"] },
+                { "type": "socks", "tag": "nodeB", "server": "2.2.2.2", "server_port": 1080, "detour": "auto" },
+                { "type": "socks", "tag": "nodeC", "server": "3.3.3.3", "server_port": 1080, "detour": "wg-ep" }
+              ]
+            }
+        """.trimIndent()
+        val merged = YamlJsonCodec.parseConfigToJsonObject(
+            ProfileMerger.merge(listOf("S1" to p1, "S2" to p2), addPrefix = true, deduplicate = false),
+        )
+        val byTag = merged["outbounds"]!!.jsonArray.associateBy { it.jsonObject["tag"]!!.jsonPrimitive.content }
+        assertNull(byTag["[S2] nodeB"]!!.jsonObject["detour"])
+        assertNull(byTag["[S2] nodeC"]!!.jsonObject["detour"])
+    }
+
+    @Test
+    fun `merge remaps dropped group references across route rules and dns servers`() {
+        val p1 = """
+            {
+              "endpoints": [{ "type": "wireguard", "tag": "wg-ep" }],
+              "outbounds": [
+                { "type": "selector", "tag": "dead-child", "outbounds": [] },
+                { "type": "selector", "tag": "keep-grp", "outbounds": ["wg-ep", "dead-child"] }
+              ],
+              "route": {
+                "final": "dead-child",
+                "rules": [{ "domain": ["example.com"], "outbound": "dead-child" }]
+              },
+              "dns": {
+                "servers": [{ "tag": "remote", "type": "https", "server": "1.1.1.1", "detour": "dead-child" }]
+              }
+            }
+        """.trimIndent()
+        val p2 = """
+            {
+              "outbounds": []
+            }
+        """.trimIndent()
+        val merged = YamlJsonCodec.parseConfigToJsonObject(
+            ProfileMerger.merge(listOf("S1" to p1, "S2" to p2), addPrefix = false, deduplicate = false),
+        )
+        assertEquals("keep-grp", merged["route"]!!.jsonObject["final"]!!.jsonPrimitive.content)
+        assertEquals(
+            "keep-grp",
+            merged["route"]!!.jsonObject["rules"]!!.jsonArray[0].jsonObject["outbound"]!!.jsonPrimitive.content,
+        )
+        assertEquals(
+            "keep-grp",
+            merged["dns"]!!.jsonObject["servers"]!!.jsonArray[0].jsonObject["detour"]!!.jsonPrimitive.content,
+        )
+    }
 }

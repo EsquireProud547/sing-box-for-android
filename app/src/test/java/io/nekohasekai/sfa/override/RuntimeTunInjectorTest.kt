@@ -1110,4 +1110,114 @@ class RuntimeTunInjectorTest {
         assertEquals(1, inbounds.size)
         assertEquals("socks-in", inbounds[0].jsonObject["tag"]!!.jsonPrimitive.content)
     }
+
+    @Test
+    fun `applyDialerOptions skips tcp_fast_open for anytls and network_strategy outbounds`() {
+        val cfg = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            {
+              "outbounds": [
+                { "type": "anytls", "tag": "anytls-out", "server": "1.1.1.1", "server_port": 443 },
+                { "type": "vless", "tag": "vless-ns", "server": "2.2.2.2", "server_port": 443, "network_strategy": "hybrid" },
+                { "type": "vless", "tag": "vless-nt", "server": "3.3.3.3", "server_port": 443, "network_type": ["wifi"] },
+                { "type": "vless", "tag": "vless-plain", "server": "4.4.4.4", "server_port": 443 }
+              ]
+            }
+            """.trimIndent(),
+        )
+        val out = RuntimeTunInjector.inject(
+            cfg,
+            RuntimeTunParams(
+                runMode = ServiceMode.NORMAL,
+                tcpFastOpen = true,
+                connectTimeout = "5s",
+            ),
+        )
+        val byTag = out["outbounds"]!!.jsonArray.associateBy { it.jsonObject["tag"]!!.jsonPrimitive.content }
+        assertNull(byTag["anytls-out"]!!.jsonObject["tcp_fast_open"])
+        assertEquals("5s", byTag["anytls-out"]!!.jsonObject["connect_timeout"]!!.jsonPrimitive.content)
+        assertNull(byTag["vless-ns"]!!.jsonObject["tcp_fast_open"])
+        assertNull(byTag["vless-nt"]!!.jsonObject["tcp_fast_open"])
+        assertEquals("true", byTag["vless-plain"]!!.jsonObject["tcp_fast_open"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun `NORMAL mode applies networkStrategy, ignores TUN-only hasNonDefaultTuning, and ROOT_TUN handles null default_mark`() {
+        assertTrue(!RuntimeTunParams(runMode = ServiceMode.NORMAL, mtu = 1400, ipv6Enabled = false, stack = "system").hasNonDefaultTuning())
+        assertTrue(RuntimeTunParams(runMode = ServiceMode.NORMAL, networkStrategy = "fallback").hasNonDefaultTuning())
+
+        val normalCfg = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            {
+              "outbounds": [{ "type": "direct", "tag": "direct" }],
+              "route": { "default_interface": "wlan0" }
+            }
+            """.trimIndent(),
+        )
+        val normalOut = RuntimeTunInjector.inject(
+            normalCfg,
+            RuntimeTunParams(
+                runMode = ServiceMode.NORMAL,
+                networkStrategy = "fallback",
+                fallbackDelay = "300ms",
+            ),
+        )
+        val route = normalOut["route"]!!.jsonObject
+        assertEquals("fallback", route["default_network_strategy"]!!.jsonPrimitive.content)
+        assertEquals("300ms", route["default_fallback_delay"]!!.jsonPrimitive.content)
+        assertEquals("true", route["auto_detect_interface"]!!.jsonPrimitive.content)
+        assertNull(route["default_interface"])
+
+        val nullMarkCfg = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            {
+              "outbounds": [{ "type": "direct", "tag": "direct" }],
+              "route": { "default_mark": null }
+            }
+            """.trimIndent(),
+        )
+        val rootOut = RuntimeTunInjector.inject(
+            nullMarkCfg,
+            RuntimeTunParams(
+                runMode = ServiceMode.ROOT_TUN,
+                autoRedirect = false,
+                myUid = 10100,
+            ),
+        )
+        assertEquals(
+            RuntimeTunInjector.DEFAULT_ROOT_TUN_MARK.toString(),
+            rootOut["route"]!!.jsonObject["default_mark"]!!.jsonPrimitive.content,
+        )
+    }
+
+    @Test
+    fun `auto_redirect strips routing_mark from derp mesh_with and tailcat inbound`() {
+        val cfg = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            {
+              "inbounds": [
+                { "type": "tailcat", "tag": "tc-in", "private_key": "k", "routing_mark": 256 }
+              ],
+              "services": [
+                {
+                  "type": "derp",
+                  "tag": "derp-svc",
+                  "mesh_with": [
+                    { "server": "mesh.example.com", "server_port": 443, "routing_mark": 512 }
+                  ]
+                }
+              ],
+              "outbounds": [{ "type": "direct", "tag": "direct" }]
+            }
+            """.trimIndent(),
+        )
+        val out = RuntimeTunInjector.inject(
+            cfg,
+            RuntimeTunParams(runMode = ServiceMode.ROOT_TUN, autoRedirect = true, myUid = 10100),
+        )
+        val tailcatIn = out["inbounds"]!!.jsonArray.first { it.jsonObject["tag"]?.jsonPrimitive?.content == "tc-in" }.jsonObject
+        assertNull(tailcatIn["routing_mark"])
+        val meshEntry = out["services"]!!.jsonArray[0].jsonObject["mesh_with"]!!.jsonArray[0].jsonObject
+        assertNull(meshEntry["routing_mark"])
+    }
 }

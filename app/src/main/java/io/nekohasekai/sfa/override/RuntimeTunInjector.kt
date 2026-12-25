@@ -60,30 +60,36 @@ data class RuntimeTunParams(
      * Per-app and autoRedirect are intentionally excluded because upstream libbox
      * OverrideOptions applies them natively on the VPN path.
      */
-    fun hasNonDefaultTuning(): Boolean = mtu > 0 ||
-        !ipv6Enabled ||
-        strictRoute ||
-        bypassPrivateNetwork ||
-        stack.isNotBlank() ||
-        udpMapping.isNotBlank() ||
-        udpFiltering.isNotBlank() ||
-        udpTimeout.isNotBlank() ||
-        udpNatMax > 0 ||
-        appendHttpProxy ||
-        dnsOptimisticEnabled ||
-        cacheStoreDns ||
-        dnsStrategy.isNotBlank() ||
-        dnsTimeout.isNotBlank() ||
-        dnsCacheCapacity >= 1024 ||
-        networkStrategy.isNotBlank() ||
-        findProcess.isNotBlank() ||
-        sniffMode.isNotBlank() ||
-        sniffTimeout.isNotBlank() ||
-        tcpFastOpen ||
-        tcpMultiPath ||
-        udpFragment ||
-        connectTimeout.isNotBlank() ||
-        tcpKeepAliveMode.isNotBlank()
+    fun hasNonDefaultTuning(): Boolean {
+        val commonTuning = dnsOptimisticEnabled ||
+            cacheStoreDns ||
+            dnsStrategy.isNotBlank() ||
+            dnsTimeout.isNotBlank() ||
+            dnsCacheCapacity >= 1024 ||
+            findProcess.isNotBlank() ||
+            sniffMode.isNotBlank() ||
+            sniffTimeout.isNotBlank() ||
+            tcpFastOpen ||
+            tcpMultiPath ||
+            udpFragment ||
+            connectTimeout.isNotBlank() ||
+            tcpKeepAliveMode.isNotBlank()
+        if (runMode == ServiceMode.NORMAL) {
+            return commonTuning || networkStrategy.isNotBlank()
+        }
+        return commonTuning ||
+            networkStrategy.isNotBlank() ||
+            mtu > 0 ||
+            !ipv6Enabled ||
+            strictRoute ||
+            bypassPrivateNetwork ||
+            stack.isNotBlank() ||
+            udpMapping.isNotBlank() ||
+            udpFiltering.isNotBlank() ||
+            udpTimeout.isNotBlank() ||
+            udpNatMax > 0 ||
+            appendHttpProxy
+    }
 
     companion object {
         const val PER_APP_EXCLUDE = 1
@@ -249,17 +255,6 @@ object RuntimeTunInjector {
                 if (params.appendHttpProxy && (tunIndex >= 0 || params.ensureTunInbound)) {
                     injectVpnHttpProxy(tunMap, inboundsList)
                 }
-                if (params.networkStrategy.isNotBlank()) {
-                    routeObj["default_network_strategy"] = JsonPrimitive(params.networkStrategy)
-                    routeObj["auto_detect_interface"] = JsonPrimitive(true)
-                    routeObj.remove("default_interface")
-                    if (params.networkStrategy == "fallback" && params.fallbackDelay.isNotBlank()) {
-                        routeObj["default_fallback_delay"] = JsonPrimitive(params.fallbackDelay)
-                    } else {
-                        routeObj.remove("default_fallback_delay")
-                    }
-                    routeModified = true
-                }
             } else if (params.runMode == ServiceMode.ROOT_TUN) {
                 tunMap["auto_route"] = JsonPrimitive(true)
                 tunMap["auto_redirect"] = JsonPrimitive(params.autoRedirect)
@@ -330,13 +325,13 @@ object RuntimeTunInjector {
                     // sing-box v1.15 forbids route.default_mark and any DialerOptions.routing_mark when tun.auto_redirect is enabled.
                     routeObj.remove("default_mark")
                 } else {
-                    // Keep Kotlin and root daemon mark semantics aligned: an explicit 0 falls back
-                    // to DEFAULT_ROOT_TUN_MARK (Go parseOptionalMark treats 0 as unset).
+                    // Keep Kotlin and root daemon mark semantics aligned: null, empty, or 0 falls back
+                    // to DEFAULT_ROOT_TUN_MARK (Go parseOptionalMark treats null/0 as unset).
                     val currentMark = (routeObj["default_mark"] as? JsonPrimitive)?.contentOrNull
                     val parsedMark = currentMark?.trim()?.let { raw ->
                         raw.toLongOrNull() ?: raw.removePrefix("0x").removePrefix("0X").toLongOrNull(16)
                     }
-                    if (!routeObj.containsKey("default_mark") || parsedMark == 0L) {
+                    if (!routeObj.containsKey("default_mark") || parsedMark == null || parsedMark == 0L) {
                         routeObj["default_mark"] = JsonPrimitive(DEFAULT_ROOT_TUN_MARK)
                     }
                 }
@@ -359,6 +354,20 @@ object RuntimeTunInjector {
                 inboundsList.add(0, updatedTun)
                 root["inbounds"] = JsonArray(inboundsList)
             }
+        }
+
+        // Network strategy (supported in VPN & NORMAL where libbox PlatformInterface is registered;
+        // ignored in ROOT_TUN which runs without PlatformInterface).
+        if (params.runMode != ServiceMode.ROOT_TUN && params.networkStrategy.isNotBlank()) {
+            routeObj["default_network_strategy"] = JsonPrimitive(params.networkStrategy)
+            routeObj["auto_detect_interface"] = JsonPrimitive(true)
+            routeObj.remove("default_interface")
+            if (params.networkStrategy == "fallback" && params.fallbackDelay.isNotBlank()) {
+                routeObj["default_fallback_delay"] = JsonPrimitive(params.fallbackDelay)
+            } else {
+                routeObj.remove("default_fallback_delay")
+            }
+            routeModified = true
         }
 
         // Route find_process & sniff (applied across all modes including NORMAL when explicitly tuned)
@@ -615,7 +624,12 @@ object RuntimeTunInjector {
             if (extractOutboundRefTag(obj["detour"]) != null) return@map elem
 
             val map = LinkedHashMap<String, JsonElement>(obj)
-            if (params.tcpFastOpen) {
+            // anytls rejects tcp_fast_open (protocol/anytls/outbound.go), and dialer.NewDefault
+            // rejects tcp_fast_open combined with network_strategy / network_type.
+            val tfoConflicts = type == "anytls" ||
+                obj.containsKey("network_strategy") ||
+                obj.containsKey("network_type")
+            if (params.tcpFastOpen && !tfoConflicts) {
                 map["tcp_fast_open"] = JsonPrimitive(true)
             }
             if (params.tcpMultiPath) {
@@ -730,6 +744,27 @@ object RuntimeTunInjector {
                 root[section] = updated
             }
         }
+        // DERP service mesh_with entries embed DialerOptions (option/tailscale.go DERPMeshOptions).
+        val services = root["services"] as? JsonArray
+        if (services != null) {
+            var servicesChanged = false
+            val updatedServices = services.map { elem ->
+                val obj = elem as? JsonObject ?: return@map elem
+                val meshWith = obj["mesh_with"] as? JsonArray ?: return@map elem
+                val (strippedMesh, meshChanged) = stripRoutingMarksFromArray(meshWith)
+                if (meshChanged) {
+                    servicesChanged = true
+                    val map = LinkedHashMap<String, JsonElement>(obj)
+                    map["mesh_with"] = strippedMesh
+                    JsonObject(map)
+                } else {
+                    elem
+                }
+            }
+            if (servicesChanged) {
+                root["services"] = JsonArray(updatedServices)
+            }
+        }
         val inbounds = root["inbounds"] as? JsonArray
         if (inbounds != null) {
             var inboundsChanged = false
@@ -765,6 +800,13 @@ object RuntimeTunInjector {
     private fun stripInboundRoutingMarks(obj: JsonObject): Pair<JsonObject, Boolean> {
         var changed = false
         val inboundMap = LinkedHashMap<String, JsonElement>(obj)
+
+        // Tailcat inbound embeds DialerOptions directly (option/tailcat.go TailcatInboundOptions).
+        if ((inboundMap["type"] as? JsonPrimitive)?.contentOrNull == "tailcat" &&
+            inboundMap.remove("routing_mark") != null
+        ) {
+            changed = true
+        }
 
         val tlsObj = inboundMap["tls"] as? JsonObject
         if (tlsObj != null) {

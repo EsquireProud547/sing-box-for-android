@@ -62,6 +62,7 @@ class ServiceNotification(private val status: MutableLiveData<Status>, private v
     private var lastStatusText: String? = null
     private var lastUplink: Long = -1L
     private var lastDownlink: Long = -1L
+    private var closed = false
 
     @Volatile
     private var channelCreated = false
@@ -110,6 +111,7 @@ class ServiceNotification(private val status: MutableLiveData<Status>, private v
             channelCreated = true
         }
         val notification = synchronized(notificationBuilderLock) {
+            closed = false
             lastStatusText = null
             lastUplink = -1L
             lastDownlink = -1L
@@ -155,8 +157,8 @@ class ServiceNotification(private val status: MutableLiveData<Status>, private v
         if (this.status.value != Status.Started) return
         val uplink = status.uplink
         val downlink = status.downlink
-        val notification = synchronized(notificationBuilderLock) {
-            if (this.status.value != Status.Started) return
+        synchronized(notificationBuilderLock) {
+            if (closed || this.status.value != Status.Started) return
             // Fast-path: skip 2 JNI formatBytes() calls + String/Notification allocations on unchanged speeds.
             if (uplink == lastUplink && downlink == lastDownlink) return
             val content = formatSpeedText(uplink, downlink)
@@ -164,9 +166,9 @@ class ServiceNotification(private val status: MutableLiveData<Status>, private v
             lastDownlink = downlink
             if (content == lastStatusText) return
             lastStatusText = content
-            notificationBuilder.setContentText(content).build()
+            val notification = notificationBuilder.setContentText(content).build()
+            Application.notificationManager.notify(notificationId, notification)
         }
-        Application.notificationManager.notify(notificationId, notification)
     }
 
     override fun onReceive(context: Context, intent: Intent) {
@@ -185,12 +187,14 @@ class ServiceNotification(private val status: MutableLiveData<Status>, private v
 
     fun close() {
         synchronized(notificationBuilderLock) {
+            closed = true
             lastStatusText = null
             lastUplink = -1L
             lastDownlink = -1L
+            ServiceCompat.stopForeground(service, ServiceCompat.STOP_FOREGROUND_REMOVE)
+            Application.notificationManager.cancel(notificationId)
         }
         commandClient.disconnect()
-        ServiceCompat.stopForeground(service, ServiceCompat.STOP_FOREGROUND_REMOVE)
         if (receiverRegistered) {
             runCatching { service.unregisterReceiver(this) }
             receiverRegistered = false

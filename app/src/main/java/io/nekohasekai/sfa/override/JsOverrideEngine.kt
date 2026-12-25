@@ -202,6 +202,9 @@ object JsOverrideEngine {
                     var __nb_cfg = JSON.parse($configJsonString);
                     var __nb_ctx = JSON.parse($contextJsonString);
                     var __nb_res = main(__nb_cfg, __nb_ctx);
+                    if (__nb_res && typeof __nb_res.then === 'function') {
+                      return JSON.stringify({ ok: false, logs: __nb_logs, error: 'async main() is not supported; return config synchronously' });
+                    }
                     if (__nb_res === undefined || __nb_res === null) {
                       __nb_res = __nb_cfg;
                     }

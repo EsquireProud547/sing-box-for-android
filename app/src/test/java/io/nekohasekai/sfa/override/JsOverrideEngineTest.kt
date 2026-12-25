@@ -110,6 +110,7 @@ class JsOverrideEngineTest {
         )
         assertTrue(runtime.lastScript.contains("return (function(console, deepMerge)"))
         assertTrue(runtime.lastScript.contains("return (function() {"))
+        assertTrue(runtime.lastScript.contains("typeof __nb_res.then === 'function'"))
     }
 
     @Test

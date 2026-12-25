@@ -47,6 +47,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 class RootTunService : Service() {
     companion object {
@@ -89,6 +90,7 @@ class RootTunService : Service() {
 
     @Volatile
     private var activeLaunchGeneration = 0L
+    private val serviceSessionSeq = AtomicLong(0L)
     private var receiverRegistered = false
     private var lastProfileName = ""
 
@@ -148,6 +150,7 @@ class RootTunService : Service() {
             return START_NOT_STICKY
         }
         // Reset on every start: a bound Service instance stays alive after stopSelf().
+        val sessionId = serviceSessionSeq.incrementAndGet()
         stoppedIntentionally = false
         startedBySelf = true
         setServiceStatus(Status.Starting)
@@ -160,20 +163,20 @@ class RootTunService : Service() {
                 Settings.dataStore.initialize()
                 Application.application.setupLibbox()
                 lifecycleMutex.withLock {
-                    if (!isActive || status.value != Status.Starting) return@withLock
+                    if (!isActive || status.value != Status.Starting || serviceSessionSeq.get() != sessionId) return@withLock
                     // Keep DataStore mode flags aligned even when launched directly (e.g. boot script),
                     // so ServiceConnection, BoxService.reload(), and UI target RootTunService.
                     Settings.runMode = ServiceMode.ROOT_TUN
                     Settings.serviceMode = ServiceMode.ROOT_TUN
                     Settings.startedByUser = true
-                    startInternal()
+                    startInternal(sessionId)
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
                 Log.e(TAG, "root tun start failed", e)
-                if (currentCoroutineContext().isActive && status.value == Status.Starting) {
-                    runCatching { stopAndAlert(Alert.StartService, e.message ?: e.toString()) }
+                if (currentCoroutineContext().isActive && status.value == Status.Starting && serviceSessionSeq.get() == sessionId) {
+                    runCatching { stopAndAlert(Alert.StartService, e.message ?: e.toString(), sessionId) }
                 }
             }
         }
@@ -195,6 +198,7 @@ class RootTunService : Service() {
                         if (status.value != Status.Stopped) {
                             false
                         } else {
+                            serviceSessionSeq.incrementAndGet()
                             lastProfileName = profileName
                             activeLaunchGeneration = RootDaemonController.currentGeneration()
                             setServiceStatus(Status.Started)
@@ -336,14 +340,14 @@ class RootTunService : Service() {
         Result.failure(e)
     }
 
-    private suspend fun startInternal() {
+    private suspend fun startInternal(sessionId: Long) {
         val compileResult = compileActiveProfile()
         val (profileName, compiledJson) = compileResult.getOrElse { err ->
-            if (!currentCoroutineContext().isActive || status.value != Status.Starting) return
-            stopAndAlert(Alert.CreateService, err.message)
+            if (!currentCoroutineContext().isActive || status.value != Status.Starting || serviceSessionSeq.get() != sessionId) return
+            stopAndAlert(Alert.CreateService, err.message, sessionId)
             return
         }
-        if (!currentCoroutineContext().isActive || status.value != Status.Starting) return
+        if (!currentCoroutineContext().isActive || status.value != Status.Starting || serviceSessionSeq.get() != sessionId) return
         lastProfileName = profileName
         withContext(Dispatchers.Main) {
             notification.show(lastProfileName, R.string.status_starting)
@@ -356,11 +360,11 @@ class RootTunService : Service() {
 
         val startRes = RootDaemonController.start(compiledJson = compiledJson)
         if (startRes.isFailure) {
-            if (!currentCoroutineContext().isActive || status.value != Status.Starting) return
-            stopAndAlert(Alert.StartService, startRes.exceptionOrNull()?.message)
+            if (!currentCoroutineContext().isActive || status.value != Status.Starting || serviceSessionSeq.get() != sessionId) return
+            stopAndAlert(Alert.StartService, startRes.exceptionOrNull()?.message, sessionId)
             return
         }
-        if (!currentCoroutineContext().isActive || status.value != Status.Starting) {
+        if (!currentCoroutineContext().isActive || status.value != Status.Starting || serviceSessionSeq.get() != sessionId) {
             withContext(NonCancellable) {
                 RootDaemonController.stop()
             }
@@ -368,7 +372,7 @@ class RootTunService : Service() {
         }
 
         val transitioned = withContext(Dispatchers.Main) {
-            if (status.value != Status.Starting || stoppedIntentionally) {
+            if (status.value != Status.Starting || stoppedIntentionally || serviceSessionSeq.get() != sessionId) {
                 false
             } else {
                 activeLaunchGeneration = RootDaemonController.currentGeneration()
@@ -437,6 +441,7 @@ class RootTunService : Service() {
 
     private fun stopService() {
         if (status.value != Status.Started && status.value != Status.Starting) return
+        val targetSession = serviceSessionSeq.get()
         stoppedIntentionally = true
         setServiceStatus(Status.Stopping)
         if (receiverRegistered) {
@@ -451,14 +456,18 @@ class RootTunService : Service() {
             // A reload blocked in the synchronous command-client RPC holds lifecycleMutex.
             // Send SIGTERM first so the RPC fails promptly instead of delaying stop cleanup,
             // then run the serialized stop() under lifecycleMutex.
-            if (pendingReloads.get() > 0) {
+            if (pendingReloads.get() > 0 && serviceSessionSeq.get() == targetSession) {
                 RootDaemonController.signalTerminateIfRunning()
             }
             lifecycleMutex.withLock {
-                RootDaemonController.stop()
+                // Guard against a newer start session overtaking this stale stop coroutine.
+                if (serviceSessionSeq.get() != targetSession || status.value != Status.Stopping) return@withLock
+                val expectedGen = activeLaunchGeneration.takeIf { it > 0L }
+                RootDaemonController.stop(expectedGeneration = expectedGen)
                 Settings.startedByUser = false
                 Settings.dataStore.flush()
                 withContext(Dispatchers.Main) {
+                    if (serviceSessionSeq.get() != targetSession) return@withContext
                     startedBySelf = false
                     activeLaunchGeneration = 0L
                     notification.close()
@@ -469,13 +478,22 @@ class RootTunService : Service() {
         }
     }
 
-    private suspend fun stopAndAlert(type: Alert, message: String? = null) {
+    private suspend fun stopAndAlert(type: Alert, message: String? = null, sessionId: Long) {
         stoppedIntentionally = true
         withContext(NonCancellable) {
+            val expectedGen = activeLaunchGeneration.takeIf { it > 0L }
             Settings.startedByUser = false
             Settings.dataStore.flush()
-            RootDaemonController.stop()
+            RootDaemonController.stop(expectedGeneration = expectedGen)
             withContext(Dispatchers.Main) {
+                binder.broadcast { callback ->
+                    callback.onServiceAlert(type.ordinal, message)
+                }
+                // If stopService() already took ownership (Status.Stopping) or a newer start session
+                // has begun, do not prematurely flip to Stopped / call stopSelf() and break awaitStopped().
+                if (serviceSessionSeq.get() != sessionId || status.value == Status.Stopping) {
+                    return@withContext
+                }
                 startedBySelf = false
                 activeLaunchGeneration = 0L
                 if (receiverRegistered) {
@@ -483,9 +501,6 @@ class RootTunService : Service() {
                     receiverRegistered = false
                 }
                 notification.close()
-                binder.broadcast { callback ->
-                    callback.onServiceAlert(type.ordinal, message)
-                }
                 setServiceStatus(Status.Stopped)
                 stopSelf()
             }

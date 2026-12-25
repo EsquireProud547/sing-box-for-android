@@ -115,6 +115,7 @@ private data class LoadResult(
     val selectedUids: Set<Int>,
     val missingSelectedSpecs: List<String>,
     val preservedSecondarySpecs: Set<String> = emptySet(),
+    val secondaryQueryAvailable: Boolean = false,
 )
 
 private data class ScanProgress(val current: Int, val max: Int)
@@ -148,6 +149,7 @@ fun PerAppProxyScreen(
     var selectedUids by remember { mutableStateOf<Set<Int>>(emptySet()) }
     var missingSelectedSpecs by remember { mutableStateOf<List<String>>(emptyList()) }
     var preservedSecondarySpecs by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var secondaryQueryAvailable by remember { mutableStateOf(false) }
     var isLoading by remember { mutableStateOf(true) }
 
     var isSearchActive by remember { mutableStateOf(false) }
@@ -231,7 +233,7 @@ fun PerAppProxyScreen(
                             async {
                                 if (PerAppProxyScanner.scanChinaPackage(packageCache.info)) {
                                     synchronized(found) {
-                                        found[packageCache.packageName] = packageCache
+                                        found[packageCache.spec] = packageCache
                                     }
                                 }
                                 val nextValue = progressInt.incrementAndGet()
@@ -343,7 +345,14 @@ fun PerAppProxyScreen(
                         emptySet()
                     }
                     val missingSpecs = unmatchedSpecs.filter { it !in preservedSecondary }.sorted()
-                    LoadResult(mode, packageCaches, selectedUidSet, missingSpecs, preservedSecondary)
+                    LoadResult(
+                        proxyMode = mode,
+                        packages = packageCaches,
+                        selectedUids = selectedUidSet,
+                        missingSelectedSpecs = missingSpecs,
+                        preservedSecondarySpecs = preservedSecondary,
+                        secondaryQueryAvailable = isRootTunMode && secondaryQuerySucceeded,
+                    )
                 } catch (_: PrivilegedAccessRequiredException) {
                     loadError = context.getString(R.string.privileged_access_required)
                     null
@@ -366,6 +375,7 @@ fun PerAppProxyScreen(
         selectedUids = loadResult.selectedUids
         missingSelectedSpecs = loadResult.missingSelectedSpecs
         preservedSecondarySpecs = loadResult.preservedSecondarySpecs
+        secondaryQueryAvailable = loadResult.secondaryQueryAvailable
         applyFilter()
         isLoading = false
     }
@@ -463,6 +473,12 @@ fun PerAppProxyScreen(
                                         null
                                     }
                                 }.toSet()
+                            if (!secondaryQueryAvailable) {
+                                preservedSecondarySpecs = resolveImportedPreservedSecondarySpecs(
+                                    importedSpecs = importedSpecs,
+                                    existingPreserved = preservedSecondarySpecs,
+                                )
+                            }
                             postSaveSelectedApplications(newSelected)
                             Toast.makeText(
                                 context,
@@ -714,7 +730,7 @@ fun PerAppProxyScreen(
             val dialogContent =
                 stringResource(R.string.message_scan_app_found) + "\n\n" +
                     result.apps.entries.joinToString("\n") {
-                        "${it.value.applicationLabel} (${it.key})"
+                        "${it.value.applicationLabel} (${it.value.spec})"
                     }
             Dialog(
                 onDismissRequest = { scanResult = null },
@@ -1444,14 +1460,15 @@ object PerAppProxyScanner {
         }
         try {
             val appInfo = packageInfo.applicationInfo ?: return false
+            val publicSourceDir = appInfo.publicSourceDir?.takeIf { it.isNotBlank() } ?: return false
             val componentFlags = PackageManager.GET_ACTIVITIES or PackageManager.GET_SERVICES or
                 PackageManager.GET_RECEIVERS or PackageManager.GET_PROVIDERS
             val archivePath = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
                 !appInfo.splitPublicSourceDirs.isNullOrEmpty()
             ) {
-                File(appInfo.publicSourceDir).parent
+                File(publicSourceDir).parent ?: publicSourceDir
             } else {
-                appInfo.publicSourceDir
+                publicSourceDir
             }
             val archiveInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 Application.packageManager.getPackageArchiveInfo(
@@ -1486,7 +1503,7 @@ object PerAppProxyScanner {
                     return true
                 }
             }
-            ZipFile(File(appInfo.publicSourceDir)).use {
+            ZipFile(File(publicSourceDir)).use {
                 for (packageEntry in it.entries()) {
                     if (packageEntry.name.startsWith("firebase-")) return false
                 }
@@ -1549,3 +1566,14 @@ internal fun buildExportPackageSpecs(
     selectedSpecs: List<String>,
     preservedSecondarySpecs: Set<String>,
 ): List<String> = (selectedSpecs + preservedSecondarySpecs).distinct()
+
+internal fun resolveImportedPreservedSecondarySpecs(
+    importedSpecs: Set<String>,
+    existingPreserved: Set<String>,
+): Set<String> {
+    val importedSecondary = importedSpecs.filter { spec ->
+        val (_, userId) = RootPackageResolver.parseSpec(spec)
+        userId != 0
+    }.toSet()
+    return if (importedSecondary.isNotEmpty()) importedSecondary else existingPreserved
+}

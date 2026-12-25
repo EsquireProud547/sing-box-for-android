@@ -182,14 +182,23 @@ fun ServiceSettingsScreen(
                 ServiceTransitions.prepareForSwitch(wasRunning)
                 // When leaving ROOT_TUN, remove the Magisk boot script so the next reboot does not
                 // force-launch RootTunService and overwrite the user's selected VPN mode.
+                var bootScriptRemoved = true
                 if (targetMode != ServiceMode.ROOT_TUN && Settings.rootBootScriptEnabled) {
-                    RootDaemonController.syncBootScript(false)
-                    Settings.rootBootScriptEnabled = false
+                    val removeRes = RootDaemonController.syncBootScript(false)
+                    if (removeRes.isSuccess) {
+                        Settings.rootBootScriptEnabled = false
+                    } else {
+                        bootScriptRemoved = false
+                        val errMsg = removeRes.exceptionOrNull()?.message ?: "Failed to remove boot script"
+                        withContext(Dispatchers.Main) {
+                            Toast.makeText(appContext, errMsg, Toast.LENGTH_LONG).show()
+                        }
+                    }
                 }
                 Settings.runMode = targetMode
                 Settings.rebuildServiceMode()
                 withContext(Dispatchers.Main) {
-                    if (targetMode != ServiceMode.ROOT_TUN) {
+                    if (targetMode != ServiceMode.ROOT_TUN && bootScriptRemoved) {
                         rootBootScript = false
                     }
                     runMode = targetMode

@@ -381,7 +381,7 @@ class QRScanViewModel(application: Application) : AndroidViewModel(application) 
     private fun processQRCode(value: String) {
         try {
             val uri = Uri.parse(value)
-            require(uri.scheme == "sing-box" && uri.host == "import-remote-profile") {
+            require((uri.scheme == "sing-box" || uri.scheme == "narabox") && uri.host == "import-remote-profile") {
                 getApplication<Application>().getString(R.string.error_invalid_remote_profile_uri)
             }
             parseRemoteProfileImportLink(uri.toString())

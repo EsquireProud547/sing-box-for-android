@@ -135,7 +135,13 @@ object ProfileMerger {
                     val remappedBuiltInDetour = remapOutboundRef(secondaryBuiltIn["detour"], profileTagMap)
                     if (remappedBuiltInDetour != null) {
                         updatedBuiltIn["detour"] = remappedBuiltInDetour
-                    } else if (builtInDetour != null && builtInDetour !in usedTags && builtInDetour in profileGroupTags) {
+                    } else if (
+                        builtInDetour != null &&
+                        (
+                            builtInDetour in profileGroupTags ||
+                                (builtInDetour !in profileTagMap && builtInDetour !in builtInTags && builtInDetour !in endpointTags)
+                            )
+                    ) {
                         updatedBuiltIn.remove("detour")
                     }
                     extraBuiltInOutbounds.add(JsonObject(updatedBuiltIn))
@@ -149,8 +155,17 @@ object ProfileMerger {
                 val remappedDetour = remapOutboundRef(ob["detour"], profileTagMap)
                 if (remappedDetour != null) {
                     updatedMap["detour"] = remappedDetour
-                } else if (profileIdx > 0 && detourTag != null && detourTag in profileGroupTags && detourTag !in groupTags) {
-                    // Secondary profile group outbounds are not merged; drop dangling detour to skipped group.
+                } else if (
+                    profileIdx > 0 &&
+                    detourTag != null &&
+                    (
+                        detourTag in profileGroupTags ||
+                            (detourTag !in profileTagMap && detourTag !in builtInTags && detourTag !in endpointTags)
+                        )
+                ) {
+                    // Secondary profile groups and endpoints are not merged into base; always drop
+                    // detours to secondary groups (even if base shares the name, preventing cycles)
+                    // or to any unmerged secondary tag.
                     updatedMap.remove("detour")
                 }
                 collectedProxyOutbounds.add(JsonObject(updatedMap))
@@ -274,7 +289,23 @@ object ProfileMerger {
             val fallbackTag = mergedOutbounds.firstNotNullOfOrNull {
                 (it["tag"] as? JsonPrimitive)?.contentOrNull
             }
-            cleanupDroppedGroupFinal(base, droppedGroupTags, fallbackTag)
+            if (fallbackTag != null) {
+                val droppedRemap = droppedGroupTags.associateWith { fallbackTag }
+                val remappedOutbounds = mergedOutbounds.map { ob ->
+                    val remappedDetour = remapOutboundRef(ob["detour"], droppedRemap)
+                    if (remappedDetour != null) {
+                        val updated = LinkedHashMap<String, JsonElement>(ob)
+                        updated["detour"] = remappedDetour
+                        JsonObject(updated)
+                    } else {
+                        ob
+                    }
+                }
+                base["outbounds"] = JsonArray(remappedOutbounds)
+                remapBaseReferences(base, droppedRemap)
+            } else {
+                cleanupDroppedGroupFinal(base, droppedGroupTags, null)
+            }
         }
         return YamlJsonCodec.prettyJson(JsonObject(base))
     }

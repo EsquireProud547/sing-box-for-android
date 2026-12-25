@@ -36,4 +36,24 @@ class PerAppProxyClipboardTest {
             exported,
         )
     }
+
+    @Test
+    fun `resolveImportedPreservedSecondarySpecs replaces secondary specs when clipboard has multi-user entries`() {
+        val existing = setOf("com.old#10")
+        assertEquals(
+            setOf("com.new#11", "com.work#999"),
+            resolveImportedPreservedSecondarySpecs(
+                importedSpecs = setOf("com.plain", "com.new#11", "com.work#999"),
+                existingPreserved = existing,
+            ),
+        )
+        // Bare user-0 clipboard import in VPN mode keeps existing Root TUN secondary specs intact.
+        assertEquals(
+            existing,
+            resolveImportedPreservedSecondarySpecs(
+                importedSpecs = setOf("com.plain", "com.other"),
+                existingPreserved = existing,
+            ),
+        )
+    }
 }
