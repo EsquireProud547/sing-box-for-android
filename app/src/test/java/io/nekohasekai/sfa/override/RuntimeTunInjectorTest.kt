@@ -932,4 +932,57 @@ class RuntimeTunInjectorTest {
         )
         assertNull(vpnOut["inbounds"]!!.jsonArray[0].jsonObject["multi_queue"])
     }
+
+    @Test
+    fun `legacy inet4 and inet6 TUN fields are normalized, blank sharedInterfaces ignored, and single-object users skipped`() {
+        val legacyCfg = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            {
+              "inbounds": [
+                {
+                  "type": "tun",
+                  "tag": "tun-in",
+                  "inet4_address": "172.19.0.1/30",
+                  "inet6_address": "fdfe:dcba:9876::1/126",
+                  "inet6_route_address": "::/0",
+                  "auto_route": true
+                },
+                {
+                  "type": "mixed",
+                  "tag": "auth-mixed",
+                  "listen": "127.0.0.1",
+                  "listen_port": 7890,
+                  "users": { "username": "u", "password": "p" }
+                }
+              ]
+            }
+            """.trimIndent(),
+        )
+        val rootOut = RuntimeTunInjector.inject(
+            legacyCfg,
+            RuntimeTunParams(
+                runMode = ServiceMode.ROOT_TUN,
+                ipv6Enabled = false,
+                sharedInterfaces = listOf("", "   "),
+            ),
+        )
+        val rootTun = rootOut["inbounds"]!!.jsonArray[0].jsonObject
+        assertNull(rootTun["inet4_address"])
+        assertNull(rootTun["inet6_address"])
+        assertNull(rootTun["inet6_route_address"])
+        assertNull(rootTun["route_address"])
+        assertNull(rootTun["include_interface"])
+        assertEquals(
+            listOf("172.19.0.1/30"),
+            rootTun["address"]!!.jsonArray.map { it.jsonPrimitive.content },
+        )
+
+        val vpnOut = RuntimeTunInjector.inject(
+            legacyCfg,
+            RuntimeTunParams(runMode = ServiceMode.VPN, appendHttpProxy = true),
+        )
+        val httpProxy = vpnOut["inbounds"]!!.jsonArray[0].jsonObject["platform"]!!.jsonObject["http_proxy"]!!.jsonObject
+        // Single-object authenticated mixed inbound (port 7890) must not be reused; inject dedicated local mixed.
+        assertEquals("2080", httpProxy["server_port"]!!.jsonPrimitive.content)
+    }
 }

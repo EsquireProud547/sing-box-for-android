@@ -113,6 +113,7 @@ private data class LoadResult(
     val packages: List<PackageCache>,
     val selectedUids: Set<Int>,
     val missingSelectedSpecs: List<String>,
+    val preservedSecondarySpecs: Set<String> = emptySet(),
 )
 
 private data class ScanProgress(val current: Int, val max: Int)
@@ -145,6 +146,7 @@ fun PerAppProxyScreen(
     var currentPackages by remember { mutableStateOf<List<PackageCache>>(emptyList()) }
     var selectedUids by remember { mutableStateOf<Set<Int>>(emptySet()) }
     var missingSelectedSpecs by remember { mutableStateOf<List<String>>(emptyList()) }
+    var preservedSecondarySpecs by remember { mutableStateOf<Set<String>>(emptySet()) }
     var isLoading by remember { mutableStateOf(true) }
 
     var isSearchActive by remember { mutableStateOf(false) }
@@ -186,7 +188,7 @@ fun PerAppProxyScreen(
     }
 
     fun saveSelectedApplications(newUids: Set<Int>) {
-        val packageList = buildPackageList(newUids)
+        val packageList = buildPackageList(newUids) + preservedSecondarySpecs
         missingSelectedSpecs = emptyList()
         coroutineScope.launch {
             withContext(Dispatchers.IO) {
@@ -271,7 +273,8 @@ fun PerAppProxyScreen(
                         PackageQueryManager.getInstalledPackages(packageManagerFlags)
                             .filter { it.packageName != context.packageName }
                     val basePackageCaches = loadPackageCaches(context.packageManager, installedPackages)
-                    val packageCaches = if (Settings.runMode == ServiceMode.ROOT_TUN) {
+                    val isRootTunMode = Settings.runMode == ServiceMode.ROOT_TUN
+                    val packageCaches = if (isRootTunMode) {
                         val primaryByPkg = basePackageCaches.associateBy { it.packageName }
                         val allUserEntries = RootPackageResolver.listAllUserPackages(forceRefresh = true)
                         val secondaryCaches = allUserEntries
@@ -324,8 +327,17 @@ fun PerAppProxyScreen(
                                 null
                             }
                         }.toSet()
-                    val missingSpecs = selectedPackageNames.filter { it !in matchedSpecs }.sorted()
-                    LoadResult(mode, packageCaches, selectedUidSet, missingSpecs)
+                    val unmatchedSpecs = selectedPackageNames.filter { it !in matchedSpecs }
+                    val preservedSecondary = if (!isRootTunMode) {
+                        unmatchedSpecs.filter { spec ->
+                            val (_, userId) = RootPackageResolver.parseSpec(spec)
+                            userId != 0
+                        }.toSet()
+                    } else {
+                        emptySet()
+                    }
+                    val missingSpecs = unmatchedSpecs.filter { it !in preservedSecondary }.sorted()
+                    LoadResult(mode, packageCaches, selectedUidSet, missingSpecs, preservedSecondary)
                 } catch (_: PrivilegedAccessRequiredException) {
                     loadError = context.getString(R.string.privileged_access_required)
                     null
@@ -347,6 +359,7 @@ fun PerAppProxyScreen(
         packages = loadResult.packages
         selectedUids = loadResult.selectedUids
         missingSelectedSpecs = loadResult.missingSelectedSpecs
+        preservedSecondarySpecs = loadResult.preservedSecondarySpecs
         applyFilter()
         isLoading = false
     }

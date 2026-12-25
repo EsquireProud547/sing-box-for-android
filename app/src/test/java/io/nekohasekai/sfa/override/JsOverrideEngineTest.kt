@@ -97,4 +97,16 @@ class JsOverrideEngineTest {
         assertNull(res.error)
         assertEquals(base, res.config)
     }
+
+    @Test
+    fun `executeScript isolates helper bindings in outer scope so user script can shadow console or deepMerge`() = runBlocking {
+        val runtime = FakeJsRuntime { _, _ -> """{"ok": true, "config": {}, "logs": []}""" }
+        JsOverrideEngine.executeScript(
+            config = JsonObject(emptyMap()),
+            scriptContent = "const console = {}; const deepMerge = () => ({}); function main(c) { return c; }",
+            runtime = runtime,
+        )
+        assertTrue(runtime.lastScript.contains("return (function(console, deepMerge)"))
+        assertTrue(runtime.lastScript.contains("return (function() {"))
+    }
 }

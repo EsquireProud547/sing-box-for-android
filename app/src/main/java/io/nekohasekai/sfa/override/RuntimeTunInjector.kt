@@ -147,6 +147,7 @@ object RuntimeTunInjector {
         }
 
         val tunMap = LinkedHashMap<String, JsonElement>(existingTun)
+        normalizeLegacyTunFields(tunMap)
 
         if (params.mtu > 0) {
             tunMap["mtu"] = JsonPrimitive(params.mtu)
@@ -309,11 +310,11 @@ object RuntimeTunInjector {
                 tunMap["exclude_uid"] = JsonArray(excludeUids.map { JsonPrimitive(it) })
             }
 
-            if (params.sharedInterfaces.isNotEmpty()) {
-                val ifaces = (listOf("lo") + params.sharedInterfaces)
-                    .map { it.trim() }
-                    .filter { it.isNotEmpty() }
-                    .distinct()
+            val cleanedSharedIfaces = params.sharedInterfaces
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+            if (cleanedSharedIfaces.isNotEmpty()) {
+                val ifaces = (listOf("lo") + cleanedSharedIfaces).distinct()
                 tunMap["include_interface"] = JsonArray(ifaces.map { JsonPrimitive(it) })
             }
 
@@ -412,7 +413,8 @@ object RuntimeTunInjector {
             val obj = elem as? JsonObject ?: return@firstNotNullOfOrNull null
             val type = (obj["type"] as? JsonPrimitive)?.contentOrNull
             val port = (obj["listen_port"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull() ?: 0
-            val hasUsers = (obj["users"] as? JsonArray)?.isNotEmpty() == true
+            val usersElem = obj["users"]
+            val hasUsers = (usersElem as? JsonArray)?.isNotEmpty() == true || usersElem is JsonObject
             val tlsEnabled = ((obj["tls"] as? JsonObject)?.get("enabled") as? JsonPrimitive)?.booleanOrNull == true
             if ((type == "mixed" || type == "http") && port > 0 && !hasUsers && !tlsEnabled) obj else null
         }
@@ -755,6 +757,31 @@ object RuntimeTunInjector {
                 dnsMap["servers"] = updatedServers
                 root["dns"] = JsonObject(dnsMap)
             }
+        }
+    }
+
+    private fun normalizeLegacyTunFields(tunMap: LinkedHashMap<String, JsonElement>) {
+        mergeLegacyListField(tunMap, "address", "inet4_address", "inet6_address")
+        mergeLegacyListField(tunMap, "route_address", "inet4_route_address", "inet6_route_address")
+        mergeLegacyListField(tunMap, "route_exclude_address", "inet4_route_exclude_address", "inet6_route_exclude_address")
+    }
+
+    private fun mergeLegacyListField(
+        tunMap: LinkedHashMap<String, JsonElement>,
+        canonicalKey: String,
+        legacyV4Key: String,
+        legacyV6Key: String,
+    ) {
+        val hasV4 = tunMap.containsKey(legacyV4Key)
+        val hasV6 = tunMap.containsKey(legacyV6Key)
+        if (!hasV4 && !hasV6) return
+        val merged = (
+            asStringList(tunMap[canonicalKey]) +
+                asStringList(tunMap.remove(legacyV4Key)) +
+                asStringList(tunMap.remove(legacyV6Key))
+            ).distinct()
+        if (merged.isNotEmpty()) {
+            tunMap[canonicalKey] = JsonArray(merged.map { JsonPrimitive(it) })
         }
     }
 

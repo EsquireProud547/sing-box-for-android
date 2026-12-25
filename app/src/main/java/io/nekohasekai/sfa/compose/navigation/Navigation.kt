@@ -12,7 +12,6 @@ import androidx.navigation.NavHostController
 import androidx.navigation.NavType
 import androidx.navigation.compose.composable
 import androidx.navigation.navArgument
-import io.nekohasekai.sfa.bg.ServiceConnection
 import io.nekohasekai.sfa.compose.screen.configuration.NewProfileScreen
 import io.nekohasekai.sfa.compose.screen.connections.ConnectionDetailsRoute
 import io.nekohasekai.sfa.compose.screen.connections.ConnectionsPage
@@ -95,7 +94,6 @@ private val slideOutToLeft: AnimatedContentTransitionScope<*>.() -> androidx.com
 fun NavHost(
     navController: NavHostController,
     serviceStatus: Status = Status.Stopped,
-    serviceConnection: ServiceConnection? = null,
     showStartFab: Boolean = false,
     showStatusBar: Boolean = false,
     newProfileArgs: NewProfileArgs = NewProfileArgs(),
@@ -644,7 +642,6 @@ fun NavHost(
         ) {
             ServiceSettingsScreen(
                 navController = navController,
-                serviceConnection = serviceConnection,
                 serviceStatus = serviceStatus,
             )
         }

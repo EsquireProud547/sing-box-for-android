@@ -16,7 +16,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccessTime
 import androidx.compose.material.icons.filled.Add
@@ -649,7 +651,7 @@ fun ProfilesCard(
     }
 
     if (showMergeDialog) {
-        var selectedIds by remember { mutableStateOf(setOf<Long>()) }
+        var selectedIds by remember { mutableStateOf(listOf<Long>()) }
         var mergedName by remember { mutableStateOf("Merged Profile") }
         var addPrefix by remember { mutableStateOf(true) }
         var deduplicate by remember { mutableStateOf(true) }
@@ -657,7 +659,10 @@ fun ProfilesCard(
             onDismissRequest = { showMergeDialog = false },
             title = { Text(stringResource(R.string.merge_profiles)) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     OutlinedTextField(
                         value = mergedName,
                         onValueChange = { mergedName = it },
@@ -682,7 +687,11 @@ fun ProfilesCard(
                             Checkbox(
                                 checked = p.id in selectedIds,
                                 onCheckedChange = { checked ->
-                                    selectedIds = if (checked) selectedIds + p.id else selectedIds - p.id
+                                    selectedIds = if (checked) {
+                                        if (p.id in selectedIds) selectedIds else selectedIds + p.id
+                                    } else {
+                                        selectedIds - p.id
+                                    }
                                 },
                             )
                             Text(p.name, style = MaterialTheme.typography.bodyMedium)
@@ -710,7 +719,9 @@ fun ProfilesCard(
                 TextButton(
                     enabled = selectedIds.size >= 2 && mergedName.isNotBlank(),
                     onClick = {
-                        val toMerge = profiles.filter { it.id in selectedIds }
+                        val profileById = profiles.associateBy { it.id }
+                        val toMerge = selectedIds.mapNotNull { profileById[it] }
+                        if (toMerge.size < 2) return@TextButton
                         showMergeDialog = false
                         coroutineScope.launch(Dispatchers.IO) {
                             runCatching {

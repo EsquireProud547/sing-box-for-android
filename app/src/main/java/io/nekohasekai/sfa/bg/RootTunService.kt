@@ -309,22 +309,27 @@ class RootTunService : Service() {
         serviceScope.launch {
             try {
                 lifecycleMutex.withLock {
-                    if (status.value != Status.Started) return@withLock
+                    if (status.value != Status.Started || stoppedIntentionally) return@withLock
                     val compileResult = compileActiveProfile()
                     val (profileName, compiledJson) = compileResult.getOrElse { err ->
                         Log.e(TAG, "Reload compile failed: ${err.message}")
-                        binder.broadcast { it.onServiceAlert(Alert.CreateService.ordinal, err.message) }
+                        if (status.value == Status.Started && !stoppedIntentionally) {
+                            binder.broadcast { it.onServiceAlert(Alert.CreateService.ordinal, err.message) }
+                        }
                         return@withLock
                     }
                     lastProfileName = profileName
                     val reloadRes = RootDaemonController.reload(compiledJson)
+                    if (status.value != Status.Started || stoppedIntentionally) return@withLock
                     if (reloadRes.isFailure) {
                         val msg = reloadRes.exceptionOrNull()?.message
                         Log.e(TAG, "Reload failed: $msg")
                         binder.broadcast { it.onServiceAlert(Alert.StartService.ordinal, msg) }
                     } else {
                         withContext(Dispatchers.Main) {
-                            notification.show(lastProfileName, R.string.status_started)
+                            if (status.value == Status.Started && !stoppedIntentionally) {
+                                notification.show(lastProfileName, R.string.status_started)
+                            }
                         }
                     }
                 }

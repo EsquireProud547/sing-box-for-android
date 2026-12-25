@@ -21,9 +21,21 @@ object VpnPackagePolicy {
         val include = includePackage.mapNotNull(::normalize).distinct()
         val exclude = excludePackage.mapNotNull(::normalize).distinct()
         if (include.isNotEmpty()) {
-            // Include mode is the more restrictive filter and is what the per-app setting
-            // produces; Android cannot combine it with exclude, so keep include and log exclude.
-            return VpnPackagePlan(allowed = include, disallowed = emptyList(), droppedDisallowed = exclude)
+            // Include mode is the more restrictive filter and Android cannot combine it with
+            // addDisallowedApplication. Honor overlapping exclusions by subtracting exclude from
+            // include when at least one allowed package remains (avoiding empty-list inversion).
+            val excludeSet = exclude.toSet()
+            val effectiveAllowed = include.filterNot { it in excludeSet }
+            return if (effectiveAllowed.isNotEmpty()) {
+                val includeSet = include.toSet()
+                VpnPackagePlan(
+                    allowed = effectiveAllowed,
+                    disallowed = emptyList(),
+                    droppedDisallowed = exclude.filterNot { it in includeSet },
+                )
+            } else {
+                VpnPackagePlan(allowed = include, disallowed = emptyList(), droppedDisallowed = exclude)
+            }
         }
         return VpnPackagePlan(allowed = emptyList(), disallowed = exclude, droppedDisallowed = emptyList())
     }

@@ -63,6 +63,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -116,14 +117,15 @@ fun EditOverrideScreen(
     val notifyApplyChange = rememberApplyServiceChangeNotifier(serviceStatus)
 
     var existingItem by remember { mutableStateOf<OverrideItem?>(null) }
-    var name by remember { mutableStateOf("") }
-    var type by remember { mutableStateOf(initialType) }
-    var scopeProfileId by remember { mutableLongStateOf(OverrideItem.SCOPE_GLOBAL) }
-    var remoteUrl by remember { mutableStateOf("") }
-    var initialText by remember { mutableStateOf("") }
+    var name by rememberSaveable(overrideId) { mutableStateOf("") }
+    var type by rememberSaveable(overrideId) { mutableStateOf(initialType) }
+    var scopeProfileId by rememberSaveable(overrideId) { mutableLongStateOf(OverrideItem.SCOPE_GLOBAL) }
+    var remoteUrl by rememberSaveable(overrideId) { mutableStateOf("") }
+    var savedCodeText by rememberSaveable(overrideId) { mutableStateOf("") }
+    var initialized by rememberSaveable(overrideId) { mutableStateOf(false) }
     var profiles by remember { mutableStateOf<List<Profile>>(emptyList()) }
     var scopeExpanded by remember { mutableStateOf(false) }
-    var showSettingsPanel by remember { mutableStateOf(overrideId <= 0) }
+    var showSettingsPanel by rememberSaveable(overrideId) { mutableStateOf(overrideId <= 0) }
     var editorRef by remember { mutableStateOf<ProfileCodeEditor?>(null) }
     var canUndo by remember { mutableStateOf(false) }
     var canRedo by remember { mutableStateOf(false) }
@@ -131,33 +133,40 @@ fun EditOverrideScreen(
     var isSaving by remember { mutableStateOf(false) }
 
     LaunchedEffect(overrideId) {
-        val draft = if (overrideId <= 0) OverrideDraftStore.consume() else null
+        val draft = if (!initialized && overrideId <= 0) OverrideDraftStore.consume() else null
         val (loadedItem, loadedContent, loadedProfiles) = withContext(Dispatchers.IO) {
             val profs = ProfileManager.list()
             if (overrideId > 0) {
                 val item = OverrideManager.get(overrideId)
-                val content = item?.let { OverrideManager.readContent(it) } ?: ""
+                val content = if (!initialized) item?.let { OverrideManager.readContent(it) } ?: "" else savedCodeText
                 Triple(item, content, profs)
             } else {
-                val content = draft?.content ?: defaultTemplateFor(draft?.type ?: initialType)
+                val content = if (!initialized) {
+                    draft?.content ?: defaultTemplateFor(draft?.type ?: initialType)
+                } else {
+                    savedCodeText
+                }
                 Triple(null, content, profs)
             }
         }
         profiles = loadedProfiles
         existingItem = loadedItem
-        if (loadedItem != null) {
-            name = loadedItem.name
-            type = loadedItem.type
-            scopeProfileId = loadedItem.scopeProfileId
-            remoteUrl = loadedItem.remoteUrl
-        } else if (draft != null) {
-            name = draft.name
-            type = draft.type
-            remoteUrl = draft.remoteUrl
+        if (!initialized) {
+            if (loadedItem != null) {
+                name = loadedItem.name
+                type = loadedItem.type
+                scopeProfileId = loadedItem.scopeProfileId
+                remoteUrl = loadedItem.remoteUrl
+            } else if (draft != null) {
+                name = draft.name
+                type = draft.type
+                remoteUrl = draft.remoteUrl
+            }
+            savedCodeText = loadedContent
+            initialized = true
         }
-        initialText = loadedContent
         editorRef?.setSyntax(syntaxForType(type))
-        editorRef?.setText(loadedContent)
+        editorRef?.setText(savedCodeText)
         canUndo = editorRef?.canUndo() ?: false
         canRedo = editorRef?.canRedo() ?: false
     }
@@ -169,7 +178,7 @@ fun EditOverrideScreen(
         }
     }
 
-    fun currentCodeText(): String = editorRef?.getText() ?: initialText
+    fun currentCodeText(): String = editorRef?.getText() ?: savedCodeText
 
     val scopeLabel = if (scopeProfileId == OverrideItem.SCOPE_GLOBAL) {
         stringResource(R.string.override_scope_global)
@@ -245,8 +254,9 @@ fun EditOverrideScreen(
                     enabled = true,
                     scriptOptionsJson = testScriptOptions,
                 )
+                val perAppMode = Settings.getEffectivePerAppProxyMode()
                 val resolvedUids = if (Settings.runMode == ServiceMode.ROOT_TUN && Settings.perAppProxyEnabled) {
-                    RootPackageResolver.resolveUids(Settings.getEffectivePerAppProxyList())
+                    RootPackageResolver.resolveUidsForStart(Settings.getEffectivePerAppProxyList(), perAppMode)
                 } else {
                     emptyList()
                 }
@@ -446,7 +456,7 @@ fun EditOverrideScreen(
                                         editorRef?.setSyntax(syntaxForType(targetType))
                                         if (overrideId <= 0 && prev.trim() in ALL_DEFAULT_TEMPLATES) {
                                             val nextTemplate = defaultTemplateFor(targetType)
-                                            initialText = nextTemplate
+                                            savedCodeText = nextTemplate
                                             editorRef?.setText(nextTemplate)
                                         }
                                     }
@@ -458,7 +468,7 @@ fun EditOverrideScreen(
                         TextButton(
                             onClick = {
                                 val sample = sampleTemplateFor(type)
-                                initialText = sample
+                                savedCodeText = sample
                                 editorRef?.setText(sample)
                                 canUndo = editorRef?.canUndo() ?: false
                                 canRedo = editorRef?.canRedo() ?: false
@@ -525,11 +535,12 @@ fun EditOverrideScreen(
                 factory = { ctx ->
                     ProfileCodeEditor(ctx, syntaxForType(type)).also { editor ->
                         editor.onTextChanged = {
+                            savedCodeText = editor.getText()
                             canUndo = editor.canUndo()
                             canRedo = editor.canRedo()
                         }
                         editor.applyColors(editorColors)
-                        editor.setText(initialText)
+                        editor.setText(savedCodeText)
                         editorRef = editor
                     }.view
                 },
@@ -603,7 +614,7 @@ fun EditOverrideScreen(
                             val detected = detectOverrideType(null, pasted)
                             type = detected
                             editorRef?.setSyntax(syntaxForType(detected))
-                            initialText = pasted
+                            savedCodeText = pasted
                             editorRef?.setText(pasted)
                             canUndo = editorRef?.canUndo() ?: false
                             canRedo = editorRef?.canRedo() ?: false

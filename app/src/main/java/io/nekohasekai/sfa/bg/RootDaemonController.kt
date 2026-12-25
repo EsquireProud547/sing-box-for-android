@@ -20,6 +20,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 
 object RootDaemonController {
     private const val STATE_FILE_NAME = "root-tun.state"
@@ -30,6 +31,8 @@ object RootDaemonController {
     private const val BOOT_SCRIPT_PATH = "/data/adb/service.d/narabox_start.sh"
     private const val TERM_WAIT_MS = 9_000L
     private const val KILL_WAIT_MS = 3_000L
+
+    private val stopping = AtomicBoolean(false)
 
     private data class ProcStat(
         val ticks: Long,
@@ -61,6 +64,8 @@ object RootDaemonController {
     private fun dnsRulesFile(): File = File(rootBaseDir(), DNS_RULES_FILE_NAME)
 
     private fun commandSockFile(): File = File(rootBaseDir(), "command.sock")
+
+    private fun commandSockTmpFile(): File = File(rootBaseDir(), "command.sock.tmp")
 
     /** Point libbox standalone command clients at the root daemon socket while Root TUN is active. */
     private val commandSocketPathLock = Any()
@@ -134,6 +139,12 @@ object RootDaemonController {
         return st.state != 'Z'
     }
 
+    private fun isTargetAlive(target: DaemonState): Boolean = if (target.startTimeTicks > 0L) {
+        isProcessAlive(target)
+    } else {
+        isPidAliveNonZombie(target.pid)
+    }
+
     private fun isNaraboxDaemonPid(pid: Int): Boolean {
         val res = LibsuConfig.job("tr '\\000' ' ' < /proc/$pid/cmdline 2>/dev/null").exec()
         if (!res.isSuccess) return false
@@ -195,7 +206,8 @@ object RootDaemonController {
     fun hasLeftoverState(): Boolean {
         val legacyRules = File(filesDir(), DNS_RULES_FILE_NAME)
         return stateFile().exists() || pidFile().exists() ||
-            commandSockFile().exists() || dnsRulesFile().exists() || legacyRules.exists()
+            commandSockFile().exists() || commandSockTmpFile().exists() ||
+            dnsRulesFile().exists() || legacyRules.exists()
     }
 
     suspend fun start(compiledJson: String): Result<Unit> = withContext(Dispatchers.IO) {
@@ -207,6 +219,7 @@ object RootDaemonController {
             if (hasLeftoverState() || resolveTargetDaemon() != null) {
                 stopInternal()
             }
+            stopping.set(false)
 
             val cfg = configFile()
             val tmpCfg = File(cfg.parentFile, "$CONFIG_FILE_NAME.start.tmp")
@@ -343,13 +356,14 @@ object RootDaemonController {
                 }
                 Result.success(Unit)
             } catch (e: TimeoutCancellationException) {
-                if (!rpcSucceeded && oldContent != null) {
+                if (!rpcSucceeded && oldContent != null && !stopping.get() && stateFile().exists()) {
                     restoreConfigFile(cfg, oldContent)
                 }
                 Result.failure(IllegalStateException("Timed out waiting for Root TUN reload", e))
             } catch (t: Throwable) {
-                // Daemon rolls back in memory to its last good config; restore disk config to match.
-                if (!rpcSucceeded && oldContent != null) {
+                // Daemon rolls back in memory to its last good config; restore disk config to match
+                // unless the daemon is being stopped (which deletes runtime-root.json).
+                if (!rpcSucceeded && oldContent != null && !stopping.get() && stateFile().exists()) {
                     restoreConfigFile(cfg, oldContent)
                 }
                 throw t
@@ -406,39 +420,45 @@ object RootDaemonController {
     }
 
     private fun stopInternal(fallbackPid: Int? = null) {
+        stopping.set(true)
         // Restore the default client socket path first so VPN/NORMAL standalone clients never dial root-tun.
         applyCommandSocketPath(false)
+        val hadLeftovers = hasLeftoverState()
         val extraTables = extractConfiguredRouteTables(configFile())
+        var target: DaemonState? = null
         var exitedCleanlyOnTerm = false
         try {
-            val target = resolveTargetDaemon(fallbackPid)
+            target = resolveTargetDaemon(fallbackPid)
             if (target != null) {
                 LibsuConfig.job("kill -TERM ${target.pid} 2>/dev/null || true").exec()
                 // Daemon cleanup timeout is at most ~5s iptables + 1s gRPC + 2s ndc; wait past it before SIGKILL.
                 val deadline = System.currentTimeMillis() + TERM_WAIT_MS
                 while (System.currentTimeMillis() < deadline) {
-                    if (!isPidAliveNonZombie(target.pid)) {
+                    if (!isTargetAlive(target)) {
                         exitedCleanlyOnTerm = true
                         break
                     }
                     Thread.sleep(100L)
                 }
-                if (!exitedCleanlyOnTerm && isPidAliveNonZombie(target.pid)) {
+                if (!exitedCleanlyOnTerm && isTargetAlive(target)) {
                     LibsuConfig.job("kill -KILL ${target.pid} 2>/dev/null || true").exec()
                     val killDeadline = System.currentTimeMillis() + KILL_WAIT_MS
                     while (System.currentTimeMillis() < killDeadline) {
-                        if (!isPidAliveNonZombie(target.pid)) break
+                        if (!isTargetAlive(target)) break
                         Thread.sleep(100L)
                     }
                 }
             }
             // On clean SIGTERM exit, narabox-root's cleanup() already tore down iptables/routes,
             // flushed DNS, removed rulesFile/pid/sock, and chowned workingDir. Run the full
-            // residual shell cleanup whenever the daemon crashed, was SIGKILLed, or left rules behind.
-            val needsResidualCleanup = !exitedCleanlyOnTerm ||
+            // residual shell cleanup only when a daemon crashed/was SIGKILLed or leftover files exist
+            // (never when stop() is called after a pre-launch failure with no running daemon or state).
+            val needsResidualCleanup = (target != null && !exitedCleanlyOnTerm) ||
+                (target == null && hadLeftovers) ||
                 dnsRulesFile().exists() ||
                 File(filesDir(), DNS_RULES_FILE_NAME).exists() ||
-                commandSockFile().exists()
+                commandSockFile().exists() ||
+                commandSockTmpFile().exists()
             if (needsResidualCleanup) {
                 runCatching { runResidualCleanupShell(includeSharedSingTun = true, extraRouteTables = extraTables) }
             }
@@ -447,8 +467,10 @@ object RootDaemonController {
             pidFile().delete()
             configFile().delete()
             commandSockFile().delete()
+            commandSockTmpFile().delete()
 
-            if (!exitedCleanlyOnTerm) {
+            val needsChown = (target != null && !exitedCleanlyOnTerm) || (target == null && hadLeftovers)
+            if (needsChown) {
                 val myUid = Process.myUid()
                 val workDir = workingDir()
                 // -h prevents chown from dereferencing symlinks pointing outside workingDir.
@@ -575,28 +597,7 @@ object RootDaemonController {
                 LibsuConfig.job("rm -f ${shellQuote(BOOT_SCRIPT_PATH)}").exec()
                 return@runCatching
             }
-            val pkg = Application.application.packageName
-            // Note: bounded loops prevent infinite loops if package is later uninstalled.
-            // Unconditional am start is idempotent and avoids stale command.sock inode on /data
-            // causing the boot start to be skipped after reboot.
-            val script = """
-                #!/system/bin/sh
-                PKG="$pkg"
-                i=0
-                while [ "${'$'}(getprop sys.boot_completed)" != "1" ] && [ "${'$'}i" -lt 150 ]; do
-                  sleep 2
-                  i=${'$'}((i + 1))
-                done
-                [ "${'$'}(getprop sys.boot_completed)" = "1" ] || exit 0
-                i=0
-                while { [ ! -d "/data/user/0/${'$'}PKG/files" ] || [ ! -r "/data/user/0/${'$'}PKG/files" ]; } && [ "${'$'}i" -lt 150 ]; do
-                  sleep 2
-                  i=${'$'}((i + 1))
-                done
-                pm path "${'$'}PKG" >/dev/null 2>&1 || exit 0
-                sleep 2
-                am start-foreground-service -n "${'$'}PKG/io.nekohasekai.sfa.bg.RootTunService" >/dev/null 2>&1 || true
-            """.trimIndent()
+            val script = buildBootScript(Application.application.packageName)
             val res = LibsuConfig.job(
                 "mkdir -p /data/adb/service.d && printf '%s\\n' ${shellQuote(script)} > ${shellQuote(BOOT_SCRIPT_PATH)} && chmod 755 ${shellQuote(BOOT_SCRIPT_PATH)}",
             ).exec()
@@ -605,6 +606,27 @@ object RootDaemonController {
             }
         }
     }
+
+    internal fun buildBootScript(pkg: String): String = """
+        #!/system/bin/sh
+        PKG="$pkg"
+        i=0
+        while [ "${'$'}(getprop sys.boot_completed)" != "1" ] && [ "${'$'}i" -lt 150 ]; do
+          sleep 2
+          i=${'$'}((i + 1))
+        done
+        [ "${'$'}(getprop sys.boot_completed)" = "1" ] || exit 0
+        i=0
+        while { [ ! -d "/data/user/0/${'$'}PKG/files" ] || [ ! -r "/data/user/0/${'$'}PKG/files" ]; } && [ "${'$'}i" -lt 150 ]; do
+          sleep 2
+          i=${'$'}((i + 1))
+        done
+        pm path "${'$'}PKG" >/dev/null 2>&1 || exit 0
+        sleep 2
+        am start-foreground-service -n "${'$'}PKG/io.nekohasekai.sfa.bg.RootTunService" >/dev/null 2>&1 \
+          || am startservice -n "${'$'}PKG/io.nekohasekai.sfa.bg.RootTunService" >/dev/null 2>&1 \
+          || true
+    """.trimIndent()
 
     private fun shellQuote(value: String): String = "'" + value.replace("'", "'\"'\"'") + "'"
 }

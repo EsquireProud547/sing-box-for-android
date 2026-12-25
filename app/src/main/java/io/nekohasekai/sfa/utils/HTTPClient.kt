@@ -120,7 +120,8 @@ class HTTPClient : Closeable {
                         val inb = elem as? JsonObject ?: return@firstNotNullOfOrNull null
                         val type = (inb["type"] as? JsonPrimitive)?.contentOrNull
                         val listenPort = (inb["listen_port"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull() ?: 0
-                        val hasUsers = (inb["users"] as? JsonArray)?.isNotEmpty() == true
+                        val usersElem = inb["users"]
+                        val hasUsers = (usersElem as? JsonArray)?.isNotEmpty() == true || usersElem is JsonObject
                         val tlsEnabled = ((inb["tls"] as? JsonObject)?.get("enabled") as? JsonPrimitive)?.booleanOrNull == true
                         if ((type == "mixed" || type == "http") && listenPort in 1..65535 && !hasUsers && !tlsEnabled) {
                             val rawListen = (inb["listen"] as? JsonPrimitive)?.contentOrNull.orEmpty().trim()

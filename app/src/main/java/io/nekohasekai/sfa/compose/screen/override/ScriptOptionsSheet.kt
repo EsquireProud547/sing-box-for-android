@@ -43,6 +43,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
+import java.util.concurrent.atomic.AtomicLong
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -53,19 +54,26 @@ fun ScriptOptionsSheet(
 ) {
     val scope = rememberCoroutineScope()
     val saveMutex = remember { Mutex() }
+    val saveVersion = remember { AtomicLong(0L) }
     var metadata by remember { mutableStateOf<ScriptMetadata?>(null) }
     val optionValues = remember { mutableStateMapOf<String, Boolean>() }
 
     fun persistSnapshot() {
+        val version = saveVersion.incrementAndGet()
         val snapshot = optionValues.toMap()
         val updatedItem = item.copy(
             scriptOptionsJson = JsonObject(snapshot.mapValues { JsonPrimitive(it.value) }).toString(),
         )
         scope.launch(Dispatchers.IO) {
+            var persisted = false
             saveMutex.withLock {
-                runCatching { OverrideManager.update(updatedItem) }
+                // Skip superseded snapshots if concurrent coroutines enter the mutex out of order.
+                if (version != saveVersion.get()) return@withLock
+                persisted = runCatching { OverrideManager.update(updatedItem) }.isSuccess
             }
-            withContext(Dispatchers.Main) { onOptionsUpdated() }
+            if (persisted) {
+                withContext(Dispatchers.Main) { onOptionsUpdated() }
+            }
         }
     }
 

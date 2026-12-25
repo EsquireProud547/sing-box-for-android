@@ -26,6 +26,27 @@ class VpnPackagePolicyTest {
     }
 
     @Test
+    fun `overlapping exclude entries are subtracted from include when allowed remains non-empty`() {
+        val plan =
+            VpnPackagePolicy.resolve(
+                includePackage = listOf("com.example.a", "com.example.b"),
+                excludePackage = listOf("com.example.b", "com.example.c"),
+            )
+        assertEquals(listOf("com.example.a"), plan.allowed)
+        assertTrue(plan.disallowed.isEmpty())
+        assertEquals(listOf("com.example.c"), plan.droppedDisallowed)
+
+        // When subtracting exclude would empty allowed, preserve include to avoid inverting to global VPN.
+        val fullOverlap =
+            VpnPackagePolicy.resolve(
+                includePackage = listOf("com.example.only"),
+                excludePackage = listOf("com.example.only"),
+            )
+        assertEquals(listOf("com.example.only"), fullOverlap.allowed)
+        assertEquals(listOf("com.example.only"), fullOverlap.droppedDisallowed)
+    }
+
+    @Test
     fun `blank entries are ignored`() {
         val plan = VpnPackagePolicy.resolve(listOf("", "  "), emptyList())
         assertTrue(plan.allowed.isEmpty())

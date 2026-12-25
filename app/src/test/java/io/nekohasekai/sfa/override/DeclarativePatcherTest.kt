@@ -180,4 +180,35 @@ class DeclarativePatcherTest {
         assertEquals(2, rules.size)
         assertEquals("direct", rules[1].jsonObject["outbound"]!!.jsonPrimitive.content)
     }
+
+    @Test
+    fun `prepend and append strip _replace and honor _delete on tag-keyed sections`() {
+        val base = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            {
+              "outbounds": [
+                { "type": "direct", "tag": "direct" },
+                { "type": "block", "tag": "block" }
+              ]
+            }
+            """.trimIndent(),
+        )
+        val patch = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            +outbounds:
+              - tag: block
+                _delete: true
+              - tag: direct
+                type: direct
+                _replace: true
+            """.trimIndent(),
+        )
+        val result = DeclarativePatcher.applyPatch(base, patch)
+        val outbounds = result["outbounds"]!!.jsonArray
+        assertEquals(1, outbounds.size)
+        val ob = outbounds[0].jsonObject
+        assertEquals("direct", ob["tag"]!!.jsonPrimitive.content)
+        assertNull(ob["_replace"])
+        assertNull(ob["_delete"])
+    }
 }

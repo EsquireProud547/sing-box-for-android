@@ -74,26 +74,30 @@ object JsOverrideEngine {
         if (scriptContent.isBlank()) return ScriptMetadata()
         val wrapper = """
             (function() {
-              var console = { log: function(){}, info: function(){}, warn: function(){}, error: function(){}, debug: function(){} };
-              try {
-                $scriptContent
-                var opts = {};
-                if (typeof NARABOX_OPTIONS !== 'undefined' && NARABOX_OPTIONS && typeof NARABOX_OPTIONS === 'object') {
-                  Object.assign(opts, NARABOX_OPTIONS);
-                }
-                if (typeof ruleOptionsEnable !== 'undefined' && ruleOptionsEnable && typeof ruleOptionsEnable === 'object') {
-                  Object.assign(opts, ruleOptionsEnable);
-                }
-                var policyGroups = [];
-                var compat = (typeof Compatible_With_NaraBox !== 'undefined' && Compatible_With_NaraBox)
-                  || (typeof Compatible_With_Bettbox !== 'undefined' && Compatible_With_Bettbox);
-                if (compat && Array.isArray(compat.policyGroupOptions)) {
-                  policyGroups = compat.policyGroupOptions.map(String);
-                }
-                return JSON.stringify({ options: opts, policyGroupOptions: policyGroups });
-              } catch (e) {
-                return JSON.stringify({ options: {}, policyGroupOptions: [] });
-              }
+              var __nb_console = { log: function(){}, info: function(){}, warn: function(){}, error: function(){}, debug: function(){} };
+              return (function(console) {
+                return (function() {
+                  try {
+                    $scriptContent
+                    var __nb_opts = {};
+                    if (typeof NARABOX_OPTIONS !== 'undefined' && NARABOX_OPTIONS && typeof NARABOX_OPTIONS === 'object') {
+                      Object.assign(__nb_opts, NARABOX_OPTIONS);
+                    }
+                    if (typeof ruleOptionsEnable !== 'undefined' && ruleOptionsEnable && typeof ruleOptionsEnable === 'object') {
+                      Object.assign(__nb_opts, ruleOptionsEnable);
+                    }
+                    var __nb_policyGroups = [];
+                    var __nb_compat = (typeof Compatible_With_NaraBox !== 'undefined' && Compatible_With_NaraBox)
+                      || (typeof Compatible_With_Bettbox !== 'undefined' && Compatible_With_Bettbox);
+                    if (__nb_compat && Array.isArray(__nb_compat.policyGroupOptions)) {
+                      __nb_policyGroups = __nb_compat.policyGroupOptions.map(String);
+                    }
+                    return JSON.stringify({ options: __nb_opts, policyGroupOptions: __nb_policyGroups });
+                  } catch (__nb_e) {
+                    return JSON.stringify({ options: {}, policyGroupOptions: [] });
+                  }
+                })();
+              })(__nb_console);
             })()
         """.trimIndent()
         return runCatching {
@@ -136,8 +140,8 @@ object JsOverrideEngine {
 
         val wrapper = """
             (function() {
-              var __logs = [];
-              function __formatArgs(args) {
+              var __nb_logs = [];
+              function __nb_formatArgs(args) {
                 var out = [];
                 for (var i = 0; i < args.length; i++) {
                   var a = args[i];
@@ -148,14 +152,14 @@ object JsOverrideEngine {
                 }
                 return out.join(' ');
               }
-              var console = {
-                log: function() { __logs.push({ level: 'info', message: __formatArgs(arguments) }); },
-                info: function() { __logs.push({ level: 'info', message: __formatArgs(arguments) }); },
-                warn: function() { __logs.push({ level: 'warn', message: __formatArgs(arguments) }); },
-                error: function() { __logs.push({ level: 'error', message: __formatArgs(arguments) }); },
-                debug: function() { __logs.push({ level: 'debug', message: __formatArgs(arguments) }); }
+              var __nb_console = {
+                log: function() { __nb_logs.push({ level: 'info', message: __nb_formatArgs(arguments) }); },
+                info: function() { __nb_logs.push({ level: 'info', message: __nb_formatArgs(arguments) }); },
+                warn: function() { __nb_logs.push({ level: 'warn', message: __nb_formatArgs(arguments) }); },
+                error: function() { __nb_logs.push({ level: 'error', message: __nb_formatArgs(arguments) }); },
+                debug: function() { __nb_logs.push({ level: 'debug', message: __nb_formatArgs(arguments) }); }
               };
-              function deepMerge(target, patch) {
+              function __nb_deepMerge(target, patch) {
                 if (!target || typeof target !== 'object' || Array.isArray(target)) return patch;
                 if (!patch || typeof patch !== 'object' || Array.isArray(patch)) return patch;
                 var out = Object.assign({}, target);
@@ -164,38 +168,42 @@ object JsOverrideEngine {
                   var k = keys[i];
                   if (patch[k] && typeof patch[k] === 'object' && !Array.isArray(patch[k]) &&
                       out[k] && typeof out[k] === 'object' && !Array.isArray(out[k])) {
-                    out[k] = deepMerge(out[k], patch[k]);
+                    out[k] = __nb_deepMerge(out[k], patch[k]);
                   } else {
                     out[k] = patch[k];
                   }
                 }
                 return out;
               }
-              try {
-                $scriptContent
-                var __userOpts = JSON.parse($userOptsJsonString);
-                if (typeof NARABOX_OPTIONS !== 'undefined' && NARABOX_OPTIONS && typeof NARABOX_OPTIONS === 'object') {
-                  Object.assign(NARABOX_OPTIONS, __userOpts);
-                }
-                if (typeof ruleOptionsEnable !== 'undefined' && ruleOptionsEnable && typeof ruleOptionsEnable === 'object') {
-                  Object.assign(ruleOptionsEnable, __userOpts);
-                }
-                if (typeof main !== 'function') {
-                  return JSON.stringify({ ok: false, logs: __logs, error: 'Override script must define main(config, ctx)' });
-                }
-                var __cfg = JSON.parse($configJsonString);
-                var __ctx = JSON.parse($contextJsonString);
-                var __res = main(__cfg, __ctx);
-                if (__res === undefined || __res === null) {
-                  __res = __cfg;
-                }
-                if (typeof __res !== 'object' || Array.isArray(__res)) {
-                  return JSON.stringify({ ok: false, logs: __logs, error: 'main() must return a config object' });
-                }
-                return JSON.stringify({ ok: true, config: __res, logs: __logs });
-              } catch (e) {
-                return JSON.stringify({ ok: false, logs: __logs, error: String(e && e.stack ? e.stack : e) });
-              }
+              return (function(console, deepMerge) {
+                return (function() {
+                  try {
+                    $scriptContent
+                    var __nb_userOpts = JSON.parse($userOptsJsonString);
+                    if (typeof NARABOX_OPTIONS !== 'undefined' && NARABOX_OPTIONS && typeof NARABOX_OPTIONS === 'object') {
+                      Object.assign(NARABOX_OPTIONS, __nb_userOpts);
+                    }
+                    if (typeof ruleOptionsEnable !== 'undefined' && ruleOptionsEnable && typeof ruleOptionsEnable === 'object') {
+                      Object.assign(ruleOptionsEnable, __nb_userOpts);
+                    }
+                    if (typeof main !== 'function') {
+                      return JSON.stringify({ ok: false, logs: __nb_logs, error: 'Override script must define main(config, ctx)' });
+                    }
+                    var __nb_cfg = JSON.parse($configJsonString);
+                    var __nb_ctx = JSON.parse($contextJsonString);
+                    var __nb_res = main(__nb_cfg, __nb_ctx);
+                    if (__nb_res === undefined || __nb_res === null) {
+                      __nb_res = __nb_cfg;
+                    }
+                    if (typeof __nb_res !== 'object' || Array.isArray(__nb_res)) {
+                      return JSON.stringify({ ok: false, logs: __nb_logs, error: 'main() must return a config object' });
+                    }
+                    return JSON.stringify({ ok: true, config: __nb_res, logs: __nb_logs });
+                  } catch (__nb_e) {
+                    return JSON.stringify({ ok: false, logs: __nb_logs, error: String(__nb_e && __nb_e.stack ? __nb_e.stack : __nb_e) });
+                  }
+                })();
+              })(__nb_console, __nb_deepMerge);
             })()
         """.trimIndent()
 

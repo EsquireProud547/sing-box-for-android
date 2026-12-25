@@ -109,15 +109,34 @@ object DeclarativePatcher {
         if (!shouldMergeByTag(key, patchItems)) {
             return if (prepend) JsonArray(patchItems + existing) else JsonArray(existing + patchItems)
         }
-        val patchTags = patchItems.mapNotNull {
-            ((it as? JsonObject)?.get("tag") as? JsonPrimitive)?.contentOrNull
-        }.toSet()
+        val patchTags = HashSet<String>()
+        val cleanedPatchItems = ArrayList<JsonElement>(patchItems.size)
+        for (elem in patchItems) {
+            val obj = elem as? JsonObject
+            if (obj == null) {
+                cleanedPatchItems.add(elem)
+                continue
+            }
+            val tag = (obj["tag"] as? JsonPrimitive)?.contentOrNull
+            if (tag != null) {
+                patchTags.add(tag)
+            }
+            val isDelete = (obj["_delete"] as? JsonPrimitive)?.booleanOrNull == true
+            if (isDelete) {
+                continue
+            }
+            if (obj.containsKey("_delete") || obj.containsKey("_replace")) {
+                cleanedPatchItems.add(JsonObject(obj.filterKeys { it != "_delete" && it != "_replace" }))
+            } else {
+                cleanedPatchItems.add(obj)
+            }
+        }
         // Patch items win on tag collisions so prepending/appending cannot create duplicate tags.
         val filteredExisting = existing.filter { elem ->
             val tag = ((elem as? JsonObject)?.get("tag") as? JsonPrimitive)?.contentOrNull
             tag == null || tag !in patchTags
         }
-        return JsonArray(if (prepend) patchItems + filteredExisting else filteredExisting + patchItems)
+        return JsonArray(if (prepend) cleanedPatchItems + filteredExisting else filteredExisting + cleanedPatchItems)
     }
 
     private fun shouldMergeByTag(key: String, patchArray: JsonArray): Boolean {

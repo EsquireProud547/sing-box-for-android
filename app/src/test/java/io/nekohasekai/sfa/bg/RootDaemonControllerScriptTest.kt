@@ -62,4 +62,11 @@ class RootDaemonControllerScriptTest {
         assertFalse(script.contains("table 2022"))
         assertFalse(script.contains("ip rule del pref 1"))
     }
+
+    @Test
+    fun `buildBootScript falls back to startservice for legacy Android APIs`() {
+        val script = RootDaemonController.buildBootScript("io.narabox.android")
+        assertTrue(script.contains("am start-foreground-service -n \"\$PKG/io.nekohasekai.sfa.bg.RootTunService\""))
+        assertTrue(script.contains("am startservice -n \"\$PKG/io.nekohasekai.sfa.bg.RootTunService\""))
+    }
 }

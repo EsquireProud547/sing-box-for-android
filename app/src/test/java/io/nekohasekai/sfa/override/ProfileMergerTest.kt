@@ -278,4 +278,47 @@ class ProfileMergerTest {
         val ep = merged["endpoints"]!!.jsonArray[0].jsonObject
         assertEquals("[S1] relay", ep["detour"]!!.jsonObject["tag"]!!.jsonPrimitive.content)
     }
+
+    @Test
+    fun `deduplication distinguishes chained detours pointing to different relays and merges equivalent chains`() {
+        val p1 = """
+            {
+              "outbounds": [
+                { "type": "socks", "tag": "relay", "server": "1.1.1.1", "server_port": 1080 },
+                { "type": "socks", "tag": "exit", "server": "9.9.9.9", "server_port": 1080, "detour": "relay" }
+              ]
+            }
+        """.trimIndent()
+        val p2 = """
+            {
+              "outbounds": [
+                { "type": "socks", "tag": "relay", "server": "2.2.2.2", "server_port": 1080 },
+                { "type": "socks", "tag": "exit", "server": "9.9.9.9", "server_port": 1080, "detour": "relay" }
+              ]
+            }
+        """.trimIndent()
+        val diffChains = YamlJsonCodec.parseConfigToJsonObject(
+            ProfileMerger.merge(listOf("A" to p1, "B" to p2), addPrefix = true, deduplicate = true),
+        )
+        val diffExits = diffChains["outbounds"]!!.jsonArray.filter {
+            it.jsonObject["server"]?.jsonPrimitive?.content == "9.9.9.9"
+        }
+        assertEquals(2, diffExits.size)
+
+        val p3 = """
+            {
+              "outbounds": [
+                { "type": "socks", "tag": "hop-alt", "server": "1.1.1.1", "server_port": 1080 },
+                { "type": "socks", "tag": "exit-alt", "server": "9.9.9.9", "server_port": 1080, "detour": "hop-alt" }
+              ]
+            }
+        """.trimIndent()
+        val sameChains = YamlJsonCodec.parseConfigToJsonObject(
+            ProfileMerger.merge(listOf("A" to p1, "C" to p3), addPrefix = true, deduplicate = true),
+        )
+        val sameExits = sameChains["outbounds"]!!.jsonArray.filter {
+            it.jsonObject["server"]?.jsonPrimitive?.content == "9.9.9.9"
+        }
+        assertEquals(1, sameExits.size)
+    }
 }

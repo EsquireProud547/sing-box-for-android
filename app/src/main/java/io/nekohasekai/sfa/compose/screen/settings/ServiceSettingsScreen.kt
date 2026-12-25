@@ -67,7 +67,6 @@ import io.nekohasekai.sfa.R
 import io.nekohasekai.sfa.bg.BoxService
 import io.nekohasekai.sfa.bg.RootClient
 import io.nekohasekai.sfa.bg.RootDaemonController
-import io.nekohasekai.sfa.bg.ServiceConnection
 import io.nekohasekai.sfa.bg.ServiceTransitions
 import io.nekohasekai.sfa.compose.base.UiEvent
 import io.nekohasekai.sfa.compose.base.rememberApplyServiceChangeNotifier
@@ -87,7 +86,6 @@ import kotlinx.coroutines.withTimeoutOrNull
 @Composable
 fun ServiceSettingsScreen(
     navController: NavController,
-    serviceConnection: ServiceConnection? = null,
     serviceStatus: Status = Status.Stopped,
 ) {
     OverrideTopBar {

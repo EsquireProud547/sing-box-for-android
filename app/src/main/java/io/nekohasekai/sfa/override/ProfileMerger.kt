@@ -63,6 +63,14 @@ object ProfileMerger {
             val (profileName, obj) = pair
             val outbounds = (obj["outbounds"] as? JsonArray)
                 ?.mapNotNull { it as? JsonObject } ?: continue
+            val profileProxyByTag = HashMap<String, JsonObject>()
+            for (ob in outbounds) {
+                val type = (ob["type"] as? JsonPrimitive)?.contentOrNull ?: continue
+                val tag = (ob["tag"] as? JsonPrimitive)?.contentOrNull ?: continue
+                if (type !in builtInTypes && type !in groupTypes) {
+                    profileProxyByTag[tag] = ob
+                }
+            }
             val profileTagMap = HashMap<String, String>()
             val profilePendingNodes = mutableListOf<Pair<String, JsonObject>>()
 
@@ -71,7 +79,7 @@ object ProfileMerger {
                 val originalTag = (ob["tag"] as? JsonPrimitive)?.contentOrNull ?: continue
                 if (type in builtInTypes || type in groupTypes) continue
 
-                val fp = if (deduplicate) fingerprint(ob) else null
+                val fp = if (deduplicate) fingerprint(ob, profileProxyByTag) else null
                 if (fp != null) {
                     val existingKeptTag = seenFingerprints[fp]
                     if (existingKeptTag != null) {
@@ -128,6 +136,7 @@ object ProfileMerger {
                 )
             }
         } else {
+            val droppedGroupTags = HashSet<String>()
             val rebuiltGroups = existingGroups.mapNotNull { grp ->
                 val grpMap = LinkedHashMap<String, JsonElement>(grp)
                 val rawOldElems = (grp["outbounds"] as? JsonArray)?.toList() ?: emptyList()
@@ -153,6 +162,7 @@ object ProfileMerger {
                     dedupedElems
                 }
                 if (finalElems.isEmpty()) {
+                    (grp["tag"] as? JsonPrimitive)?.contentOrNull?.let { droppedGroupTags.add(it) }
                     return@mapNotNull null
                 }
                 val memberTags = finalElems.mapNotNull(::extractOutboundRefTag).toSet()
@@ -168,7 +178,25 @@ object ProfileMerger {
                 }
                 JsonObject(grpMap)
             }
-            mergedOutbounds.addAll(0, rebuiltGroups)
+            val cleanedGroups = if (droppedGroupTags.isEmpty()) {
+                rebuiltGroups
+            } else {
+                rebuiltGroups.mapNotNull { grp ->
+                    val grpMap = LinkedHashMap<String, JsonElement>(grp)
+                    val filtered = ((grp["outbounds"] as? JsonArray) ?: emptyList()).filter { elem ->
+                        val refTag = extractOutboundRefTag(elem)
+                        refTag == null || refTag !in droppedGroupTags
+                    }
+                    if (filtered.isEmpty()) return@mapNotNull null
+                    grpMap["outbounds"] = JsonArray(filtered)
+                    val curDefault = (grpMap["default"] as? JsonPrimitive)?.contentOrNull
+                    if (curDefault != null && curDefault in droppedGroupTags) {
+                        grpMap.remove("default")
+                    }
+                    JsonObject(grpMap)
+                }
+            }
+            mergedOutbounds.addAll(0, cleanedGroups)
         }
 
         base["outbounds"] = JsonArray(mergedOutbounds)
@@ -342,9 +370,29 @@ object ProfileMerger {
         else -> element
     }
 
-    private fun fingerprint(outbound: JsonObject): String {
+    private fun fingerprint(
+        outbound: JsonObject,
+        profileProxyByTag: Map<String, JsonObject> = emptyMap(),
+        visited: Set<String> = emptySet(),
+    ): String {
         val normalized = LinkedHashMap<String, JsonElement>(outbound)
         normalized.remove("tag")
+        val detourElem = normalized["detour"]
+        val detourTag = extractOutboundRefTag(detourElem)
+        if (detourTag != null && detourTag !in visited) {
+            val upstream = profileProxyByTag[detourTag]
+            if (upstream != null) {
+                val upstreamFp = fingerprint(upstream, profileProxyByTag, visited + detourTag)
+                normalized["detour"] = when (detourElem) {
+                    is JsonObject -> {
+                        val updated = LinkedHashMap<String, JsonElement>(detourElem)
+                        updated["tag"] = JsonPrimitive("__detour_fp__:$upstreamFp")
+                        JsonObject(updated)
+                    }
+                    else -> JsonPrimitive("__detour_fp__:$upstreamFp")
+                }
+            }
+        }
         val canonical = canonicalizeJson(JsonObject(normalized)).toString()
         val digest = MessageDigest.getInstance("SHA-256").digest(canonical.toByteArray())
         return digest.joinToString("") { "%02x".format(it) }
