@@ -7,6 +7,8 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.math.BigDecimal
+import java.math.BigInteger
 
 class YamlJsonCodecTest {
     @Test
@@ -58,5 +60,23 @@ class YamlJsonCodecTest {
     fun `parseConfigToJsonObject rejects non-object root`() {
         val result = runCatching { YamlJsonCodec.parseConfigToJsonObject("[1, 2, 3]") }
         assertTrue(result.isFailure)
+    }
+
+    @Test
+    fun `parseConfigToJsonObject returns empty object for comments-only YAML and JSONC`() {
+        assertEquals(0, YamlJsonCodec.parseConfigToJsonObject("# comment only\n# second line\n").size)
+        assertEquals(0, YamlJsonCodec.parseConfigToJsonObject("// line comment\n/* block comment */\n").size)
+    }
+
+    @Test
+    fun `anyToJsonElement preserves BigInteger and BigDecimal precision`() {
+        val bigInt = BigInteger("922337203685477580712345")
+        val bigDec = BigDecimal("12345678901234567890.123456789")
+        val obj = YamlJsonCodec.parseConfigToJsonObject(
+            "big_int: 922337203685477580712345\n",
+        )
+        assertEquals("922337203685477580712345", obj["big_int"]?.jsonPrimitive?.content)
+        assertEquals(bigInt.toString(), YamlJsonCodec.anyToJsonElement(bigInt).jsonPrimitive.content)
+        assertEquals(bigDec.toPlainString(), YamlJsonCodec.anyToJsonElement(bigDec).jsonPrimitive.content)
     }
 }

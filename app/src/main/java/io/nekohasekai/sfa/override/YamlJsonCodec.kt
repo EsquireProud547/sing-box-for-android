@@ -1,11 +1,13 @@
 package io.nekohasekai.sfa.override
 
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.JsonUnquotedLiteral
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
@@ -15,6 +17,8 @@ import org.snakeyaml.engine.v2.api.DumpSettings
 import org.snakeyaml.engine.v2.api.Load
 import org.snakeyaml.engine.v2.api.LoadSettings
 import org.snakeyaml.engine.v2.common.FlowStyle
+import java.math.BigDecimal
+import java.math.BigInteger
 
 object YamlJsonCodec {
     val json = Json {
@@ -131,10 +135,16 @@ object YamlJsonCodec {
         } else {
             null
         }
+        if (cleaned != null && cleaned.trim().isEmpty()) {
+            return JsonObject(emptyMap())
+        }
         val element = if (cleaned != null && cleaned.trimStart().startsWith("{")) {
             json.parseToJsonElement(cleaned)
         } else {
             yamlToJsonElement(withoutBom)
+        }
+        if (element is JsonNull) {
+            return JsonObject(emptyMap())
         }
         return element as? JsonObject
             ?: error("Configuration root must be a JSON/YAML object")
@@ -155,6 +165,7 @@ object YamlJsonCodec {
 
     fun compactJson(element: JsonElement): String = compactJsonCodec.encodeToString(JsonElement.serializer(), element)
 
+    @OptIn(ExperimentalSerializationApi::class)
     fun anyToJsonElement(value: Any?): JsonElement = when (value) {
         null -> JsonNull
         is JsonElement -> value
@@ -165,6 +176,8 @@ object YamlJsonCodec {
         is Long -> JsonPrimitive(value)
         is Float -> JsonPrimitive(value)
         is Double -> JsonPrimitive(value)
+        is BigInteger -> JsonUnquotedLiteral(value.toString())
+        is BigDecimal -> JsonUnquotedLiteral(value.toPlainString())
         is Number -> JsonPrimitive(value.toDouble())
         is String -> JsonPrimitive(value)
         is Map<*, *> -> {

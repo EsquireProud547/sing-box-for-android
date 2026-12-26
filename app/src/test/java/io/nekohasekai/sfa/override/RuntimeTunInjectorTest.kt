@@ -1286,4 +1286,74 @@ class RuntimeTunInjectorTest {
         val rsHttpClient = out["route"]!!.jsonObject["rule_set"]!!.jsonArray[0].jsonObject["http_client"]!!.jsonObject
         assertNull(rsHttpClient["routing_mark"])
     }
+
+    @Test
+    fun `bypassRuleSetTags matches sing-box 1_15 multi-tag rule_set array entries`() {
+        val cfg = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            {
+              "route": {
+                "rule_set": [
+                  { "tag": ["geoip-cn", "geoip-private"], "type": "remote", "url": "https://example.com/{tag}.srs" },
+                  { "tag": "geosite-cn", "type": "remote", "url": "https://example.com/geosite-cn.srs" }
+                ]
+              },
+              "outbounds": [{ "type": "direct", "tag": "direct" }]
+            }
+            """.trimIndent(),
+        )
+        val out = RuntimeTunInjector.inject(
+            cfg,
+            RuntimeTunParams(
+                runMode = ServiceMode.ROOT_TUN,
+                myUid = 10100,
+                bypassRuleSetTags = listOf("geoip-cn", "geosite-cn", "nonexistent"),
+            ),
+        )
+        val tun = out["inbounds"]!!.jsonArray.first { it.jsonObject["type"]?.jsonPrimitive?.content == "tun" }.jsonObject
+        val excludeSets = tun["route_exclude_address_set"]!!.jsonArray.map { it.jsonPrimitive.content }
+        assertEquals(listOf("geoip-cn", "geosite-cn"), excludeSets)
+    }
+
+    @Test
+    fun `auto_redirect strips routing_mark from certificate_providers and api or derp service nested http_client and acme`() {
+        val cfg = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            {
+              "certificate_providers": [
+                {
+                  "type": "acme",
+                  "tag": "acme-provider",
+                  "http_client": { "routing_mark": 201 }
+                },
+                {
+                  "type": "cloudflare_origin_ca",
+                  "tag": "cf-ca",
+                  "http_client": { "routing_mark": 202 }
+                }
+              ],
+              "services": [
+                {
+                  "type": "api",
+                  "tag": "api-svc",
+                  "dashboard": { "enabled": true, "http_client": { "routing_mark": 203 } },
+                  "tls": { "acme": { "routing_mark": 204, "http_client": { "routing_mark": 205 } } }
+                }
+              ],
+              "outbounds": [{ "type": "direct", "tag": "direct" }]
+            }
+            """.trimIndent(),
+        )
+        val out = RuntimeTunInjector.inject(
+            cfg,
+            RuntimeTunParams(runMode = ServiceMode.ROOT_TUN, autoRedirect = true, myUid = 10100),
+        )
+        val providers = out["certificate_providers"]!!.jsonArray
+        assertNull(providers[0].jsonObject["http_client"]!!.jsonObject["routing_mark"])
+        assertNull(providers[1].jsonObject["http_client"]!!.jsonObject["routing_mark"])
+        val apiSvc = out["services"]!!.jsonArray[0].jsonObject
+        assertNull(apiSvc["dashboard"]!!.jsonObject["http_client"]!!.jsonObject["routing_mark"])
+        assertNull(apiSvc["tls"]!!.jsonObject["acme"]!!.jsonObject["routing_mark"])
+        assertNull(apiSvc["tls"]!!.jsonObject["acme"]!!.jsonObject["http_client"]!!.jsonObject["routing_mark"])
+    }
 }

@@ -84,6 +84,14 @@ class BoxService(private val service: Service, private val platformInterface: Pl
             }
         }
 
+        /** Waits only while BoxService is in Status.Stopping so rapid restart intents are not dropped. */
+        suspend fun awaitStoppingFinished(timeoutMs: Long = 10_000L) {
+            if (activeServiceStatus.value != Status.Stopping) return
+            withTimeoutOrNull(timeoutMs) {
+                activeServiceStatus.first { it != Status.Stopping }
+            }
+        }
+
         @OptIn(DelicateCoroutinesApi::class)
         fun start() = GlobalScope.launch(Dispatchers.Main.immediate) {
             Settings.dataStore.initialize()
@@ -92,6 +100,7 @@ class BoxService(private val service: Service, private val platformInterface: Pl
                 if (Settings.serviceMode != ServiceMode.ROOT_TUN) {
                     ServiceTransitions.prepareNonRootStart()
                 }
+                ServiceTransitions.awaitStoppingFinished()
             }
             val intent = Intent(Application.application, Settings.serviceClass())
             ContextCompat.startForegroundService(Application.application, intent)

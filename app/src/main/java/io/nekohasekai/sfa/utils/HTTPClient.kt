@@ -89,6 +89,17 @@ class HTTPClient : Closeable {
             return nextUrl
         }
 
+        internal fun selectProxyCandidateFiles(
+            serviceMode: String,
+            filesDir: File,
+            activeProfilePath: String?,
+        ): List<File> = buildList {
+            if (serviceMode == ServiceMode.ROOT_TUN) {
+                add(File(filesDir, "runtime-root.json"))
+            }
+            activeProfilePath?.takeIf { it.isNotBlank() }?.let { add(File(it)) }
+        }
+
         private fun resolveLocalProxyEndpoint(explicitPort: Int?): Pair<String, Int> {
             if (explicitPort != null && explicitPort in 1..65535) {
                 return "127.0.0.1" to explicitPort
@@ -100,18 +111,14 @@ class HTTPClient : Closeable {
                     }
                 }
             }
-            val candidateFiles = buildList {
-                add(File(Application.application.filesDir, "runtime-root.json"))
-                val selectedId = Settings.selectedProfile
-                if (selectedId != -1L) {
-                    runCatching { ProfileManager.getBlocking(selectedId) }
-                        .getOrNull()
-                        ?.typed
-                        ?.path
-                        ?.takeIf { it.isNotBlank() }
-                        ?.let { add(File(it)) }
-                }
-            }
+            val activeProfilePath = Settings.selectedProfile
+                .takeIf { it != -1L }
+                ?.let { id -> runCatching { ProfileManager.getBlocking(id) }.getOrNull()?.typed?.path }
+            val candidateFiles = selectProxyCandidateFiles(
+                serviceMode = Settings.serviceMode,
+                filesDir = Application.application.filesDir,
+                activeProfilePath = activeProfilePath,
+            )
             for (file in candidateFiles) {
                 if (!file.exists()) continue
                 val endpoint = runCatching {

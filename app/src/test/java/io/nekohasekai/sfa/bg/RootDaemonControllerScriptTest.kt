@@ -30,7 +30,7 @@ class RootDaemonControllerScriptTest {
         assertTrue(script.contains("--noflush -w 2"))
         assertTrue(
             "iptables-restore failure must fall back to per-rule deletion instead of swallowing with || true",
-            script.contains("""if [ ! -x "${'$'}restore_bin" ] || ! printf '*%s\n%s\nCOMMIT\n'"""),
+            script.contains("""if ! command -v "${'$'}restore_bin" >/dev/null 2>&1 || ! printf '*%s\n%s\nCOMMIT\n'"""),
         )
         assertTrue(script.contains("set -f"))
         assertTrue(script.contains("clean_singtun_iptables"))
@@ -77,8 +77,8 @@ class RootDaemonControllerScriptTest {
     @Test
     fun `buildBootScript falls back to startservice for legacy Android APIs`() {
         val script = RootDaemonController.buildBootScript("io.narabox.android")
-        assertTrue(script.contains("am start-foreground-service -n \"\$PKG/io.nekohasekai.sfa.bg.RootTunService\""))
-        assertTrue(script.contains("am startservice -n \"\$PKG/io.nekohasekai.sfa.bg.RootTunService\""))
+        assertTrue(script.contains("am start-foreground-service --user 0 -n \"\$PKG/io.nekohasekai.sfa.bg.RootTunService\""))
+        assertTrue(script.contains("am startservice --user 0 -n \"\$PKG/io.nekohasekai.sfa.bg.RootTunService\""))
     }
 
     @Test
@@ -217,5 +217,28 @@ class RootDaemonControllerScriptTest {
         } finally {
             tmp.delete()
         }
+    }
+
+    @Test
+    fun `buildBootScript guards FBE files timeout and passes user 0`() {
+        val script = RootDaemonController.buildBootScript("io.narabox.android")
+        assertTrue(
+            script.contains("[ -d \"/data/user/0/\$PKG/files\" ] && [ -r \"/data/user/0/\$PKG/files\" ] || exit 0"),
+        )
+        assertTrue(script.contains("am start-foreground-service --user 0 -n \"\$PKG/io.nekohasekai.sfa.bg.RootTunService\""))
+        assertTrue(script.contains("am startservice --user 0 -n \"\$PKG/io.nekohasekai.sfa.bg.RootTunService\""))
+    }
+
+    @Test
+    fun `buildResidualCleanupScript resolves iptables and restore binary via command -v`() {
+        val script = RootDaemonController.buildResidualCleanupScript(
+            rulesFilePath = "/data/user/0/io.narabox.android/files/root-tun/root-tun-dns.rules",
+            legacyRulesFilePath = "/data/user/0/io.narabox.android/files/root-tun-dns.rules",
+            legacyPrioFilePath = "/data/user/0/io.narabox.android/files/root-tun-dns.prio",
+        )
+        assertTrue(script.contains("command -v iptables"))
+        assertTrue(script.contains("command -v ip6tables"))
+        assertTrue(script.contains("command -v \"\$restore_bin\""))
+        assertFalse(script.contains("[ ! -x \"\$restore_bin\" ]"))
     }
 }

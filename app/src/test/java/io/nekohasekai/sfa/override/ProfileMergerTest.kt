@@ -607,4 +607,49 @@ class ProfileMergerTest {
         // Non-tailcat ListenOptions.detour references another inbound tag and must NOT be remapped.
         assertEquals("other-in", inboundsByTag["mixed-in"]!!.jsonObject["detour"]!!.jsonPrimitive.content)
     }
+
+    @Test
+    fun `merge remaps detours in certificate_providers and api service dashboard and tls acme`() {
+        val p1 = """
+            {
+              "certificate_providers": [
+                { "type": "acme", "tag": "acme-p", "http_client": { "detour": "nodeA" } }
+              ],
+              "services": [
+                {
+                  "type": "api",
+                  "tag": "api-svc",
+                  "dashboard": { "enabled": true, "http_client": { "detour": "nodeA" } },
+                  "tls": { "acme": { "detour": "nodeA", "http_client": { "detour": { "tag": "nodeA" } } } }
+                }
+              ],
+              "outbounds": [
+                { "type": "socks", "tag": "nodeA", "server": "1.1.1.1", "server_port": 1080 },
+                { "type": "direct", "tag": "direct" }
+              ]
+            }
+        """.trimIndent()
+        val p2 = """
+            {
+              "outbounds": [
+                { "type": "socks", "tag": "nodeB", "server": "2.2.2.2", "server_port": 1080 }
+              ]
+            }
+        """.trimIndent()
+        val merged = YamlJsonCodec.parseConfigToJsonObject(
+            ProfileMerger.merge(listOf("S1" to p1, "S2" to p2), addPrefix = true, deduplicate = false),
+        )
+        assertEquals(
+            "[S1] nodeA",
+            merged["certificate_providers"]!!.jsonArray[0].jsonObject["http_client"]!!.jsonObject["detour"]!!.jsonPrimitive.content,
+        )
+        val apiSvc = merged["services"]!!.jsonArray[0].jsonObject
+        assertEquals(
+            "[S1] nodeA",
+            apiSvc["dashboard"]!!.jsonObject["http_client"]!!.jsonObject["detour"]!!.jsonPrimitive.content,
+        )
+        val acme = apiSvc["tls"]!!.jsonObject["acme"]!!.jsonObject
+        assertEquals("[S1] nodeA", acme["detour"]!!.jsonPrimitive.content)
+        assertEquals("[S1] nodeA", acme["http_client"]!!.jsonObject["detour"]!!.jsonObject["tag"]!!.jsonPrimitive.content)
+    }
 }

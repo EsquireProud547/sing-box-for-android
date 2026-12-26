@@ -177,9 +177,9 @@ fun EditOverrideScreen(
             editorState.codeText = loadedContent
             editorState.initialized = true
             initialized = true
+            editorRef?.setSyntax(syntaxForType(type))
+            editorRef?.setText(editorState.codeText)
         }
-        editorRef?.setSyntax(syntaxForType(type))
-        editorRef?.setText(editorState.codeText)
         canUndo = editorRef?.canUndo() ?: false
         canRedo = editorRef?.canRedo() ?: false
     }

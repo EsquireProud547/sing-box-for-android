@@ -190,9 +190,12 @@ fun PerAppProxyScreen(
         updateCurrentPackages(searchQuery)
     }
 
-    fun saveSelectedApplications(newUids: Set<Int>) {
-        val packageList = buildPackageList(newUids) + preservedSecondarySpecs
-        missingSelectedSpecs = emptyList()
+    fun saveSelectedApplications(newUids: Set<Int>, clearMissing: Boolean = false) {
+        val retainedMissing = if (clearMissing) emptyList() else missingSelectedSpecs
+        val packageList = buildPackageList(newUids) + preservedSecondarySpecs + retainedMissing
+        if (clearMissing) {
+            missingSelectedSpecs = emptyList()
+        }
         ServiceTransitions.scope.launch {
             Settings.perAppProxyList = packageList
             withContext(Dispatchers.Main) {
@@ -201,9 +204,9 @@ fun PerAppProxyScreen(
         }
     }
 
-    fun postSaveSelectedApplications(newUids: Set<Int>) {
+    fun postSaveSelectedApplications(newUids: Set<Int>, clearMissing: Boolean = false) {
         selectedUids = newUids
-        saveSelectedApplications(newUids)
+        saveSelectedApplications(newUids, clearMissing = clearMissing)
     }
 
     fun toggleSelection(packageCache: PackageCache, selected: Boolean) {
@@ -448,7 +451,7 @@ fun PerAppProxyScreen(
                         postSaveSelectedApplications(newSelected)
                     },
                     onDeselectAll = {
-                        postSaveSelectedApplications(emptySet())
+                        postSaveSelectedApplications(emptySet(), clearMissing = true)
                     },
                     onImport = {
                         val importedSpecs = parseClipboardPackageSpecs(clipboardText)
@@ -479,7 +482,7 @@ fun PerAppProxyScreen(
                                     existingPreserved = preservedSecondarySpecs,
                                 )
                             }
-                            postSaveSelectedApplications(newSelected)
+                            postSaveSelectedApplications(newSelected, clearMissing = true)
                             Toast.makeText(
                                 context,
                                 R.string.toast_imported_from_clipboard,
@@ -562,7 +565,7 @@ fun PerAppProxyScreen(
                         color = MaterialTheme.colorScheme.onErrorContainer,
                     )
                     TextButton(
-                        onClick = { saveSelectedApplications(selectedUids) },
+                        onClick = { saveSelectedApplications(selectedUids, clearMissing = true) },
                     ) {
                         Text(
                             text = stringResource(R.string.per_app_clear_missing),

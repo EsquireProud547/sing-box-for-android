@@ -1,6 +1,5 @@
 package io.nekohasekai.sfa.compose.screen.settings
 
-import android.app.Activity
 import android.content.Intent
 import android.net.Uri
 import android.net.VpnService
@@ -46,6 +45,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -68,6 +68,7 @@ import io.nekohasekai.sfa.bg.BoxService
 import io.nekohasekai.sfa.bg.RootClient
 import io.nekohasekai.sfa.bg.RootDaemonController
 import io.nekohasekai.sfa.bg.ServiceTransitions
+import io.nekohasekai.sfa.compose.base.GlobalEventBus
 import io.nekohasekai.sfa.compose.base.UiEvent
 import io.nekohasekai.sfa.compose.base.rememberApplyServiceChangeNotifier
 import io.nekohasekai.sfa.compose.topbar.LocalScaffoldPadding
@@ -130,29 +131,12 @@ fun ServiceSettingsScreen(
     var showMtuDialog by remember { mutableStateOf(false) }
     var showSharedIfacesDialog by remember { mutableStateOf(false) }
     var showBypassRuleSetsDialog by remember { mutableStateOf(false) }
-    var isSwitchingMode by remember { mutableStateOf(false) }
+    val isSwitchingMode by ServiceTransitions.isSwitchingMode.collectAsState()
 
     val notifyApplyChange = rememberApplyServiceChangeNotifier(serviceStatus)
 
-    val vpnPermissionLauncher =
-        rememberLauncherForActivityResult(
-            ActivityResultContracts.StartActivityForResult(),
-        ) { result ->
-            if (result.resultCode == Activity.RESULT_OK) {
-                ServiceTransitions.scope.launch {
-                    Settings.startedByUser = true
-                    withContext(Dispatchers.Main) {
-                        BoxService.start()
-                    }
-                }
-            } else {
-                Toast.makeText(context, R.string.error_missing_vpn_permission, Toast.LENGTH_SHORT).show()
-            }
-        }
-
     fun switchRunMode(targetMode: String) {
-        if (runMode == targetMode || isSwitchingMode) return
-        isSwitchingMode = true
+        if (runMode == targetMode || !ServiceTransitions.tryBeginModeSwitch()) return
         val appContext = context.applicationContext
         val wasRunning = serviceStatus == Status.Started || serviceStatus == Status.Starting
         // Run on the Application-lived ServiceTransitions.scope so navigating away from Settings
@@ -206,22 +190,17 @@ fun ServiceSettingsScreen(
                     }
                     runMode = targetMode
                     if (wasRunning) {
-                        if (targetMode == ServiceMode.VPN) {
-                            val prepareIntent = VpnService.prepare(appContext)
-                            if (prepareIntent != null) {
-                                runCatching { vpnPermissionLauncher.launch(prepareIntent) }
-                            } else {
-                                BoxService.start()
-                            }
+                        if (targetMode == ServiceMode.VPN && VpnService.prepare(appContext) != null) {
+                            // Route VPN permission consent through Activity-level GlobalEventBus so
+                            // navigating away from Settings mid-switch never drops the consent prompt.
+                            GlobalEventBus.tryEmit(UiEvent.RequestStartService)
                         } else {
                             BoxService.start()
                         }
                     }
                 }
             } finally {
-                withContext(Dispatchers.Main) {
-                    isSwitchingMode = false
-                }
+                ServiceTransitions.endModeSwitch()
             }
         }
     }
@@ -617,91 +596,93 @@ fun ServiceSettingsScreen(
             }
         }
 
-        // VPN Section
-        Spacer(modifier = Modifier.height(16.dp))
+        // VPN Section (only applicable in Android VpnService mode)
+        if (runMode == ServiceMode.VPN) {
+            Spacer(modifier = Modifier.height(16.dp))
 
-        Text(
-            text = "VPN",
-            style = MaterialTheme.typography.labelLarge,
-            color = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.padding(horizontal = 32.dp, vertical = 8.dp),
-        )
-
-        Card(
-            modifier =
-            Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp),
-            colors =
-            CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surfaceContainer,
-            ),
-        ) {
-            val descriptionText = stringResource(R.string.allow_bypass_description)
-            val linkText = stringResource(R.string.android_documentation)
-            val linkColor = MaterialTheme.colorScheme.primary
-            val textColor = MaterialTheme.colorScheme.onSurfaceVariant
-            val textStyle = MaterialTheme.typography.bodyMedium
-
-            ListItem(
-                headlineContent = {
-                    Text(
-                        stringResource(R.string.allow_bypass),
-                        style = MaterialTheme.typography.bodyLarge,
-                    )
-                },
-                supportingContent = {
-                    val annotatedString = buildAnnotatedString {
-                        withStyle(SpanStyle(color = textColor)) {
-                            append(descriptionText)
-                        }
-                        append("\n\n")
-                        pushStringAnnotation(tag = "URL", annotation = ALLOW_BYPASS_DOC_URL)
-                        withStyle(
-                            SpanStyle(
-                                color = linkColor,
-                                textDecoration = TextDecoration.Underline,
-                            ),
-                        ) {
-                            append(linkText)
-                        }
-                        pop()
-                    }
-                    ClickableText(
-                        text = annotatedString,
-                        style = textStyle,
-                        modifier = Modifier.padding(top = 4.dp),
-                        onClick = { offset ->
-                            annotatedString.getStringAnnotations(
-                                tag = "URL",
-                                start = offset,
-                                end = offset,
-                            ).firstOrNull()?.let {
-                                context.launchCustomTab(it.item)
-                            }
-                        },
-                    )
-                },
-                trailingContent = {
-                    Switch(
-                        checked = allowBypass,
-                        onCheckedChange = { checked ->
-                            allowBypass = checked
-                            ServiceTransitions.scope.launch {
-                                Settings.allowBypass = checked
-                                withContext(Dispatchers.Main) {
-                                    notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload)
-                                }
-                            }
-                        },
-                    )
-                },
-                modifier = Modifier.clip(RoundedCornerShape(12.dp)),
-                colors =
-                ListItemDefaults.colors(
-                    containerColor = Color.Transparent,
-                ),
+            Text(
+                text = "VPN",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(horizontal = 32.dp, vertical = 8.dp),
             )
+
+            Card(
+                modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp),
+                colors =
+                CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                ),
+            ) {
+                val descriptionText = stringResource(R.string.allow_bypass_description)
+                val linkText = stringResource(R.string.android_documentation)
+                val linkColor = MaterialTheme.colorScheme.primary
+                val textColor = MaterialTheme.colorScheme.onSurfaceVariant
+                val textStyle = MaterialTheme.typography.bodyMedium
+
+                ListItem(
+                    headlineContent = {
+                        Text(
+                            stringResource(R.string.allow_bypass),
+                            style = MaterialTheme.typography.bodyLarge,
+                        )
+                    },
+                    supportingContent = {
+                        val annotatedString = buildAnnotatedString {
+                            withStyle(SpanStyle(color = textColor)) {
+                                append(descriptionText)
+                            }
+                            append("\n\n")
+                            pushStringAnnotation(tag = "URL", annotation = ALLOW_BYPASS_DOC_URL)
+                            withStyle(
+                                SpanStyle(
+                                    color = linkColor,
+                                    textDecoration = TextDecoration.Underline,
+                                ),
+                            ) {
+                                append(linkText)
+                            }
+                            pop()
+                        }
+                        ClickableText(
+                            text = annotatedString,
+                            style = textStyle,
+                            modifier = Modifier.padding(top = 4.dp),
+                            onClick = { offset ->
+                                annotatedString.getStringAnnotations(
+                                    tag = "URL",
+                                    start = offset,
+                                    end = offset,
+                                ).firstOrNull()?.let {
+                                    context.launchCustomTab(it.item)
+                                }
+                            },
+                        )
+                    },
+                    trailingContent = {
+                        Switch(
+                            checked = allowBypass,
+                            onCheckedChange = { checked ->
+                                allowBypass = checked
+                                ServiceTransitions.scope.launch {
+                                    Settings.allowBypass = checked
+                                    withContext(Dispatchers.Main) {
+                                        notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload)
+                                    }
+                                }
+                            },
+                        )
+                    },
+                    modifier = Modifier.clip(RoundedCornerShape(12.dp)),
+                    colors =
+                    ListItemDefaults.colors(
+                        containerColor = Color.Transparent,
+                    ),
+                )
+            }
         }
 
         Spacer(modifier = Modifier.height(16.dp))

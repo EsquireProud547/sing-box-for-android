@@ -279,6 +279,7 @@ object RootDaemonController {
                 cfg.writeTextAtomically(compiledJson, ownerOnly = true)
 
                 val logFile = stderrFile()
+                logFile.delete()
                 logFile.writeText("")
 
                 val myUid = Process.myUid()
@@ -749,9 +750,9 @@ object RootDaemonController {
         }
         return """
             IPT=/system/bin/iptables
-            [ -x "${'$'}IPT" ] || IPT=iptables
+            [ -x "${'$'}IPT" ] || IPT=${'$'}(command -v iptables 2>/dev/null || echo iptables)
             IP6T=/system/bin/ip6tables
-            [ -x "${'$'}IP6T" ] || IP6T=ip6tables
+            [ -x "${'$'}IP6T" ] || IP6T=${'$'}(command -v ip6tables 2>/dev/null || echo ip6tables)
 
             clean_chain() {
               bin="${'$'}1"; tbl="${'$'}2"; hk="${'$'}3"; ch="${'$'}4"
@@ -781,7 +782,7 @@ object RootDaemonController {
               for tbl in nat mangle filter; do
                 del_rules=${'$'}("${'$'}bin" -w 2 -t "${'$'}tbl" -S 2>/dev/null | awk '/^-A / && /-j sing-box(-[A-Za-z0-9_.-]+)?( |${'$'})/ { sub(/^-A /, "-D "); print }')
                 if [ -n "${'$'}del_rules" ]; then
-                  if [ ! -x "${'$'}restore_bin" ] || ! printf '*%s\n%s\nCOMMIT\n' "${'$'}tbl" "${'$'}del_rules" | "${'$'}restore_bin" --noflush -w 2 >/dev/null 2>&1; then
+                  if ! command -v "${'$'}restore_bin" >/dev/null 2>&1 || ! printf '*%s\n%s\nCOMMIT\n' "${'$'}tbl" "${'$'}del_rules" | "${'$'}restore_bin" --noflush -w 2 >/dev/null 2>&1; then
                     printf '%s\n' "${'$'}del_rules" | while IFS= read -r line; do
                       set -f
                       set -- ${'$'}line
@@ -859,10 +860,11 @@ object RootDaemonController {
           sleep 2
           i=${'$'}((i + 1))
         done
+        [ -d "/data/user/0/${'$'}PKG/files" ] && [ -r "/data/user/0/${'$'}PKG/files" ] || exit 0
         pm path "${'$'}PKG" >/dev/null 2>&1 || exit 0
         sleep 2
-        am start-foreground-service -n "${'$'}PKG/io.nekohasekai.sfa.bg.RootTunService" >/dev/null 2>&1 \
-          || am startservice -n "${'$'}PKG/io.nekohasekai.sfa.bg.RootTunService" >/dev/null 2>&1 \
+        am start-foreground-service --user 0 -n "${'$'}PKG/io.nekohasekai.sfa.bg.RootTunService" >/dev/null 2>&1 \
+          || am startservice --user 0 -n "${'$'}PKG/io.nekohasekai.sfa.bg.RootTunService" >/dev/null 2>&1 \
           || true
     """.trimIndent()
 

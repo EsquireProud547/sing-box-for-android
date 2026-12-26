@@ -312,7 +312,7 @@ object RuntimeTunInjector {
 
                 if (params.bypassRuleSetTags.isNotEmpty()) {
                     val definedRuleSets = (routeObj["rule_set"] as? JsonArray)
-                        ?.mapNotNull { ((it as? JsonObject)?.get("tag") as? JsonPrimitive)?.contentOrNull }
+                        ?.flatMap { asStringList((it as? JsonObject)?.get("tag")) }
                         ?.toSet() ?: emptySet()
                     val validTags = params.bypassRuleSetTags.filter { it in definedRuleSets }.distinct()
                     if (validTags.isNotEmpty()) {
@@ -735,6 +735,7 @@ object RuntimeTunInjector {
             "outbounds" to listOf("http_client"),
             "endpoints" to listOf("derp_dialer", "wireguard_dialer"),
             "http_clients" to emptyList(),
+            "certificate_providers" to listOf("http_client"),
             "services" to listOf("control_dialer", "tunnel_dialer"),
         )
         for ((section, nestedKeys) in arraySections) {
@@ -776,6 +777,25 @@ object RuntimeTunInjector {
                         }
                     }
                     else -> {}
+                }
+                val dashboardObj = (map ?: obj)["dashboard"] as? JsonObject
+                val dashboardHttpClient = dashboardObj?.get("http_client") as? JsonObject
+                if (dashboardObj != null && dashboardHttpClient != null && dashboardHttpClient.containsKey("routing_mark")) {
+                    if (map == null) map = LinkedHashMap(obj)
+                    val dashboardMap = LinkedHashMap<String, JsonElement>(dashboardObj)
+                    dashboardMap["http_client"] = JsonObject(dashboardHttpClient.filterKeys { it != "routing_mark" })
+                    map["dashboard"] = JsonObject(dashboardMap)
+                }
+                val tlsObj = (map ?: obj)["tls"] as? JsonObject
+                val acmeObj = tlsObj?.get("acme") as? JsonObject
+                if (tlsObj != null && acmeObj != null) {
+                    val (strippedAcme, acmeChanged) = stripRoutingMarkFromObject(acmeObj, listOf("http_client"))
+                    if (acmeChanged) {
+                        if (map == null) map = LinkedHashMap(obj)
+                        val tlsMap = LinkedHashMap<String, JsonElement>(tlsObj)
+                        tlsMap["acme"] = strippedAcme
+                        map["tls"] = JsonObject(tlsMap)
+                    }
                 }
                 if (map != null) {
                     servicesChanged = true

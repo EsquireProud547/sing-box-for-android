@@ -366,6 +366,7 @@ class MainActivity :
                     return@launch
                 }
             }
+            ServiceTransitions.awaitStoppingFinished()
             val intent = Intent(Application.application, Settings.serviceClass())
             withContext(Dispatchers.Main) {
                 ContextCompat.startForegroundService(this@MainActivity, intent)

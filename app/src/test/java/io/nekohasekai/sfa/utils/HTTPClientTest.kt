@@ -1,9 +1,11 @@
 package io.nekohasekai.sfa.utils
 
+import io.nekohasekai.sfa.constant.ServiceMode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.fail
 import org.junit.Test
+import java.io.File
 import java.net.URL
 
 class HTTPClientTest {
@@ -59,5 +61,20 @@ class HTTPClientTest {
             } catch (_: IllegalArgumentException) {
             }
         }
+    }
+
+    @Test
+    fun `selectProxyCandidateFiles includes runtime-root json only in ROOT_TUN mode`() {
+        val filesDir = File("/tmp/narabox-files")
+        val profilePath = "/tmp/narabox-files/profile_1.json"
+
+        val rootCandidates = HTTPClient.selectProxyCandidateFiles(ServiceMode.ROOT_TUN, filesDir, profilePath)
+        assertEquals(listOf(File(filesDir, "runtime-root.json"), File(profilePath)), rootCandidates)
+
+        val vpnCandidates = HTTPClient.selectProxyCandidateFiles(ServiceMode.VPN, filesDir, profilePath)
+        assertEquals(listOf(File(profilePath)), vpnCandidates)
+
+        val normalCandidates = HTTPClient.selectProxyCandidateFiles(ServiceMode.NORMAL, filesDir, profilePath)
+        assertEquals(listOf(File(profilePath)), normalCandidates)
     }
 }

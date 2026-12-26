@@ -63,6 +63,14 @@ class RootTunService : Service() {
                 activeServiceStatus.first { it == Status.Stopped }
             }
         }
+
+        /** Waits only while RootTunService is in Status.Stopping so rapid restart intents are not dropped. */
+        suspend fun awaitStoppingFinished(timeoutMs: Long = 10_000L) {
+            if (activeServiceStatus.value != Status.Stopping) return
+            withTimeoutOrNull(timeoutMs) {
+                activeServiceStatus.first { it != Status.Stopping }
+            }
+        }
     }
 
     private val status = MutableLiveData(Status.Stopped)

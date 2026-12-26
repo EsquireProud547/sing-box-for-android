@@ -6,6 +6,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -17,9 +20,25 @@ import kotlinx.coroutines.withTimeoutOrNull
  */
 object ServiceTransitions {
     private val transitionMutex = Mutex()
+    private val _isSwitchingMode = MutableStateFlow(false)
+
+    /** Global mode-switch guard shared across recompositions and navigation away from Settings. */
+    val isSwitchingMode: StateFlow<Boolean> = _isSwitchingMode.asStateFlow()
+
+    fun tryBeginModeSwitch(): Boolean = _isSwitchingMode.compareAndSet(expect = false, update = true)
+
+    fun endModeSwitch() {
+        _isSwitchingMode.value = false
+    }
 
     /** Application-lived scope so UI navigation away from Settings cannot cancel a mode switch halfway. */
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /** Waits only if a service is currently in Status.Stopping so rapid stop->start is not dropped. */
+    suspend fun awaitStoppingFinished(timeoutMs: Long = 10_000L) {
+        RootTunService.awaitStoppingFinished(timeoutMs)
+        BoxService.awaitStoppingFinished(timeoutMs)
+    }
 
     /**
      * Called before starting a non-Root (VPN / NORMAL) service. Avoids spawning a root shell

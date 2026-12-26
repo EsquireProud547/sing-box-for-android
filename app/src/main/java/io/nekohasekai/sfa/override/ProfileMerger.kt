@@ -493,6 +493,7 @@ object ProfileMerger {
         val sectionNestedDialers = mapOf(
             "endpoints" to listOf("derp_dialer", "wireguard_dialer"),
             "http_clients" to emptyList(),
+            "certificate_providers" to listOf("http_client"),
             "services" to listOf("control_dialer", "tunnel_dialer"),
         )
         for ((section, nestedKeys) in sectionNestedDialers) {
@@ -533,6 +534,28 @@ object ProfileMerger {
                         }
                     }
                     else -> {}
+                }
+                val dashboardObj = (map ?: obj)["dashboard"] as? JsonObject
+                val dashboardHc = dashboardObj?.get("http_client") as? JsonObject
+                if (dashboardObj != null && dashboardHc != null) {
+                    val (updatedHc, hcChanged) = remapDetourInObject(dashboardHc, renameMap)
+                    if (hcChanged) {
+                        if (map == null) map = LinkedHashMap(obj)
+                        val dashboardMap = LinkedHashMap<String, JsonElement>(dashboardObj)
+                        dashboardMap["http_client"] = updatedHc
+                        map["dashboard"] = JsonObject(dashboardMap)
+                    }
+                }
+                val tlsObj = (map ?: obj)["tls"] as? JsonObject
+                val acmeObj = tlsObj?.get("acme") as? JsonObject
+                if (tlsObj != null && acmeObj != null) {
+                    val (updatedAcme, acmeChanged) = remapDetourInObject(acmeObj, renameMap, listOf("http_client"))
+                    if (acmeChanged) {
+                        if (map == null) map = LinkedHashMap(obj)
+                        val tlsMap = LinkedHashMap<String, JsonElement>(tlsObj)
+                        tlsMap["acme"] = updatedAcme
+                        map["tls"] = JsonObject(tlsMap)
+                    }
                 }
                 if (map != null) {
                     svcChanged = true

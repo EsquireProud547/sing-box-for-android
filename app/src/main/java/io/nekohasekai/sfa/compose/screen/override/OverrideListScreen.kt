@@ -432,22 +432,14 @@ fun OverrideListScreen(
                                     if (index > 0) {
                                         IconButton(
                                             onClick = {
-                                                val snapshot = overrides
-                                                if (index !in 1..snapshot.lastIndex) return@IconButton
-                                                val reordered = snapshot.mapIndexed { idx, o ->
-                                                    val targetItem = when (idx) {
-                                                        index - 1 -> snapshot[index]
-                                                        index -> snapshot[index - 1]
-                                                        else -> o
-                                                    }
-                                                    targetItem.copy(userOrder = idx.toLong())
-                                                }
+                                                val itemId = item.id
                                                 val appContext = context.applicationContext
                                                 ServiceTransitions.scope.launch {
                                                     try {
-                                                        OverrideManager.update(reordered)
-                                                        withContext(Dispatchers.Main) {
-                                                            notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload)
+                                                        if (OverrideManager.move(itemId, -1)) {
+                                                            withContext(Dispatchers.Main) {
+                                                                notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload)
+                                                            }
                                                         }
                                                     } catch (e: CancellationException) {
                                                         throw e
@@ -469,22 +461,14 @@ fun OverrideListScreen(
                                     if (index < overrides.lastIndex) {
                                         IconButton(
                                             onClick = {
-                                                val snapshot = overrides
-                                                if (index !in 0 until snapshot.lastIndex) return@IconButton
-                                                val reordered = snapshot.mapIndexed { idx, o ->
-                                                    val targetItem = when (idx) {
-                                                        index -> snapshot[index + 1]
-                                                        index + 1 -> snapshot[index]
-                                                        else -> o
-                                                    }
-                                                    targetItem.copy(userOrder = idx.toLong())
-                                                }
+                                                val itemId = item.id
                                                 val appContext = context.applicationContext
                                                 ServiceTransitions.scope.launch {
                                                     try {
-                                                        OverrideManager.update(reordered)
-                                                        withContext(Dispatchers.Main) {
-                                                            notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload)
+                                                        if (OverrideManager.move(itemId, +1)) {
+                                                            withContext(Dispatchers.Main) {
+                                                                notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload)
+                                                            }
                                                         }
                                                     } catch (e: CancellationException) {
                                                         throw e

@@ -2,11 +2,14 @@ package io.nekohasekai.sfa.database
 
 import io.nekohasekai.sfa.Application
 import io.nekohasekai.sfa.ktx.writeTextAtomically
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.File
 
 @Suppress("RedundantSuspendModifier")
 object OverrideManager {
     private val callbacks = mutableListOf<() -> Unit>()
+    private val mutationMutex = Mutex()
 
     fun registerCallback(callback: () -> Unit) {
         synchronized(callbacks) {
@@ -89,13 +92,33 @@ object OverrideManager {
         return res
     }
 
-    suspend fun delete(item: OverrideItem): Int {
+    suspend fun move(itemId: Long, delta: Int): Boolean = mutationMutex.withLock {
+        val current = dao().list()
+        val index = current.indexOfFirst { it.id == itemId }
+        val targetIndex = index + delta
+        if (index !in current.indices || targetIndex !in current.indices) {
+            return@withLock false
+        }
+        val reordered = current.mapIndexed { idx, item ->
+            val source = when (idx) {
+                index -> current[targetIndex]
+                targetIndex -> current[index]
+                else -> item
+            }
+            source.copy(userOrder = idx.toLong())
+        }
+        dao().update(reordered)
+        notifyChanged()
+        true
+    }
+
+    suspend fun delete(item: OverrideItem): Int = mutationMutex.withLock {
         if (item.path.isNotBlank()) {
             runCatching { File(item.path).delete() }
         }
         val res = dao().delete(item)
         notifyChanged()
-        return res
+        res
     }
 
     fun readContent(item: OverrideItem): String {
