@@ -2,14 +2,17 @@ package io.nekohasekai.sfa.override
 
 import io.nekohasekai.sfa.constant.ServiceMode
 import io.nekohasekai.sfa.database.OverrideItem
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
 
 class ConfigCompilerTest {
@@ -197,5 +200,29 @@ class ConfigCompilerTest {
             Json.parseToJsonElement(pretty.compiledJson),
             Json.parseToJsonElement(compact.compiledJson),
         )
+    }
+
+    @Test
+    fun `compile reports non-null error when validator throws exception with null message and rethrows cancellation`() = runTest {
+        val raw = """{"outbounds":[{"type":"direct","tag":"direct"}]}"""
+        val nullMsgErr = ConfigCompiler.compile(
+            rawConfig = raw,
+            overrides = emptyList(),
+            tunParams = RuntimeTunParams(runMode = ServiceMode.NORMAL),
+            validator = { throw IllegalStateException() },
+        )
+        assertNotNull(nullMsgErr.error)
+        assertTrue(nullMsgErr.error!!.contains("IllegalStateException"))
+
+        try {
+            ConfigCompiler.compile(
+                rawConfig = raw,
+                overrides = emptyList(),
+                tunParams = RuntimeTunParams(runMode = ServiceMode.NORMAL),
+                validator = { throw CancellationException("canceled") },
+            )
+            fail("Expected CancellationException to propagate")
+        } catch (_: CancellationException) {
+        }
     }
 }

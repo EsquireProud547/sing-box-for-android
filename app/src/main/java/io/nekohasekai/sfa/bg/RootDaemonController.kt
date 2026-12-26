@@ -15,6 +15,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -40,6 +43,7 @@ object RootDaemonController {
     private const val STDERR_FILE_NAME = "root-stderr.log"
     private const val PID_FILE_NAME = "root-tun.pid"
     private const val DNS_RULES_FILE_NAME = "root-tun-dns.rules"
+    private const val DNS_DIRTY_FILE_NAME = "root-tun-dns.dirty"
     private const val BOOT_SCRIPT_PATH = "/data/adb/service.d/narabox_start.sh"
     private const val TERM_WAIT_MS = 9_000L
     private const val KILL_WAIT_MS = 3_000L
@@ -47,6 +51,8 @@ object RootDaemonController {
     private val stopping = AtomicBoolean(false)
     private val operationMutex = Mutex()
     private val bootScriptMutex = Mutex()
+    private val _isSyncingBootScript = MutableStateFlow(false)
+    val isSyncingBootScript: StateFlow<Boolean> = _isSyncingBootScript.asStateFlow()
     private val launchGeneration = AtomicLong(0L)
     private val rpcExecutor = Executors.newCachedThreadPool()
 
@@ -82,6 +88,8 @@ object RootDaemonController {
     private fun rootBaseDir(): File = File(filesDir(), "root-tun")
 
     private fun dnsRulesFile(): File = File(rootBaseDir(), DNS_RULES_FILE_NAME)
+
+    private fun dnsDirtyFile(): File = File(rootBaseDir(), DNS_DIRTY_FILE_NAME)
 
     private fun commandSockFile(): File = File(rootBaseDir(), "command.sock")
 
@@ -227,10 +235,15 @@ object RootDaemonController {
             if (hasNaraboxLeftoverArtifacts()) {
                 val extraTables = extractConfiguredRouteTables(configFile())
                 val mergedTables = parseSharedDirtyTables(sharedDirtyFile()) + extraTables
+                val extraRuleIndexes = extractConfiguredRuleIndexes(configFile())
+                val mergedRuleIndexes = parseSharedDirtyRuleIndexes(sharedDirtyFile()) + extraRuleIndexes
                 runCatching {
-                    sharedDirtyFile().writeTextAtomically(formatSharedDirtyMarker(mergedTables))
+                    sharedDirtyFile().writeTextAtomically(formatSharedDirtyMarker(mergedTables, mergedRuleIndexes))
                 }
-                runResidualCleanupShell(includeSharedSingTun = false)
+                val ownCleanOk = runResidualCleanupShell(includeSharedSingTun = false)
+                if (ownCleanOk) {
+                    dnsDirtyFile().delete()
+                }
                 stateFile().delete()
                 pidFile().delete()
                 commandSockFile().delete()
@@ -245,17 +258,28 @@ object RootDaemonController {
         val legacyRules = File(filesDir(), DNS_RULES_FILE_NAME)
         return stateFile().exists() || pidFile().exists() ||
             commandSockFile().exists() || commandSockTmpFile().exists() ||
-            dnsRulesFile().exists() || legacyRules.exists()
+            dnsRulesFile().exists() || dnsDirtyFile().exists() || legacyRules.exists()
     }
 
     /** Pure file check (no root shell spawned): detects leftover Root TUN state before VPN starts. */
     fun hasLeftoverState(): Boolean = hasNaraboxLeftoverArtifacts() || sharedDirtyFile().exists()
 
-    internal fun formatSharedDirtyMarker(extraTables: Set<Int>): String = extraTables
-        .filter { it > 0 && it != 2022 }
-        .sorted()
-        .joinToString(",")
-        .ifEmpty { "dirty" }
+    internal fun formatSharedDirtyMarker(
+        extraTables: Set<Int>,
+        extraRuleIndexes: Set<Int> = emptySet(),
+    ): String {
+        val tableTokens = extraTables
+            .filter { it > 0 && it != 2022 }
+            .sorted()
+            .map { it.toString() }
+        val ruleTokens = extraRuleIndexes
+            .filter { it > 0 && it != 9000 }
+            .sorted()
+            .map { "rule:$it" }
+        return (tableTokens + ruleTokens)
+            .joinToString(",")
+            .ifEmpty { "dirty" }
+    }
 
     internal fun parseSharedDirtyTables(file: File): Set<Int> {
         if (!file.exists()) return emptySet()
@@ -264,6 +288,21 @@ object RootDaemonController {
                 .split(',', '\n', ' ')
                 .mapNotNull { it.trim().toIntOrNull() }
                 .filter { it > 0 && it != 2022 }
+                .toSet()
+        }.getOrDefault(emptySet())
+    }
+
+    internal fun parseSharedDirtyRuleIndexes(file: File): Set<Int> {
+        if (!file.exists()) return emptySet()
+        return runCatching {
+            file.readText()
+                .split(',', '\n', ' ')
+                .mapNotNull { token ->
+                    val trimmed = token.trim()
+                    if (!trimmed.startsWith("rule:")) return@mapNotNull null
+                    trimmed.removePrefix("rule:").toIntOrNull()
+                }
+                .filter { it > 0 && it != 9000 }
                 .toSet()
         }.getOrDefault(emptySet())
     }
@@ -623,6 +662,20 @@ object RootDaemonController {
         }.getOrDefault(emptySet())
     }
 
+    internal fun extractConfiguredRuleIndexes(cfg: File): Set<Int> {
+        if (!cfg.exists()) return emptySet()
+        return runCatching {
+            val obj = YamlJsonCodec.parseConfigToJsonObject(cfg.readText())
+            val inbounds = obj["inbounds"] as? JsonArray ?: return@runCatching emptySet()
+            inbounds.mapNotNull { elem ->
+                val inb = elem as? JsonObject ?: return@mapNotNull null
+                if ((inb["type"] as? JsonPrimitive)?.contentOrNull != "tun") return@mapNotNull null
+                (inb["iproute2_rule_index"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull()
+                    ?.takeIf { it > 0 && it != 9000 }
+            }.toSet()
+        }.getOrDefault(emptySet())
+    }
+
     /**
      * Signals SIGTERM to the running daemon without deleting files or touching shared iptables,
      * used to unblock an in-flight synchronous reload RPC promptly before serialized stop() runs.
@@ -662,6 +715,7 @@ object RootDaemonController {
         val hadLeftovers = hasLeftoverState()
         val hadSharedDirty = sharedDirtyFile().exists()
         val extraTables = extractConfiguredRouteTables(configFile()) + parseSharedDirtyTables(sharedDirtyFile())
+        val extraRuleIndexes = extractConfiguredRuleIndexes(configFile()) + parseSharedDirtyRuleIndexes(sharedDirtyFile())
         var target: DaemonState? = null
         var exitedCleanlyOnTerm = false
         var needsResidualCleanup = false
@@ -678,19 +732,25 @@ object RootDaemonController {
                 exitedCleanlyOnTerm = outcome == "EXITED_CLEAN"
             }
             // On clean SIGTERM exit, narabox-root's cleanup() already tore down iptables/routes,
-            // flushed DNS, removed rulesFile/pid/sock, and chowned workingDir. Run the full
-            // residual shell cleanup only when a daemon crashed/was SIGKILLed or leftover files exist
-            // (never when stop() is called after a pre-launch failure with no running daemon or state).
+            // flushed DNS, removed rulesFile/dirtyFile/pid/sock, and chowned workingDir. Run the full
+            // residual shell cleanup when a daemon crashed/was SIGKILLed, Go cleanup reported dirty,
+            // or leftover files exist (never when stop() is called after a pre-launch failure with
+            // no running daemon or state).
             needsResidualCleanup = hadSharedDirty ||
                 (target != null && !exitedCleanlyOnTerm) ||
                 (target == null && hadLeftovers) ||
                 dnsRulesFile().exists() ||
+                dnsDirtyFile().exists() ||
                 File(filesDir(), DNS_RULES_FILE_NAME).exists() ||
                 commandSockFile().exists() ||
                 commandSockTmpFile().exists()
             if (needsResidualCleanup) {
                 sharedCleanupSucceeded = runCatching {
-                    runResidualCleanupShell(includeSharedSingTun = true, extraRouteTables = extraTables)
+                    runResidualCleanupShell(
+                        includeSharedSingTun = true,
+                        extraRouteTables = extraTables,
+                        extraRuleIndexes = extraRuleIndexes,
+                    )
                 }.getOrDefault(false)
             }
         } finally {
@@ -701,9 +761,10 @@ object RootDaemonController {
             commandSockTmpFile().delete()
             if (sharedCleanupSucceeded) {
                 sharedDirtyFile().delete()
+                dnsDirtyFile().delete()
             } else if (needsResidualCleanup) {
                 runCatching {
-                    sharedDirtyFile().writeTextAtomically(formatSharedDirtyMarker(extraTables))
+                    sharedDirtyFile().writeTextAtomically(formatSharedDirtyMarker(extraTables, extraRuleIndexes))
                 }
             }
 
@@ -722,6 +783,7 @@ object RootDaemonController {
     private fun runResidualCleanupShell(
         includeSharedSingTun: Boolean = true,
         extraRouteTables: Set<Int> = emptySet(),
+        extraRuleIndexes: Set<Int> = emptySet(),
     ): Boolean {
         val script = buildResidualCleanupScript(
             rulesFilePath = dnsRulesFile().absolutePath,
@@ -729,6 +791,7 @@ object RootDaemonController {
             legacyPrioFilePath = File(filesDir(), "root-tun-dns.prio").absolutePath,
             includeSharedSingTun = includeSharedSingTun,
             extraRouteTables = extraRouteTables,
+            extraRuleIndexes = extraRuleIndexes,
         )
         return LibsuConfig.job(script).exec().isSuccess
     }
@@ -739,6 +802,7 @@ object RootDaemonController {
         legacyPrioFilePath: String,
         includeSharedSingTun: Boolean = true,
         extraRouteTables: Set<Int> = emptySet(),
+        extraRuleIndexes: Set<Int> = emptySet(),
     ): String {
         val rulesPath = shellQuote(rulesFilePath)
         val rulesTmpPath = shellQuote("$rulesFilePath.tmp")
@@ -746,6 +810,7 @@ object RootDaemonController {
         val legacyRulesTmpPath = shellQuote("$legacyRulesFilePath.tmp")
         val legacyPrioPath = shellQuote(legacyPrioFilePath)
         val tablesToClean = (setOf(2022) + extraRouteTables.filter { it > 0 }).sorted()
+        val ruleIndexesToClean = (setOf(9000) + extraRuleIndexes.filter { it > 0 }).sorted()
         val sharedCleanScript = if (includeSharedSingTun) {
             val tableLoops = tablesToClean.joinToString("\n") { table ->
                 """
@@ -757,11 +822,29 @@ object RootDaemonController {
             [ "${'$'}i" -ge 32 ] && clean_rc=1
                 """.trimIndent()
             }
+            // Mirror sing-tun unsetRules(): remove all rules in [ruleStart, ruleStart + 10] so
+            // non-table rules (strict_route unreachable, UID/iif goto, nop) cannot survive a crash.
+            val ruleIndexLoops = ruleIndexesToClean.joinToString("\n") { ruleStart ->
+                val ruleEnd = ruleStart + 10
+                """
+            p=$ruleStart
+            while [ "${'$'}p" -le $ruleEnd ]; do
+              i=0
+              while [ "${'$'}i" -lt 32 ] && ip rule del prio "${'$'}p" >/dev/null 2>&1; do i=${'$'}((i + 1)); done
+              [ "${'$'}i" -ge 32 ] && clean_rc=1
+              i=0
+              while [ "${'$'}i" -lt 32 ] && ip -6 rule del prio "${'$'}p" >/dev/null 2>&1; do i=${'$'}((i + 1)); done
+              [ "${'$'}i" -ge 32 ] && clean_rc=1
+              p=${'$'}((p + 1))
+            done
+                """.trimIndent()
+            }
             """
             clean_singtun_iptables "${'$'}IPT"
             clean_singtun_iptables "${'$'}IP6T"
 
             $tableLoops
+            $ruleIndexLoops
             i=0
             while [ "${'$'}i" -lt 32 ] && ip rule del pref 1 >/dev/null 2>&1; do i=${'$'}((i + 1)); done
             [ "${'$'}i" -ge 32 ] && clean_rc=1
@@ -899,6 +982,8 @@ object RootDaemonController {
                     inet) ip rule del prio "${'$'}a1" table "${'$'}a2" to "${'$'}a3" >/dev/null 2>&1 || true ;;
                     inet6_goto) ip -6 rule del prio "${'$'}a1" fwmark "${'$'}a3/${'$'}a3" to "${'$'}a4" goto "${'$'}a2" >/dev/null 2>&1 || ip -6 rule del prio "${'$'}a1" to "${'$'}a4" >/dev/null 2>&1 || true ;;
                     inet_goto) ip rule del prio "${'$'}a1" fwmark "${'$'}a3/${'$'}a3" to "${'$'}a4" goto "${'$'}a2" >/dev/null 2>&1 || ip rule del prio "${'$'}a1" to "${'$'}a4" >/dev/null 2>&1 || true ;;
+                    inet6_nop) ip -6 rule del prio "${'$'}a1" nop >/dev/null 2>&1 || ip -6 rule del prio "${'$'}a1" >/dev/null 2>&1 || true ;;
+                    inet_nop) ip rule del prio "${'$'}a1" nop >/dev/null 2>&1 || ip rule del prio "${'$'}a1" >/dev/null 2>&1 || true ;;
                   esac
                 done < "${'$'}RF"
                 rm -f "${'$'}RF"
@@ -915,6 +1000,7 @@ object RootDaemonController {
 
     suspend fun syncBootScript(enabled: Boolean): Result<Unit> = withContext(Dispatchers.IO) {
         bootScriptMutex.withLock {
+            _isSyncingBootScript.value = true
             try {
                 if (!enabled) {
                     val res = LibsuConfig.job("rm -f ${shellQuote(BOOT_SCRIPT_PATH)}").exec()
@@ -936,6 +1022,8 @@ object RootDaemonController {
                 throw e
             } catch (e: Throwable) {
                 Result.failure(e)
+            } finally {
+                _isSyncingBootScript.value = false
             }
         }
     }

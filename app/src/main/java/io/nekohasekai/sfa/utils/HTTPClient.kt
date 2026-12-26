@@ -178,6 +178,7 @@ class HTTPClient : Closeable {
         maxBytes: Int = DEFAULT_MAX_BYTES,
     ): HttpFetchResult {
         val ua = customUserAgent?.takeIf { it.isNotBlank() } ?: userAgent
+        var currentUrl = validateInitialUrl(url)
         if (!useProxy) {
             // Default subscription updates use the upstream libbox HTTP client (modernTLS, HTTP/2,
             // Go redirect & dialer stack) instead of HttpURLConnection to avoid regressing upstream
@@ -185,7 +186,7 @@ class HTTPClient : Closeable {
             // is only populated on the explicit useProxy path below.
             val body = checkNotNull(libboxClientLazy.value.newRequest()).use { request ->
                 request.setUserAgent(ua)
-                request.setURL(url)
+                request.setURL(currentUrl.toString())
                 checkNotNull(request.execute()).use { it.getContent() }
             }
             if (body.toByteArray(StandardCharsets.UTF_8).size > maxBytes) {
@@ -193,21 +194,12 @@ class HTTPClient : Closeable {
             }
             return HttpFetchResult(body = body, userInfo = null)
         }
-        val effectiveProxy = if (useProxy) {
-            val (host, port) = resolveLocalProxyEndpoint(proxyPort)
-            Proxy(Proxy.Type.HTTP, InetSocketAddress(host, port))
-        } else {
-            null
-        }
+        val (host, port) = resolveLocalProxyEndpoint(proxyPort)
+        val effectiveProxy = Proxy(Proxy.Type.HTTP, InetSocketAddress(host, port))
 
-        var currentUrl = validateInitialUrl(url)
         var redirects = 0
         while (true) {
-            val connection = if (effectiveProxy != null) {
-                currentUrl.openConnection(effectiveProxy) as HttpURLConnection
-            } else {
-                currentUrl.openConnection() as HttpURLConnection
-            }
+            val connection = currentUrl.openConnection(effectiveProxy) as HttpURLConnection
             try {
                 connection.connectTimeout = 15_000
                 connection.readTimeout = 20_000

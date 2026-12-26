@@ -58,6 +58,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.navigation.NavController
 import io.nekohasekai.sfa.R
 import io.nekohasekai.sfa.bg.RootClient
+import io.nekohasekai.sfa.bg.ServiceTransitions
 import io.nekohasekai.sfa.compose.base.UiEvent
 import io.nekohasekai.sfa.compose.base.rememberApplyServiceChangeNotifier
 import io.nekohasekai.sfa.compose.screen.profileoverride.PerAppProxyScanner
@@ -67,9 +68,11 @@ import io.nekohasekai.sfa.constant.ServiceMode
 import io.nekohasekai.sfa.constant.Status
 import io.nekohasekai.sfa.database.Settings
 import io.nekohasekai.sfa.vendor.PackageQueryManager
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -288,26 +291,37 @@ fun ProfileOverrideScreen(
                         Switch(
                             checked = autoRedirect,
                             onCheckedChange = { checked ->
+                                val appContext = context.applicationContext
                                 if (checked && !autoRedirect) {
-                                    scope.launch {
-                                        val hasRoot = RootClient.checkRootAvailable()
+                                    ServiceTransitions.scope.launch {
+                                        val hasRoot = try {
+                                            withTimeoutOrNull(12_000L) {
+                                                RootClient.checkRootAvailable()
+                                            } ?: false
+                                        } catch (e: CancellationException) {
+                                            throw e
+                                        } catch (_: Throwable) {
+                                            false
+                                        }
                                         if (hasRoot) {
-                                            autoRedirect = true
-                                            withContext(Dispatchers.IO) {
-                                                Settings.autoRedirect = true
+                                            Settings.autoRedirect = true
+                                            withContext(Dispatchers.Main) {
+                                                autoRedirect = true
+                                                notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload)
                                             }
-                                            notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload)
                                         } else {
-                                            Toast.makeText(
-                                                context,
-                                                context.getString(R.string.root_access_required),
-                                                Toast.LENGTH_LONG,
-                                            ).show()
+                                            withContext(Dispatchers.Main) {
+                                                Toast.makeText(
+                                                    appContext,
+                                                    appContext.getString(R.string.root_access_required),
+                                                    Toast.LENGTH_LONG,
+                                                ).show()
+                                            }
                                         }
                                     }
                                 } else if (!checked) {
                                     autoRedirect = false
-                                    scope.launch(Dispatchers.IO) {
+                                    ServiceTransitions.scope.launch {
                                         Settings.autoRedirect = false
                                         withContext(Dispatchers.Main) {
                                             notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload)
@@ -436,7 +450,7 @@ fun ProfileOverrideScreen(
                                     }
                                 } else {
                                     perAppProxyEnabled = checked
-                                    scope.launch(Dispatchers.IO) {
+                                    ServiceTransitions.scope.launch {
                                         Settings.perAppProxyEnabled = checked
                                         if (!checked || !managedModeEnabled) {
                                             withContext(Dispatchers.Main) {
@@ -551,13 +565,13 @@ fun ProfileOverrideScreen(
                                     onCheckedChange = { checked ->
                                         if (checked) {
                                             managedModeEnabled = true
-                                            scope.launch(Dispatchers.IO) {
+                                            ServiceTransitions.scope.launch {
                                                 Settings.perAppProxyManagedMode = true
                                             }
                                             scanAndSaveManagedList(shouldNotify = true)
                                         } else {
                                             managedModeEnabled = false
-                                            scope.launch(Dispatchers.IO) {
+                                            ServiceTransitions.scope.launch {
                                                 Settings.perAppProxyManagedMode = false
                                                 withContext(Dispatchers.Main) {
                                                     notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload)
@@ -671,26 +685,36 @@ fun ProfileOverrideScreen(
                 confirmButton = {
                     TextButton(
                         onClick = {
-                            scope.launch {
-                                val hasRoot = PackageQueryManager.checkRootAvailable()
+                            val appContext = context.applicationContext
+                            showRootDialog = false
+                            ServiceTransitions.scope.launch {
+                                val hasRoot = try {
+                                    withTimeoutOrNull(12_000L) {
+                                        PackageQueryManager.checkRootAvailable()
+                                    } ?: false
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (_: Throwable) {
+                                    false
+                                }
                                 if (hasRoot) {
-                                    showRootDialog = false
-                                    perAppProxyEnabled = true
-                                    withContext(Dispatchers.IO) {
-                                        Settings.perAppProxyEnabled = true
-                                    }
-                                    if (managedModeEnabled) {
-                                        scanAndSaveManagedList(shouldNotify = true)
-                                    } else {
-                                        notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload)
+                                    Settings.perAppProxyEnabled = true
+                                    withContext(Dispatchers.Main) {
+                                        perAppProxyEnabled = true
+                                        if (managedModeEnabled) {
+                                            scanAndSaveManagedList(shouldNotify = true)
+                                        } else {
+                                            notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload)
+                                        }
                                     }
                                 } else {
-                                    showRootDialog = false
-                                    Toast.makeText(
-                                        context,
-                                        R.string.root_access_denied,
-                                        Toast.LENGTH_LONG,
-                                    ).show()
+                                    withContext(Dispatchers.Main) {
+                                        Toast.makeText(
+                                            appContext,
+                                            R.string.root_access_denied,
+                                            Toast.LENGTH_LONG,
+                                        ).show()
+                                    }
                                 }
                             }
                         },
@@ -728,7 +752,7 @@ fun ProfileOverrideScreen(
                             modifier = Modifier.clickable {
                                 packageQueryMode = Settings.PACKAGE_QUERY_MODE_SHIZUKU
                                 PackageQueryManager.setQueryMode(Settings.PACKAGE_QUERY_MODE_SHIZUKU)
-                                scope.launch(Dispatchers.IO) {
+                                ServiceTransitions.scope.launch {
                                     Settings.perAppProxyPackageQueryMode = Settings.PACKAGE_QUERY_MODE_SHIZUKU
                                 }
                                 if (
@@ -737,7 +761,7 @@ fun ProfileOverrideScreen(
                                     !PackageQueryManager.isShizukuAvailable()
                                 ) {
                                     perAppProxyEnabled = false
-                                    scope.launch(Dispatchers.IO) {
+                                    ServiceTransitions.scope.launch {
                                         Settings.perAppProxyEnabled = false
                                     }
                                 }
@@ -759,9 +783,16 @@ fun ProfileOverrideScreen(
                             modifier = Modifier.clickable {
                                 packageQueryMode = Settings.PACKAGE_QUERY_MODE_ROOT
                                 PackageQueryManager.setQueryMode(Settings.PACKAGE_QUERY_MODE_ROOT)
-                                scope.launch(Dispatchers.IO) {
+                                ServiceTransitions.scope.launch {
                                     Settings.perAppProxyPackageQueryMode = Settings.PACKAGE_QUERY_MODE_ROOT
-                                    RootClient.checkRootAvailable()
+                                    try {
+                                        withTimeoutOrNull(12_000L) {
+                                            RootClient.checkRootAvailable()
+                                        }
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (_: Throwable) {
+                                    }
                                 }
                                 notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload)
                                 showModeDialog = false

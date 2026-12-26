@@ -126,13 +126,26 @@ fun ServiceSettingsScreen(
     var tunSharedInterfaces by remember { mutableStateOf(Settings.tunSharedInterfaces.joinToString(", ")) }
     var tunBypassRuleSets by remember { mutableStateOf(Settings.tunBypassRuleSetTags.joinToString(", ")) }
     var rootBootScript by remember { mutableStateOf(Settings.rootBootScriptEnabled) }
-    var isSyncingBootScript by remember { mutableStateOf(false) }
+    val isSyncingBootScript by RootDaemonController.isSyncingBootScript.collectAsState()
 
     var showStackDialog by remember { mutableStateOf(false) }
     var showMtuDialog by remember { mutableStateOf(false) }
     var showSharedIfacesDialog by remember { mutableStateOf(false) }
     var showBypassRuleSetsDialog by remember { mutableStateOf(false) }
     val isSwitchingMode by ServiceTransitions.isSwitchingMode.collectAsState()
+
+    LaunchedEffect(isSwitchingMode) {
+        if (!isSwitchingMode) {
+            runMode = Settings.runMode
+            rootBootScript = Settings.rootBootScriptEnabled
+        }
+    }
+
+    LaunchedEffect(isSyncingBootScript) {
+        if (!isSyncingBootScript) {
+            rootBootScript = Settings.rootBootScriptEnabled
+        }
+    }
 
     val notifyApplyChange = rememberApplyServiceChangeNotifier(serviceStatus)
 
@@ -570,30 +583,23 @@ fun ServiceSettingsScreen(
                                 enabled = !isSyncingBootScript,
                                 onCheckedChange = { checked ->
                                     if (isSyncingBootScript) return@Switch
-                                    isSyncingBootScript = true
                                     val appContext = context.applicationContext
                                     // Run on ServiceTransitions.scope so backing out mid-su never leaves
                                     // the Magisk boot script out-of-sync with Settings.rootBootScriptEnabled.
                                     ServiceTransitions.scope.launch {
-                                        try {
-                                            val res = RootDaemonController.syncBootScript(checked)
-                                            if (res.isSuccess) {
-                                                Settings.rootBootScriptEnabled = checked
-                                                withContext(Dispatchers.Main) {
-                                                    rootBootScript = checked
-                                                }
-                                            } else {
-                                                withContext(Dispatchers.Main) {
-                                                    Toast.makeText(
-                                                        appContext,
-                                                        res.exceptionOrNull()?.message ?: "Failed",
-                                                        Toast.LENGTH_LONG,
-                                                    ).show()
-                                                }
-                                            }
-                                        } finally {
+                                        val res = RootDaemonController.syncBootScript(checked)
+                                        if (res.isSuccess) {
+                                            Settings.rootBootScriptEnabled = checked
                                             withContext(Dispatchers.Main) {
-                                                isSyncingBootScript = false
+                                                rootBootScript = checked
+                                            }
+                                        } else {
+                                            withContext(Dispatchers.Main) {
+                                                Toast.makeText(
+                                                    appContext,
+                                                    res.exceptionOrNull()?.message ?: "Failed",
+                                                    Toast.LENGTH_LONG,
+                                                ).show()
                                             }
                                         }
                                     }

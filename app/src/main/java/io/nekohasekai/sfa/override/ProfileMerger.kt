@@ -29,6 +29,7 @@ object ProfileMerger {
         val seenFingerprints = HashMap<String, String>() // fingerprint -> kept tag
         val keptNodeTags = mutableListOf<String>()
         val usedTags = HashSet<String>()
+        val baseBuiltInTags = HashSet<String>()
         val builtInTags = HashSet<String>()
 
         // Preserve base built-in outbounds (direct, block, dns)
@@ -53,6 +54,7 @@ object ProfileMerger {
             if (type in builtInTypes) {
                 baseBuiltInOutbounds.add(ob)
                 usedTags.add(tag)
+                baseBuiltInTags.add(tag)
                 builtInTags.add(tag)
             }
         }
@@ -115,36 +117,43 @@ object ProfileMerger {
                 baseTagRenameMap.putAll(profileTagMap)
             } else {
                 // Preserve any secondary profile custom built-in outbound (e.g. "direct-v4")
-                // referenced via detour by a kept secondary proxy node so detour never dangles.
+                // referenced via detour, http_client.detour, or realm.http_client.detour by a kept
+                // secondary proxy node so detours never dangle.
                 for ((_, ob) in profilePendingNodes) {
-                    val detourTag = extractOutboundRefTag(ob["detour"]) ?: continue
-                    if (detourTag in profileTagMap || detourTag in builtInTags) continue
-                    val secondaryBuiltIn = profileBuiltInByTag[detourTag] ?: continue
-                    var mappedTag = detourTag
-                    if (mappedTag in usedTags) {
-                        var idx = 2
-                        while ("$mappedTag ($idx)" in usedTags) idx++
-                        mappedTag = "$mappedTag ($idx)"
+                    val referencedTags = listOfNotNull(
+                        extractOutboundRefTag(ob["detour"]),
+                        extractOutboundRefTag((ob["http_client"] as? JsonObject)?.get("detour")),
+                        extractOutboundRefTag(((ob["realm"] as? JsonObject)?.get("http_client") as? JsonObject)?.get("detour")),
+                    )
+                    for (detourTag in referencedTags) {
+                        if (detourTag in profileTagMap || detourTag in builtInTags) continue
+                        val secondaryBuiltIn = profileBuiltInByTag[detourTag] ?: continue
+                        var mappedTag = detourTag
+                        if (mappedTag in usedTags) {
+                            var idx = 2
+                            while ("$mappedTag ($idx)" in usedTags) idx++
+                            mappedTag = "$mappedTag ($idx)"
+                        }
+                        usedTags.add(mappedTag)
+                        builtInTags.add(mappedTag)
+                        profileTagMap[detourTag] = mappedTag
+                        val updatedBuiltIn = LinkedHashMap<String, JsonElement>(secondaryBuiltIn)
+                        updatedBuiltIn["tag"] = JsonPrimitive(mappedTag)
+                        val builtInDetour = extractOutboundRefTag(secondaryBuiltIn["detour"])
+                        val remappedBuiltInDetour = remapOutboundRef(secondaryBuiltIn["detour"], profileTagMap)
+                        if (remappedBuiltInDetour != null) {
+                            updatedBuiltIn["detour"] = remappedBuiltInDetour
+                        } else if (
+                            builtInDetour != null &&
+                            (
+                                builtInDetour in profileGroupTags ||
+                                    (builtInDetour !in profileTagMap && builtInDetour !in builtInTags && builtInDetour !in endpointTags)
+                                )
+                        ) {
+                            updatedBuiltIn.remove("detour")
+                        }
+                        extraBuiltInOutbounds.add(JsonObject(updatedBuiltIn))
                     }
-                    usedTags.add(mappedTag)
-                    builtInTags.add(mappedTag)
-                    profileTagMap[detourTag] = mappedTag
-                    val updatedBuiltIn = LinkedHashMap<String, JsonElement>(secondaryBuiltIn)
-                    updatedBuiltIn["tag"] = JsonPrimitive(mappedTag)
-                    val builtInDetour = extractOutboundRefTag(secondaryBuiltIn["detour"])
-                    val remappedBuiltInDetour = remapOutboundRef(secondaryBuiltIn["detour"], profileTagMap)
-                    if (remappedBuiltInDetour != null) {
-                        updatedBuiltIn["detour"] = remappedBuiltInDetour
-                    } else if (
-                        builtInDetour != null &&
-                        (
-                            builtInDetour in profileGroupTags ||
-                                (builtInDetour !in profileTagMap && builtInDetour !in builtInTags && builtInDetour !in endpointTags)
-                            )
-                    ) {
-                        updatedBuiltIn.remove("detour")
-                    }
-                    extraBuiltInOutbounds.add(JsonObject(updatedBuiltIn))
                 }
             }
 
@@ -187,6 +196,33 @@ object ProfileMerger {
                         val hcMap = LinkedHashMap<String, JsonElement>(httpClientObj)
                         hcMap.remove("detour")
                         updatedMap["http_client"] = JsonObject(hcMap)
+                    }
+                }
+                // Hysteria2 outbound realm.http_client embeds DialerOptions.detour (option/hysteria2.go).
+                val realmObj = ob["realm"] as? JsonObject
+                val realmHcObj = realmObj?.get("http_client") as? JsonObject
+                if (realmObj != null && realmHcObj != null) {
+                    val realmDetourTag = extractOutboundRefTag(realmHcObj["detour"])
+                    val remappedRealmDetour = remapOutboundRef(realmHcObj["detour"], profileTagMap)
+                    if (remappedRealmDetour != null) {
+                        val hcMap = LinkedHashMap<String, JsonElement>(realmHcObj)
+                        hcMap["detour"] = remappedRealmDetour
+                        val realmMap = LinkedHashMap<String, JsonElement>(realmObj)
+                        realmMap["http_client"] = JsonObject(hcMap)
+                        updatedMap["realm"] = JsonObject(realmMap)
+                    } else if (
+                        profileIdx > 0 &&
+                        realmDetourTag != null &&
+                        (
+                            realmDetourTag in profileGroupTags ||
+                                (realmDetourTag !in profileTagMap && realmDetourTag !in builtInTags && realmDetourTag !in endpointTags)
+                            )
+                    ) {
+                        val hcMap = LinkedHashMap<String, JsonElement>(realmHcObj)
+                        hcMap.remove("detour")
+                        val realmMap = LinkedHashMap<String, JsonElement>(realmObj)
+                        realmMap["http_client"] = JsonObject(hcMap)
+                        updatedMap["realm"] = JsonObject(realmMap)
                     }
                 }
                 collectedProxyOutbounds.add(JsonObject(updatedMap))
@@ -232,7 +268,7 @@ object ProfileMerger {
                 var hadProxyNodes = false
                 for (elem in rawOldElems) {
                     val refTag = extractOutboundRefTag(elem) ?: continue
-                    if (refTag in groupTags || refTag in builtInTags || refTag in endpointTags) {
+                    if (refTag in groupTags || refTag in baseBuiltInTags || refTag in endpointTags) {
                         preservedNonNodeElems.add(elem)
                     } else {
                         hadProxyNodes = true
@@ -313,7 +349,7 @@ object ProfileMerger {
                 val remappedOutbounds = mergedOutbounds.map { ob ->
                     val obTag = (ob["tag"] as? JsonPrimitive)?.contentOrNull
                     val (updatedOb, _) = remapDetourInObject(ob, droppedRemap, listOf("http_client"), selfTag = obTag)
-                    updatedOb
+                    remapRealmHttpClientDetour(updatedOb, droppedRemap, selfTag = obTag).first
                 }
                 base["outbounds"] = JsonArray(remappedOutbounds)
                 remapBaseReferences(base, droppedRemap, remapOutboundsHttpClient = false)
@@ -720,6 +756,22 @@ object ProfileMerger {
             }
         }
         return if (tlsMap != null) JsonObject(tlsMap) to true else tlsObj to false
+    }
+
+    private fun remapRealmHttpClientDetour(
+        obj: JsonObject,
+        renameMap: Map<String, String>,
+        selfTag: String? = null,
+    ): Pair<JsonObject, Boolean> {
+        val realmObj = obj["realm"] as? JsonObject ?: return obj to false
+        val realmHc = realmObj["http_client"] as? JsonObject ?: return obj to false
+        val (updatedHc, hcChanged) = remapDetourInObject(realmHc, renameMap, selfTag = selfTag)
+        if (!hcChanged) return obj to false
+        val realmMap = LinkedHashMap<String, JsonElement>(realmObj)
+        realmMap["http_client"] = updatedHc
+        val map = LinkedHashMap<String, JsonElement>(obj)
+        map["realm"] = JsonObject(realmMap)
+        return JsonObject(map) to true
     }
 
     private fun remapDetourInObject(

@@ -281,12 +281,16 @@ class EditProfileViewModel(application: Application) : AndroidViewModel(applicat
             try {
                 var selectedProfileUpdated = false
 
-                // Fetch remote config
+                // Fetch remote config using current visible UI values so editing UA/proxy/URL
+                // and tapping Update immediately honors the user's changes.
+                val effectiveUrl = state.remoteUrl.ifBlank { profile.typed.remoteURL }
+                val effectiveUa = state.customUserAgent.trim()
+                val effectiveUseProxy = state.updateViaProxy
                 val fetchRes = HTTPClient().use {
                     it.getWithHeaders(
-                        url = profile.typed.remoteURL,
-                        customUserAgent = profile.typed.customUserAgent,
-                        useProxy = profile.typed.updateViaProxy,
+                        url = effectiveUrl,
+                        customUserAgent = effectiveUa,
+                        useProxy = effectiveUseProxy,
                     )
                 }
                 val content = fetchRes.body

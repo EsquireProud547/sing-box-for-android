@@ -347,4 +347,34 @@ class DeclarativePatcherTest {
         assertEquals("direct", ruleSets[0].jsonObject["download_detour"]!!.jsonPrimitive.content)
         assertNull(ruleSets[0].jsonObject["_delete"])
     }
+
+    @Test
+    fun `prepend and append modifiers deduplicate sing-box 1 15 multi-tag rule_set arrays`() {
+        val base = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            {
+              "route": {
+                "rule_set": [
+                  { "tag": ["geoip-cn", "geoip-priv"], "type": "remote", "url": "https://old.test/{tag}.srs" },
+                  { "tag": "geosite-ads", "type": "remote", "url": "https://old.test/ads.srs" }
+                ]
+              }
+            }
+            """.trimIndent(),
+        )
+        val patch = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            route:
+              +rule_set:
+                - tag: ["geoip-cn", "geoip-priv"]
+                  type: remote
+                  url: https://new.test/{tag}.srs
+            """.trimIndent(),
+        )
+        val merged = DeclarativePatcher.applyPatch(base, patch)
+        val ruleSets = merged["route"]!!.jsonObject["rule_set"]!!.jsonArray
+        assertEquals(2, ruleSets.size)
+        assertEquals("https://new.test/{tag}.srs", ruleSets[0].jsonObject["url"]!!.jsonPrimitive.content)
+        assertEquals("geosite-ads", ruleSets[1].jsonObject["tag"]!!.jsonPrimitive.content)
+    }
 }

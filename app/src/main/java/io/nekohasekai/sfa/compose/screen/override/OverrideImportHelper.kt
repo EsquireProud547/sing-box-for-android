@@ -64,9 +64,13 @@ internal fun detectOverrideType(sourceHint: String?, content: String): String {
     if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
         return OverrideItem.TYPE_JSON
     }
-    val jsoncStripped = YamlJsonCodec.stripJsonCommentsAndTrailingCommas(trimmed).trim()
-    if (jsoncStripped.startsWith("{") && jsoncStripped.endsWith("}")) {
-        return OverrideItem.TYPE_JSON
+    if (trimmed.startsWith("{") || trimmed.startsWith("//") || trimmed.startsWith("/*")) {
+        val jsoncStripped = runCatching {
+            YamlJsonCodec.stripJsonCommentsAndTrailingCommas(trimmed).trim()
+        }.getOrNull()
+        if (jsoncStripped != null && jsoncStripped.startsWith("{") && jsoncStripped.endsWith("}")) {
+            return OverrideItem.TYPE_JSON
+        }
     }
     if (
         trimmed.contains("function main") ||

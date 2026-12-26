@@ -1495,4 +1495,68 @@ class RuntimeTunInjectorTest {
             tun["route_exclude_address_set"]!!.jsonArray.map { it.jsonPrimitive.content },
         )
     }
+
+    @Test
+    fun `disabled tcpKeepAlive strips openconnect tcp_keep_alive_enabled and autoRedirect strips outbound realm routing_mark`() {
+        val cfg = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            {
+              "outbounds": [
+                {
+                  "type": "openconnect",
+                  "tag": "oc",
+                  "server": "oc.example.com",
+                  "server_port": 443,
+                  "tcp_keep_alive_enabled": true,
+                  "tcp_keep_alive": "5m"
+                },
+                {
+                  "type": "hysteria2",
+                  "tag": "hy2",
+                  "server": "hy2.example.com",
+                  "server_port": 443,
+                  "realm": {
+                    "server_url": "https://realm.example.com",
+                    "realm_id": "r1",
+                    "http_client": { "routing_mark": 1234 }
+                  }
+                },
+                { "type": "direct", "tag": "direct" }
+              ],
+              "route": {
+                "rules": [
+                  { "domain_suffix": "plain.test", "outbound": "direct" },
+                  { "domain_suffix": "override.test", "outbound": "direct", "override_address": "1.1.1.1" },
+                  { "domain_suffix": "frag.test", "outbound": "direct", "tls_fragment": true },
+                  { "domain_suffix": "spoof.test", "outbound": "direct", "tls_spoof": "sni" }
+                ]
+              }
+            }
+            """.trimIndent(),
+        )
+        val out = RuntimeTunInjector.inject(
+            cfg,
+            RuntimeTunParams(
+                runMode = ServiceMode.ROOT_TUN,
+                autoRedirect = true,
+                rootBypassDirect = true,
+                tcpKeepAliveMode = "disabled",
+                myUid = 10100,
+            ),
+        )
+        val outbounds = out["outbounds"]!!.jsonArray
+        val oc = outbounds[0].jsonObject
+        assertEquals("true", oc["disable_tcp_keep_alive"]!!.jsonPrimitive.content)
+        assertNull(oc["tcp_keep_alive_enabled"])
+        assertNull(oc["tcp_keep_alive"])
+
+        val hy2 = outbounds[1].jsonObject
+        assertNull(hy2["realm"]!!.jsonObject["http_client"]!!.jsonObject["routing_mark"])
+
+        val rules = out["route"]!!.jsonObject["rules"]!!.jsonArray
+        assertEquals("bypass", rules[0].jsonObject["action"]?.jsonPrimitive?.content)
+        assertNull(rules[1].jsonObject["action"])
+        assertNull(rules[2].jsonObject["action"])
+        assertNull(rules[3].jsonObject["action"])
+    }
 }

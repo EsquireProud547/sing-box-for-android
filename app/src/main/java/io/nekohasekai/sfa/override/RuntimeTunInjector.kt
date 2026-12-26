@@ -153,6 +153,24 @@ object RuntimeTunInjector {
         "fragment_fallback_delay",
     )
 
+    // Route rules carrying any of these RawRouteOptionsActionOptions fields rely on userspace
+    // handling (destination override, TLS fragment/spoof, UDP options, etc.) and must NOT be
+    // converted to kernel-level `action: "bypass"`.
+    private val NON_BYPASSABLE_RULE_KEYS = setOf(
+        "override_address",
+        "override_port",
+        "network_strategy",
+        "fallback_delay",
+        "udp_disable_domain_unmapping",
+        "udp_connect",
+        "udp_timeout",
+        "tls_fragment",
+        "tls_record_fragment",
+        "tls_fragment_fallback_delay",
+        "tls_spoof",
+        "tls_spoof_method",
+    )
+
     // Loopback (127.0.0.0/8, ::1/128) is deliberately absent: Android VpnService.Builder rejects
     // loopback routes with IllegalArgumentException("Bad address"), and loopback never enters TUN.
     private val privateIpv4Cidrs = listOf(
@@ -541,6 +559,9 @@ object RuntimeTunInjector {
             if (!action.isNullOrBlank() && action != "route") {
                 return@map elem
             }
+            if (obj.keys.any { it in NON_BYPASSABLE_RULE_KEYS }) {
+                return@map elem
+            }
             val outbound = extractOutboundRefTag(obj["outbound"])
             if (outbound != null && outbound in effectiveDirectTags) {
                 changed = true
@@ -689,6 +710,8 @@ object RuntimeTunInjector {
                     map["disable_tcp_keep_alive"] = JsonPrimitive(true)
                     map.remove("tcp_keep_alive")
                     map.remove("tcp_keep_alive_interval")
+                    // openconnect rejects tcp_keep_alive_enabled combined with disable_tcp_keep_alive.
+                    map.remove("tcp_keep_alive_enabled")
                 }
                 "power_save" -> {
                     map.remove("disable_tcp_keep_alive")
@@ -786,6 +809,26 @@ object RuntimeTunInjector {
             val (updated, changed) = stripRoutingMarksFromArray(array, nestedKeys)
             if (changed) {
                 root[section] = updated
+            }
+        }
+        // Hysteria2 outbound realm.http_client embeds DialerOptions (option/hysteria2.go).
+        val outbounds = root["outbounds"] as? JsonArray
+        if (outbounds != null) {
+            var outboundsChanged = false
+            val updatedOutbounds = outbounds.map { elem ->
+                val obj = elem as? JsonObject ?: return@map elem
+                val realmObj = obj["realm"] as? JsonObject ?: return@map elem
+                val realmHc = realmObj["http_client"] as? JsonObject ?: return@map elem
+                if (!realmHc.containsKey("routing_mark")) return@map elem
+                outboundsChanged = true
+                val realmMap = LinkedHashMap<String, JsonElement>(realmObj)
+                realmMap["http_client"] = JsonObject(realmHc.filterKeys { it != "routing_mark" })
+                val obMap = LinkedHashMap<String, JsonElement>(obj)
+                obMap["realm"] = JsonObject(realmMap)
+                JsonObject(obMap)
+            }
+            if (outboundsChanged) {
+                root["outbounds"] = JsonArray(updatedOutbounds)
             }
         }
         // DERP service mesh_with (DialerOptions) and verify_client_url (HTTPClientOptions) embed routing_mark.

@@ -99,6 +99,7 @@ class RootTunService : Service() {
     @Volatile
     private var activeLaunchGeneration = 0L
     private val serviceSessionSeq = AtomicLong(0L)
+    private val stopInProgress = AtomicBoolean(false)
     private var receiverRegistered = false
     private var lastProfileName = ""
 
@@ -252,7 +253,11 @@ class RootTunService : Service() {
         }
         startedBySelf = false
         activeLaunchGeneration = 0L
-        activeServiceStatus.value = Status.Stopped
+        // If stopService() is still finishing RootDaemonController.stop() on ServiceTransitions.scope,
+        // keep activeServiceStatus in Status.Stopping so awaitStopped() waits for actual daemon teardown.
+        if (!stopInProgress.get()) {
+            activeServiceStatus.value = Status.Stopped
+        }
         runCatching { notification.close() }
         idleModeUpdates.close()
         serviceScope.cancel()
@@ -461,28 +466,39 @@ class RootTunService : Service() {
         notification.close()
         val pendingStart = startJob
         startJob = null
-        serviceScope.launch {
-            pendingStart?.cancelAndJoin()
-            // A reload blocked in the synchronous command-client RPC holds lifecycleMutex.
-            // Send SIGTERM first so the RPC fails promptly instead of delaying stop cleanup,
-            // then run the serialized stop() under lifecycleMutex.
-            if (pendingReloads.get() > 0 && serviceSessionSeq.get() == targetSession) {
-                RootDaemonController.signalTerminateIfRunning()
-            }
-            lifecycleMutex.withLock {
-                // Guard against a newer start session overtaking this stale stop coroutine.
-                if (serviceSessionSeq.get() != targetSession || status.value != Status.Stopping) return@withLock
-                val expectedGen = activeLaunchGeneration.takeIf { it > 0L }
-                RootDaemonController.stop(expectedGeneration = expectedGen)
-                Settings.startedByUser = false
-                Settings.dataStore.flush()
-                withContext(Dispatchers.Main) {
-                    if (serviceSessionSeq.get() != targetSession) return@withContext
-                    startedBySelf = false
-                    activeLaunchGeneration = 0L
-                    notification.close()
-                    setServiceStatus(Status.Stopped)
-                    stopSelf()
+        stopInProgress.set(true)
+        // Run teardown on Application-lived ServiceTransitions.scope so Android calling onDestroy()
+        // mid-stop (which cancels serviceScope) cannot abort RootDaemonController.stop() and leak
+        // an orphaned root daemon.
+        ServiceTransitions.scope.launch {
+            try {
+                pendingStart?.cancelAndJoin()
+                // A reload blocked in the synchronous command-client RPC holds lifecycleMutex.
+                // Send SIGTERM first so the RPC fails promptly instead of delaying stop cleanup,
+                // then run the serialized stop() under lifecycleMutex.
+                if (pendingReloads.get() > 0 && serviceSessionSeq.get() == targetSession) {
+                    RootDaemonController.signalTerminateIfRunning()
+                }
+                lifecycleMutex.withLock {
+                    // Guard against a newer start session overtaking this stale stop coroutine.
+                    if (serviceSessionSeq.get() != targetSession || status.value != Status.Stopping) return@withLock
+                    val expectedGen = activeLaunchGeneration.takeIf { it > 0L }
+                    RootDaemonController.stop(expectedGeneration = expectedGen)
+                    Settings.startedByUser = false
+                    Settings.dataStore.flush()
+                    withContext(Dispatchers.Main) {
+                        if (serviceSessionSeq.get() != targetSession) return@withContext
+                        startedBySelf = false
+                        activeLaunchGeneration = 0L
+                        runCatching { notification.close() }
+                        setServiceStatus(Status.Stopped)
+                        stopSelf()
+                    }
+                }
+            } finally {
+                stopInProgress.set(false)
+                if (serviceSessionSeq.get() == targetSession && activeServiceStatus.value == Status.Stopping) {
+                    activeServiceStatus.value = Status.Stopped
                 }
             }
         }

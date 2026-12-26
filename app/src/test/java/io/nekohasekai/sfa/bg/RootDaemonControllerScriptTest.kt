@@ -257,7 +257,7 @@ class RootDaemonControllerScriptTest {
         val tempDir = Files.createTempDirectory("narabox-cleanup-sh-").toFile()
         try {
             val rulesFile = File(tempDir, "root-tun-dns.rules").apply {
-                writeText("inet 8999 2022 172.19.0.2/32\ninet_goto 8998 9000 0x4000000 1.1.1.1/32\n")
+                writeText("inet 8999 2022 172.19.0.2/32\ninet_goto 8998 9010 0x4000000 1.1.1.1/32\ninet_nop 9000\n")
             }
             val legacyRules = File(tempDir, "legacy.rules")
             val legacyPrio = File(tempDir, "legacy.prio")
@@ -305,7 +305,12 @@ class RootDaemonControllerScriptTest {
             assertFalse(rulesFile.exists())
             val loggedIp = ipLog.readText()
             assertTrue(loggedIp.contains("rule del prio 8999 table 2022 to 172.19.0.2/32"))
-            assertTrue(loggedIp.contains("rule del prio 8998 fwmark 0x4000000/0x4000000 to 1.1.1.1/32 goto 9000"))
+            assertTrue(loggedIp.contains("rule del prio 8998 fwmark 0x4000000/0x4000000 to 1.1.1.1/32 goto 9010"))
+            assertTrue(loggedIp.contains("rule del prio 9000 nop"))
+            assertTrue(loggedIp.contains("rule del prio 9000"))
+            assertTrue(loggedIp.contains("rule del prio 9010"))
+            assertTrue(loggedIp.contains("-6 rule del prio 9000"))
+            assertTrue(loggedIp.contains("-6 rule del prio 9010"))
 
             // Simulate xtables lock (exit 4): script must return non-zero instead of 0.
             ipt.writeText("#!/bin/sh\nexit 4\n")
@@ -313,6 +318,51 @@ class RootDaemonControllerScriptTest {
                 environment()["PATH"] = "${tempDir.absolutePath}:${System.getenv("PATH")}"
             }.start()
             assertEquals(1, pbLock.waitFor())
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `buildResidualCleanupScript and shared dirty marker handle custom iproute2_rule_index`() {
+        val tempDir = Files.createTempDirectory("narabox-rule-index-").toFile()
+        try {
+            val cfgFile = File(tempDir, "runtime-root.json").apply {
+                writeText(
+                    """
+                    {
+                      "inbounds": [
+                        { "type": "tun", "iproute2_table_index": 2099, "iproute2_rule_index": 9100 }
+                      ]
+                    }
+                    """.trimIndent(),
+                )
+            }
+            val tables = RootDaemonController.extractConfiguredRouteTables(cfgFile)
+            val ruleIndexes = RootDaemonController.extractConfiguredRuleIndexes(cfgFile)
+            assertEquals(setOf(2099), tables)
+            assertEquals(setOf(9100), ruleIndexes)
+
+            val markerFile = File(tempDir, "root-tun.shared-dirty").apply {
+                writeText(RootDaemonController.formatSharedDirtyMarker(tables, ruleIndexes))
+            }
+            assertEquals("2099,rule:9100", markerFile.readText())
+            assertEquals(setOf(2099), RootDaemonController.parseSharedDirtyTables(markerFile))
+            assertEquals(setOf(9100), RootDaemonController.parseSharedDirtyRuleIndexes(markerFile))
+
+            val script = RootDaemonController.buildResidualCleanupScript(
+                rulesFilePath = "/data/user/0/io.narabox.android/files/root-tun/root-tun-dns.rules",
+                legacyRulesFilePath = "/data/user/0/io.narabox.android/files/root-tun-dns.rules",
+                legacyPrioFilePath = "/data/user/0/io.narabox.android/files/root-tun-dns.prio",
+                includeSharedSingTun = true,
+                extraRouteTables = tables,
+                extraRuleIndexes = ruleIndexes,
+            )
+            assertTrue(script.contains("p=9000"))
+            assertTrue(script.contains("p=9100"))
+            assertTrue(script.contains("-le 9110"))
+            assertTrue(script.contains("inet_nop)"))
+            assertTrue(script.contains("inet6_nop)"))
         } finally {
             tempDir.deleteRecursively()
         }

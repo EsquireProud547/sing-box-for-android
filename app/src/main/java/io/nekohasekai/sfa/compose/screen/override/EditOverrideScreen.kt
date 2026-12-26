@@ -111,6 +111,7 @@ import java.io.File
 class EditOverrideEditorViewModel : ViewModel() {
     var codeText: String = ""
     var initialized: Boolean = false
+    internal var pendingDraft: OverrideDraft? = null
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -146,7 +147,10 @@ fun EditOverrideScreen(
     var isActiveComposition by remember { mutableStateOf(true) }
 
     LaunchedEffect(overrideId) {
-        val draft = if (!editorState.initialized && overrideId <= 0) OverrideDraftStore.consume() else null
+        if (!editorState.initialized && overrideId <= 0 && editorState.pendingDraft == null) {
+            editorState.pendingDraft = OverrideDraftStore.consume()
+        }
+        val draft = if (!editorState.initialized && overrideId <= 0) editorState.pendingDraft else null
         val (loadedItem, loadedContent, loadedProfiles) = withContext(Dispatchers.IO) {
             val profs = ProfileManager.list()
             if (overrideId > 0) {
@@ -176,6 +180,7 @@ fun EditOverrideScreen(
                 remoteUrl = draft.remoteUrl
             }
             editorState.codeText = loadedContent
+            editorState.pendingDraft = null
             editorState.initialized = true
             initialized = true
             editorRef?.setSyntax(syntaxForType(type))

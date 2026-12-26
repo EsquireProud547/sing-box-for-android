@@ -4,6 +4,7 @@ import androidx.room.Room
 import io.nekohasekai.sfa.Application
 import io.nekohasekai.sfa.bg.UpdateProfileWork
 import io.nekohasekai.sfa.constant.Path
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.GlobalScope
 import kotlinx.coroutines.launch
@@ -76,7 +77,12 @@ object ProfileManager {
     suspend fun delete(profile: Profile): Int {
         try {
             val res = instance.profileDao().delete(profile)
-            runCatching { OverrideManager.deleteByScopeProfileIds(listOf(profile.id)) }
+            try {
+                OverrideManager.deleteByScopeProfileIds(listOf(profile.id))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+            }
             return res
         } finally {
             onProfilesChanged()
@@ -86,7 +92,12 @@ object ProfileManager {
     suspend fun delete(profiles: List<Profile>): Int {
         try {
             val res = instance.profileDao().delete(profiles)
-            runCatching { OverrideManager.deleteByScopeProfileIds(profiles.map { it.id }) }
+            try {
+                OverrideManager.deleteByScopeProfileIds(profiles.map { it.id })
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+            }
             return res
         } finally {
             onProfilesChanged()

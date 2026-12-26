@@ -90,4 +90,15 @@ class HTTPClientTest {
             }
         }
     }
+
+    @Test
+    fun `getWithHeaders rejects unsupported URL scheme even when useProxy is false`() {
+        HTTPClient().use { client ->
+            try {
+                client.getWithHeaders("file:///etc/passwd", customUserAgent = "test-ua", useProxy = false)
+                fail("Expected scheme rejection on default non-proxy path")
+            } catch (_: IllegalArgumentException) {
+            }
+        }
+    }
 }

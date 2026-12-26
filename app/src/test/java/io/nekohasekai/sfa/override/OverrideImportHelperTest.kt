@@ -79,6 +79,35 @@ class OverrideImportHelperTest {
     }
 
     @Test
+    fun `detectOverrideType does not throw on JS or YAML containing unterminated block-comment token`() {
+        assertEquals(
+            OverrideItem.TYPE_JS,
+            detectOverrideType(
+                "https://example.com/override",
+                "function main(config) { const glob = 'https://example.com/*'; return config; }",
+            ),
+        )
+        assertEquals(
+            OverrideItem.TYPE_JS,
+            detectOverrideType(null, "const re = /https?:\\/\\/*/;"),
+        )
+        assertEquals(
+            OverrideItem.TYPE_YAML,
+            detectOverrideType(
+                null,
+                """
+                path: /api/*
+                outbound: direct
+                """.trimIndent(),
+            ),
+        )
+        assertEquals(
+            OverrideItem.TYPE_JS,
+            detectOverrideType(null, "/* unterminated comment\nfunction main(c) { return c; }"),
+        )
+    }
+
+    @Test
     fun `extractOverrideNameFromFileName strips known extensions`() {
         assertEquals("my-patch", extractOverrideNameFromFileName("my-patch.yaml"))
         assertEquals("script", extractOverrideNameFromFileName("/storage/emulated/0/Download/script.js"))

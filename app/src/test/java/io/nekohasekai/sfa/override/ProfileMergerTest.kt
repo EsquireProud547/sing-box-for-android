@@ -4,6 +4,7 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -758,5 +759,51 @@ class ProfileMergerTest {
         val direct = merged2["outbounds"]!!.jsonArray.first { it.jsonObject["tag"]!!.jsonPrimitive.content == "direct" }.jsonObject
         assertTrue(direct["detour"]?.jsonPrimitive?.content != "direct")
         assertTrue(merged["route"]!!.jsonObject["final"]!!.jsonPrimitive.content != "block")
+    }
+
+    @Test
+    fun `merge keeps base selector proxy nodes when secondary built-in shares original base proxy tag and remaps realm http_client`() {
+        val p1 = """
+            {
+              "outbounds": [
+                { "type": "selector", "tag": "proxy", "outbounds": ["my-direct"] },
+                { "type": "socks", "tag": "my-direct", "server": "1.1.1.1", "server_port": 1080 },
+                { "type": "direct", "tag": "direct" }
+              ]
+            }
+        """.trimIndent()
+        val p2 = """
+            {
+              "outbounds": [
+                { "type": "direct", "tag": "my-direct", "bind_interface": "eth1" },
+                { "type": "direct", "tag": "direct-hc", "bind_interface": "eth2" },
+                { "type": "socks", "tag": "node2", "server": "2.2.2.2", "server_port": 1080, "detour": "my-direct" },
+                {
+                  "type": "hysteria2",
+                  "tag": "hy2",
+                  "server": "3.3.3.3",
+                  "server_port": 443,
+                  "realm": { "server_url": "https://r.test", "realm_id": "id", "http_client": { "detour": "direct-hc" } }
+                }
+              ]
+            }
+        """.trimIndent()
+        val merged = YamlJsonCodec.parseConfigToJsonObject(
+            ProfileMerger.merge(listOf("S1" to p1, "S2" to p2), addPrefix = true, deduplicate = false),
+        )
+        val outbounds = merged["outbounds"]!!.jsonArray
+        val proxyGroup = outbounds.first { it.jsonObject["tag"]!!.jsonPrimitive.content == "proxy" }.jsonObject
+        val members = proxyGroup["outbounds"]!!.jsonArray.map { it.jsonPrimitive.content }
+        assertTrue("[S1] my-direct" in members)
+        assertTrue("[S2] node2" in members)
+        assertTrue("[S2] hy2" in members)
+        assertFalse("my-direct" in members)
+
+        val hy2 = outbounds.first { it.jsonObject["tag"]!!.jsonPrimitive.content == "[S2] hy2" }.jsonObject
+        assertEquals(
+            "direct-hc",
+            hy2["realm"]!!.jsonObject["http_client"]!!.jsonObject["detour"]!!.jsonPrimitive.content,
+        )
+        assertTrue(outbounds.any { it.jsonObject["tag"]!!.jsonPrimitive.content == "direct-hc" })
     }
 }

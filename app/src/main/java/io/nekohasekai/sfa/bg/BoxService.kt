@@ -258,18 +258,28 @@ class BoxService(private val service: Service, private val platformInterface: Pl
             }
 
             val content = compileForVpnOrNormal(profile.id, rawContent)
+            if (status.value != Status.Starting) return
 
             lastProfileName = profile.name
             withContext(Dispatchers.Main) {
-                notification.show(lastProfileName, R.string.status_starting)
+                if (status.value == Status.Starting) {
+                    notification.show(lastProfileName, R.string.status_starting)
+                }
             }
+            if (status.value != Status.Starting) return
 
+            val server = synchronized(commandServerLock) { commandServer } ?: return
             DefaultNetworkMonitor.start()
 
-            val server = commandServer ?: return
             try {
                 server.startOrReloadService(content, overrideOptions())
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
+                if (status.value == Status.Stopping || status.value == Status.Stopped) {
+                    DefaultNetworkMonitor.stop()
+                    return
+                }
                 stopAndAlert(Alert.CreateService, e.message)
                 return
             }

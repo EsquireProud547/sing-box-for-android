@@ -1,6 +1,7 @@
 package io.nekohasekai.sfa.override
 
 import io.nekohasekai.sfa.database.OverrideItem
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.JsonObject
 
 data class OverrideEntry(
@@ -95,7 +96,14 @@ object ConfigCompiler {
         }
 
         val validationErr = validator?.let { check ->
-            runCatching { check(compiledJson) }.exceptionOrNull()?.message
+            try {
+                check(compiledJson)
+                null
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                e.message ?: e.toString()
+            }
         }
 
         return CompileResult(
