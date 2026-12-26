@@ -115,12 +115,20 @@ object Settings {
     var tunIpv6Enabled by dataStore.boolean(SettingsKey.TUN_IPV6_ENABLED) { true }
     var tunStrictRoute by dataStore.boolean(SettingsKey.TUN_STRICT_ROUTE) { false }
     var tunBypassPrivateNetwork by dataStore.boolean(SettingsKey.TUN_BYPASS_PRIVATE_NETWORK) { false }
+    var tunDnsMode by dataStore.string(SettingsKey.TUN_DNS_MODE) { "" }
+    var tunDnsAddresses by dataStore.stringSet(SettingsKey.TUN_DNS_ADDRESSES) { emptySet() }
+    var tunRouteAddresses by dataStore.stringSet(SettingsKey.TUN_ROUTE_ADDRESSES) { emptySet() }
+    var tunRouteExcludeAddresses by dataStore.stringSet(SettingsKey.TUN_ROUTE_EXCLUDE_ADDRESSES) { emptySet() }
     var tunAutoRedirect by dataStore.boolean(SettingsKey.TUN_AUTO_REDIRECT) { true }
     var tunRootBypassDirect by dataStore.boolean(SettingsKey.TUN_ROOT_BYPASS_DIRECT) { false }
     var tunMultiQueue by dataStore.boolean(SettingsKey.TUN_MULTI_QUEUE) { false }
     var tunOverrideAndroidVpn by dataStore.boolean(SettingsKey.TUN_OVERRIDE_ANDROID_VPN) { false }
+    var tunRootProcessPolicy by dataStore.string(SettingsKey.TUN_ROOT_PROCESS_POLICY) { "include" }
+    var tunInterfaceFilterMode by dataStore.string(SettingsKey.TUN_INTERFACE_FILTER_MODE) { "" }
     var tunSharedInterfaces by dataStore.stringSet(SettingsKey.TUN_SHARED_INTERFACES) { emptySet() }
+    var tunExcludeInterfaces by dataStore.stringSet(SettingsKey.TUN_EXCLUDE_INTERFACES) { emptySet() }
     var tunBypassRuleSetTags by dataStore.stringSet(SettingsKey.TUN_BYPASS_RULE_SET_TAGS) { emptySet() }
+    var tunRouteRuleSetTags by dataStore.stringSet(SettingsKey.TUN_ROUTE_RULE_SET_TAGS) { emptySet() }
     var disableAllOverrides by dataStore.boolean(SettingsKey.DISABLE_ALL_OVERRIDES) { false }
     var customUserAgent by dataStore.string(SettingsKey.CUSTOM_USER_AGENT) { "" }
     var rootBootScriptEnabled by dataStore.boolean(SettingsKey.ROOT_BOOT_SCRIPT_ENABLED) { false }

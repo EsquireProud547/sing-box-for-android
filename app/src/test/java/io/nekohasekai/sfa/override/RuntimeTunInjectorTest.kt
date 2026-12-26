@@ -1559,4 +1559,164 @@ class RuntimeTunInjectorTest {
         assertNull(rules[2].jsonObject["action"])
         assertNull(rules[3].jsonObject["action"])
     }
+
+    @Test
+    fun `NORMAL mode strips tun inbound and injects local mixed inbound only when needed`() {
+        val tunOnly = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            {
+              "inbounds": [
+                { "type": "tun", "tag": "tun-in", "address": ["172.19.0.1/30"] }
+              ]
+            }
+            """.trimIndent(),
+        )
+        val out = RuntimeTunInjector.inject(tunOnly, RuntimeTunParams(runMode = ServiceMode.NORMAL))
+        val inbounds = out["inbounds"]!!.jsonArray
+        assertEquals(1, inbounds.size)
+        val mixed = inbounds[0].jsonObject
+        assertEquals("mixed", mixed["type"]!!.jsonPrimitive.content)
+        assertEquals("127.0.0.1", mixed["listen"]!!.jsonPrimitive.content)
+        assertEquals(2080, mixed["listen_port"]!!.jsonPrimitive.int)
+
+        val withExistingProxy = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            {
+              "inbounds": [
+                { "type": "tun", "tag": "tun-in", "address": ["172.19.0.1/30"] },
+                { "type": "socks", "tag": "socks-in", "listen": "127.0.0.1", "listen_port": 1080 }
+              ]
+            }
+            """.trimIndent(),
+        )
+        val outExisting = RuntimeTunInjector.inject(withExistingProxy, RuntimeTunParams(runMode = ServiceMode.NORMAL))
+        val keptInbounds = outExisting["inbounds"]!!.jsonArray
+        assertEquals(1, keptInbounds.size)
+        assertEquals("socks", keptInbounds[0].jsonObject["type"]!!.jsonPrimitive.content)
+        assertTrue(RuntimeConfigHelper.hasLocalProxyInbound("""{"inbounds":[{"type":"socks","listen_port":1080}]}"""))
+        assertFalse(RuntimeConfigHelper.hasLocalProxyInbound("""{"inbounds":[{"type":"tun","tag":"tun-in"}]}"""))
+    }
+
+    @Test
+    fun `TUN dns_mode, custom dns_address, and custom route CIDRs are injected and filtered for IPv6`() {
+        val params = RuntimeTunParams(
+            runMode = ServiceMode.VPN,
+            ipv6Enabled = false,
+            dnsMode = "hijack",
+            dnsAddresses = listOf("1.1.1.1", "2606:4700:4700::1111", "127.0.0.1", "not-an-ip"),
+            routeAddresses = listOf("0.0.0.0/0", "2000::/3", "bad-cidr"),
+            routeExcludeAddresses = listOf("100.64.0.0/10", "fd00::/8", "127.0.0.0/8"),
+        )
+        assertTrue(params.hasNonDefaultTuning())
+        val out = RuntimeTunInjector.inject(baseConfig, params)
+        val tun = out["inbounds"]!!.jsonArray[0].jsonObject
+        assertEquals("hijack", tun["dns_mode"]!!.jsonPrimitive.content)
+        assertEquals(listOf("1.1.1.1"), tun["dns_address"]!!.jsonArray.map { it.jsonPrimitive.content })
+        assertEquals(listOf("0.0.0.0/0"), tun["route_address"]!!.jsonArray.map { it.jsonPrimitive.content })
+        assertEquals(listOf("100.64.0.0/10"), tun["route_exclude_address"]!!.jsonArray.map { it.jsonPrimitive.content })
+
+        assertTrue(RuntimeTunInjector.isValidIpAddress("1.1.1.1"))
+        assertTrue(RuntimeTunInjector.isValidIpAddress("2606:4700:4700::1111"))
+        assertFalse(RuntimeTunInjector.isValidIpAddress("1.1.1.1/32"))
+        assertFalse(RuntimeTunInjector.isValidIpAddress("example.com"))
+        assertTrue(RuntimeTunInjector.isValidCidr("100.64.0.0/10"))
+        assertTrue(RuntimeTunInjector.isValidCidr("fd00::/8"))
+        assertFalse(RuntimeTunInjector.isValidCidr("100.64.0.0/33"))
+        assertFalse(RuntimeTunInjector.isValidCidr("100.64.0.1"))
+    }
+
+    @Test
+    fun `ROOT_TUN rootProcessPolicy handles default, exclude, and empty whitelist safeguard`() {
+        // Empty whitelist with default policy must exclude all UIDs instead of proxying everything.
+        val emptyWhitelist = RuntimeTunInjector.inject(
+            baseConfig,
+            RuntimeTunParams(
+                runMode = ServiceMode.ROOT_TUN,
+                perAppEnabled = true,
+                perAppMode = RuntimeTunParams.PER_APP_INCLUDE,
+                resolvedUids = emptyList(),
+                rootProcessPolicy = RuntimeTunParams.ROOT_POLICY_DEFAULT,
+                myUid = 10999,
+            ),
+        )
+        val tunEmpty = emptyWhitelist["inbounds"]!!.jsonArray[0].jsonObject
+        assertNull(tunEmpty["include_uid"])
+        assertEquals(
+            listOf(RuntimeTunParams.ALL_UID_EXCLUDE_RANGE),
+            tunEmpty["exclude_uid_range"]!!.jsonArray.map { it.jsonPrimitive.content },
+        )
+
+        // Exclude root policy in blacklist mode adds UID 0 to exclude_uid.
+        val excludeRootBlacklist = RuntimeTunInjector.inject(
+            baseConfig,
+            RuntimeTunParams(
+                runMode = ServiceMode.ROOT_TUN,
+                perAppEnabled = true,
+                perAppMode = RuntimeTunParams.PER_APP_EXCLUDE,
+                resolvedUids = listOf(10200),
+                rootProcessPolicy = RuntimeTunParams.ROOT_POLICY_EXCLUDE,
+                myUid = 10999,
+            ),
+        )
+        val tunExcludeBl = excludeRootBlacklist["inbounds"]!!.jsonArray[0].jsonObject
+        assertEquals(listOf(0, 10200, 10999), tunExcludeBl["exclude_uid"]!!.jsonArray.map { it.jsonPrimitive.int })
+
+        // Exclude root policy in whitelist mode keeps selected apps and excludes UID 0 + myUid.
+        val excludeRootWhitelist = RuntimeTunInjector.inject(
+            baseConfig,
+            RuntimeTunParams(
+                runMode = ServiceMode.ROOT_TUN,
+                perAppEnabled = true,
+                perAppMode = RuntimeTunParams.PER_APP_INCLUDE,
+                resolvedUids = listOf(0, 10200),
+                rootProcessPolicy = RuntimeTunParams.ROOT_POLICY_EXCLUDE,
+                myUid = 10999,
+            ),
+        )
+        val tunExcludeWl = excludeRootWhitelist["inbounds"]!!.jsonArray[0].jsonObject
+        assertEquals(listOf(10200), tunExcludeWl["include_uid"]!!.jsonArray.map { it.jsonPrimitive.int })
+        assertEquals(listOf(0, 10999), tunExcludeWl["exclude_uid"]!!.jsonArray.map { it.jsonPrimitive.int })
+    }
+
+    @Test
+    fun `ROOT_TUN interface exclude mode and route_address_set with multi-tag rule_set discovery`() {
+        val cfg = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            {
+              "inbounds": [
+                {
+                  "type": "tun",
+                  "tag": "tun-in",
+                  "address": ["172.19.0.1/30"],
+                  "include_interface": ["wlan0"]
+                }
+              ],
+              "route": {
+                "rule_set": [
+                  { "tag": "geoip-cn", "type": "local", "format": "binary", "path": "cn.srs" },
+                  { "tag": ["geoip-us", "geoip-jp"], "type": "local", "format": "binary", "path": "intl.srs" }
+                ]
+              }
+            }
+            """.trimIndent(),
+        )
+        assertEquals(listOf("geoip-cn", "geoip-jp", "geoip-us"), RuntimeConfigHelper.extractRuleSetTagsFromConfig(cfg))
+
+        val out = RuntimeTunInjector.inject(
+            cfg,
+            RuntimeTunParams(
+                runMode = ServiceMode.ROOT_TUN,
+                interfaceFilterMode = RuntimeTunParams.IFACE_FILTER_EXCLUDE,
+                excludeInterfaces = listOf("rndis0", "wlan2"),
+                routeRuleSetTags = listOf("geoip-us", "missing"),
+                bypassRuleSetTags = listOf("geoip-cn"),
+                myUid = 10999,
+            ),
+        )
+        val tun = out["inbounds"]!!.jsonArray[0].jsonObject
+        assertNull(tun["include_interface"])
+        assertEquals(listOf("rndis0", "wlan2"), tun["exclude_interface"]!!.jsonArray.map { it.jsonPrimitive.content })
+        assertEquals(listOf("geoip-us"), tun["route_address_set"]!!.jsonArray.map { it.jsonPrimitive.content })
+        assertEquals(listOf("geoip-cn"), tun["route_exclude_address_set"]!!.jsonArray.map { it.jsonPrimitive.content })
+    }
 }

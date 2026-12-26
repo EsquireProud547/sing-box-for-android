@@ -17,20 +17,27 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.ClickableText
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.BatteryChargingFull
+import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
@@ -49,6 +56,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -58,6 +66,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withStyle
@@ -76,7 +85,12 @@ import io.nekohasekai.sfa.compose.topbar.OverrideTopBar
 import io.nekohasekai.sfa.constant.ServiceMode
 import io.nekohasekai.sfa.constant.Status
 import io.nekohasekai.sfa.database.Settings
+import io.nekohasekai.sfa.ktx.clipboardText
 import io.nekohasekai.sfa.ktx.launchCustomTab
+import io.nekohasekai.sfa.override.EffectivePreviewResult
+import io.nekohasekai.sfa.override.RuntimeConfigHelper
+import io.nekohasekai.sfa.override.RuntimeTunInjector
+import io.nekohasekai.sfa.override.RuntimeTunParams
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -89,21 +103,8 @@ fun ServiceSettingsScreen(
     navController: NavController,
     serviceStatus: Status = Status.Stopped,
 ) {
-    OverrideTopBar {
-        TopAppBar(
-            title = { Text(stringResource(R.string.service)) },
-            navigationIcon = {
-                IconButton(onClick = { navController.navigateUp() }) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = stringResource(R.string.content_description_back),
-                    )
-                }
-            },
-        )
-    }
-
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var isBatteryOptimizationIgnored by remember { mutableStateOf(false) }
     var allowBypass by remember { mutableStateOf(Settings.allowBypass) }
     var runMode by remember { mutableStateOf(Settings.runMode) }
@@ -119,20 +120,106 @@ fun ServiceSettingsScreen(
     var tunIpv6 by remember { mutableStateOf(Settings.tunIpv6Enabled) }
     var tunStrictRoute by remember { mutableStateOf(Settings.tunStrictRoute) }
     var tunBypassPrivate by remember { mutableStateOf(Settings.tunBypassPrivateNetwork) }
+    var tunDnsMode by remember { mutableStateOf(Settings.tunDnsMode) }
+    var tunDnsAddresses by remember { mutableStateOf(Settings.tunDnsAddresses.sorted().joinToString(", ")) }
+    var tunRouteExcludeAddresses by remember { mutableStateOf(Settings.tunRouteExcludeAddresses.sorted().joinToString(", ")) }
+    var tunRouteAddresses by remember { mutableStateOf(Settings.tunRouteAddresses.sorted().joinToString(", ")) }
     var tunAutoRedirect by remember { mutableStateOf(Settings.tunAutoRedirect) }
     var tunRootBypassDirect by remember { mutableStateOf(Settings.tunRootBypassDirect) }
     var tunMultiQueue by remember { mutableStateOf(Settings.tunMultiQueue) }
     var tunOverrideVpn by remember { mutableStateOf(Settings.tunOverrideAndroidVpn) }
-    var tunSharedInterfaces by remember { mutableStateOf(Settings.tunSharedInterfaces.joinToString(", ")) }
-    var tunBypassRuleSets by remember { mutableStateOf(Settings.tunBypassRuleSetTags.joinToString(", ")) }
+    var tunRootProcessPolicy by remember { mutableStateOf(Settings.tunRootProcessPolicy) }
+    var tunInterfaceFilterMode by remember {
+        mutableStateOf(
+            when (val saved = Settings.tunInterfaceFilterMode) {
+                RuntimeTunParams.IFACE_FILTER_ALL,
+                RuntimeTunParams.IFACE_FILTER_INCLUDE,
+                RuntimeTunParams.IFACE_FILTER_EXCLUDE,
+                -> saved
+                else -> if (Settings.tunSharedInterfaces.isNotEmpty()) {
+                    RuntimeTunParams.IFACE_FILTER_INCLUDE
+                } else {
+                    RuntimeTunParams.IFACE_FILTER_ALL
+                }
+            },
+        )
+    }
+    var tunSharedInterfaces by remember { mutableStateOf(Settings.tunSharedInterfaces.sorted().joinToString(", ")) }
+    var tunExcludeInterfaces by remember { mutableStateOf(Settings.tunExcludeInterfaces.sorted().joinToString(", ")) }
+    var tunBypassRuleSets by remember { mutableStateOf(Settings.tunBypassRuleSetTags.sorted().joinToString(", ")) }
+    var tunRouteRuleSets by remember { mutableStateOf(Settings.tunRouteRuleSetTags.sorted().joinToString(", ")) }
     var rootBootScript by remember { mutableStateOf(Settings.rootBootScriptEnabled) }
     val isSyncingBootScript by RootDaemonController.isSyncingBootScript.collectAsState()
 
     var showStackDialog by remember { mutableStateOf(false) }
     var showMtuDialog by remember { mutableStateOf(false) }
-    var showSharedIfacesDialog by remember { mutableStateOf(false) }
+    var showDnsModeDialog by remember { mutableStateOf(false) }
+    var showDnsAddressesDialog by remember { mutableStateOf(false) }
+    var showRouteExcludeDialog by remember { mutableStateOf(false) }
+    var showRouteIncludeDialog by remember { mutableStateOf(false) }
+    var showRootPolicyDialog by remember { mutableStateOf(false) }
+    var showInterfaceFilterDialog by remember { mutableStateOf(false) }
     var showBypassRuleSetsDialog by remember { mutableStateOf(false) }
+    var showRouteRuleSetsDialog by remember { mutableStateOf(false) }
+    var showEffectiveConfigDialog by remember { mutableStateOf(false) }
+    var effectiveConfigLoading by remember { mutableStateOf(false) }
+    var effectivePreview by remember { mutableStateOf<EffectivePreviewResult?>(null) }
+
+    var detectedInterfaces by remember { mutableStateOf<List<String>>(emptyList()) }
+    var detectedRuleSets by remember { mutableStateOf<List<String>>(emptyList()) }
     val isSwitchingMode by ServiceTransitions.isSwitchingMode.collectAsState()
+
+    fun openEffectiveConfigPreview() {
+        showEffectiveConfigDialog = true
+        effectiveConfigLoading = true
+        effectivePreview = null
+        val appContext = context.applicationContext
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                RuntimeConfigHelper.compileEffectivePreview(appContext)
+            }
+            effectivePreview = result
+            effectiveConfigLoading = false
+        }
+    }
+
+    OverrideTopBar {
+        TopAppBar(
+            title = { Text(stringResource(R.string.service)) },
+            navigationIcon = {
+                IconButton(onClick = { navController.navigateUp() }) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = stringResource(R.string.content_description_back),
+                    )
+                }
+            },
+            actions = {
+                IconButton(onClick = { openEffectiveConfigPreview() }) {
+                    Icon(
+                        imageVector = Icons.Outlined.Code,
+                        contentDescription = stringResource(R.string.service_effective_config),
+                    )
+                }
+            },
+        )
+    }
+
+    LaunchedEffect(showInterfaceFilterDialog) {
+        if (showInterfaceFilterDialog) {
+            detectedInterfaces = withContext(Dispatchers.IO) {
+                RuntimeConfigHelper.discoverNetworkInterfaces()
+            }
+        }
+    }
+
+    LaunchedEffect(showBypassRuleSetsDialog, showRouteRuleSetsDialog) {
+        if (showBypassRuleSetsDialog || showRouteRuleSetsDialog) {
+            detectedRuleSets = withContext(Dispatchers.IO) {
+                RuntimeConfigHelper.discoverActiveProfileRuleSetTags()
+            }
+        }
+    }
 
     LaunchedEffect(isSwitchingMode) {
         if (!isSwitchingMode) {
@@ -363,6 +450,18 @@ fun ServiceSettingsScreen(
                     modifier = Modifier.clickable(enabled = !isSwitchingMode) { switchRunMode(ServiceMode.ROOT_TUN) },
                     colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                 )
+                ListItem(
+                    headlineContent = { Text(stringResource(R.string.run_mode_normal)) },
+                    supportingContent = { Text(stringResource(R.string.run_mode_normal_desc)) },
+                    leadingContent = {
+                        RadioButton(
+                            selected = runMode == ServiceMode.NORMAL,
+                            onClick = null,
+                        )
+                    },
+                    modifier = Modifier.clickable(enabled = !isSwitchingMode) { switchRunMode(ServiceMode.NORMAL) },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                )
             }
         }
 
@@ -383,79 +482,122 @@ fun ServiceSettingsScreen(
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
         ) {
             Column {
-                ListItem(
-                    headlineContent = { Text(stringResource(R.string.tun_stack)) },
-                    supportingContent = {
-                        Text(
-                            when (tunStack) {
-                                "go" -> stringResource(R.string.tun_stack_go)
-                                "system" -> stringResource(R.string.tun_stack_system)
-                                else -> stringResource(R.string.tun_stack_auto)
+                if (runMode != ServiceMode.NORMAL) {
+                    ListItem(
+                        headlineContent = { Text(stringResource(R.string.tun_stack)) },
+                        supportingContent = {
+                            Text(
+                                when (tunStack) {
+                                    "go" -> stringResource(R.string.tun_stack_go)
+                                    "system" -> stringResource(R.string.tun_stack_system)
+                                    else -> stringResource(R.string.tun_stack_auto)
+                                },
+                            )
+                        },
+                        modifier = Modifier.clickable { showStackDialog = true },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    )
+                    ListItem(
+                        headlineContent = { Text(stringResource(R.string.tun_mtu)) },
+                        supportingContent = {
+                            Text(if (tunMtu > 0) tunMtu.toString() else stringResource(R.string.tun_mtu_auto))
+                        },
+                        modifier = Modifier.clickable { showMtuDialog = true },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    )
+                    ListItem(
+                        headlineContent = { Text(stringResource(R.string.tun_ipv6)) },
+                        supportingContent = { Text(stringResource(R.string.tun_ipv6_desc)) },
+                        trailingContent = {
+                            Switch(
+                                checked = tunIpv6,
+                                onCheckedChange = { checked ->
+                                    tunIpv6 = checked
+                                    ServiceTransitions.scope.launch {
+                                        Settings.tunIpv6Enabled = checked
+                                        withContext(Dispatchers.Main) { notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload) }
+                                    }
+                                },
+                            )
+                        },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    )
+                    ListItem(
+                        headlineContent = { Text(stringResource(R.string.tun_strict_route)) },
+                        supportingContent = { Text(stringResource(R.string.tun_strict_route_desc)) },
+                        trailingContent = {
+                            Switch(
+                                checked = tunStrictRoute,
+                                onCheckedChange = { checked ->
+                                    tunStrictRoute = checked
+                                    ServiceTransitions.scope.launch {
+                                        Settings.tunStrictRoute = checked
+                                        withContext(Dispatchers.Main) { notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload) }
+                                    }
+                                },
+                            )
+                        },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    )
+                    ListItem(
+                        headlineContent = { Text(stringResource(R.string.tun_bypass_private)) },
+                        supportingContent = { Text(stringResource(R.string.tun_bypass_private_desc)) },
+                        trailingContent = {
+                            Switch(
+                                checked = tunBypassPrivate,
+                                onCheckedChange = { checked ->
+                                    tunBypassPrivate = checked
+                                    ServiceTransitions.scope.launch {
+                                        Settings.tunBypassPrivateNetwork = checked
+                                        withContext(Dispatchers.Main) { notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload) }
+                                    }
+                                },
+                            )
+                        },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    )
+                    ListItem(
+                        headlineContent = { Text(stringResource(R.string.tun_dns_mode)) },
+                        supportingContent = {
+                            Text(
+                                when (tunDnsMode) {
+                                    "hijack" -> stringResource(R.string.tun_dns_mode_hijack)
+                                    "native" -> stringResource(R.string.tun_dns_mode_native)
+                                    "disabled" -> stringResource(R.string.tun_dns_mode_disabled)
+                                    else -> stringResource(R.string.tuning_follow_profile)
+                                },
+                            )
+                        },
+                        modifier = Modifier.clickable { showDnsModeDialog = true },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    )
+                    if (tunDnsMode != "disabled") {
+                        ListItem(
+                            headlineContent = { Text(stringResource(R.string.tun_dns_addresses)) },
+                            supportingContent = {
+                                Text(tunDnsAddresses.ifBlank { stringResource(R.string.tun_dns_addresses_hint) })
                             },
+                            modifier = Modifier.clickable { showDnsAddressesDialog = true },
+                            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                         )
-                    },
-                    modifier = Modifier.clickable { showStackDialog = true },
-                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                )
-                ListItem(
-                    headlineContent = { Text(stringResource(R.string.tun_mtu)) },
-                    supportingContent = {
-                        Text(if (tunMtu > 0) tunMtu.toString() else stringResource(R.string.tun_mtu_auto))
-                    },
-                    modifier = Modifier.clickable { showMtuDialog = true },
-                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                )
-                ListItem(
-                    headlineContent = { Text(stringResource(R.string.tun_ipv6)) },
-                    supportingContent = { Text(stringResource(R.string.tun_ipv6_desc)) },
-                    trailingContent = {
-                        Switch(
-                            checked = tunIpv6,
-                            onCheckedChange = { checked ->
-                                tunIpv6 = checked
-                                ServiceTransitions.scope.launch {
-                                    Settings.tunIpv6Enabled = checked
-                                    withContext(Dispatchers.Main) { notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload) }
-                                }
-                            },
-                        )
-                    },
-                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                )
-                ListItem(
-                    headlineContent = { Text(stringResource(R.string.tun_strict_route)) },
-                    supportingContent = { Text(stringResource(R.string.tun_strict_route_desc)) },
-                    trailingContent = {
-                        Switch(
-                            checked = tunStrictRoute,
-                            onCheckedChange = { checked ->
-                                tunStrictRoute = checked
-                                ServiceTransitions.scope.launch {
-                                    Settings.tunStrictRoute = checked
-                                    withContext(Dispatchers.Main) { notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload) }
-                                }
-                            },
-                        )
-                    },
-                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                )
-                ListItem(
-                    headlineContent = { Text(stringResource(R.string.tun_bypass_private)) },
-                    supportingContent = { Text(stringResource(R.string.tun_bypass_private_desc)) },
-                    trailingContent = {
-                        Switch(
-                            checked = tunBypassPrivate,
-                            onCheckedChange = { checked ->
-                                tunBypassPrivate = checked
-                                ServiceTransitions.scope.launch {
-                                    Settings.tunBypassPrivateNetwork = checked
-                                    withContext(Dispatchers.Main) { notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload) }
-                                }
-                            },
-                        )
-                    },
-                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                )
+                    }
+                    ListItem(
+                        headlineContent = { Text(stringResource(R.string.tun_route_exclude_addresses)) },
+                        supportingContent = {
+                            Text(tunRouteExcludeAddresses.ifBlank { stringResource(R.string.tun_route_exclude_addresses_hint) })
+                        },
+                        modifier = Modifier.clickable { showRouteExcludeDialog = true },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    )
+                    ListItem(
+                        headlineContent = { Text(stringResource(R.string.tun_route_addresses)) },
+                        supportingContent = {
+                            Text(tunRouteAddresses.ifBlank { stringResource(R.string.tun_route_addresses_hint) })
+                        },
+                        modifier = Modifier.clickable { showRouteIncludeDialog = true },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    )
+                }
                 ListItem(
                     headlineContent = { Text(stringResource(R.string.network_tuning)) },
                     supportingContent = { Text(stringResource(R.string.network_tuning_desc)) },
@@ -466,6 +608,18 @@ fun ServiceSettingsScreen(
                         )
                     },
                     modifier = Modifier.clickable { navController.navigate("settings/network_tuning") },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                )
+                ListItem(
+                    headlineContent = { Text(stringResource(R.string.service_effective_config)) },
+                    supportingContent = { Text(stringResource(R.string.service_effective_config_desc)) },
+                    trailingContent = {
+                        Icon(
+                            imageVector = Icons.Outlined.Code,
+                            contentDescription = null,
+                        )
+                    },
+                    modifier = Modifier.clickable { openEffectiveConfigPreview() },
                     colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                 )
             }
@@ -559,11 +713,36 @@ fun ServiceSettingsScreen(
                         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                     )
                     ListItem(
-                        headlineContent = { Text(stringResource(R.string.tun_shared_interfaces)) },
+                        headlineContent = { Text(stringResource(R.string.tun_root_process_policy)) },
                         supportingContent = {
-                            Text(tunSharedInterfaces.ifBlank { stringResource(R.string.tun_shared_interfaces_hint) })
+                            Text(
+                                when (tunRootProcessPolicy) {
+                                    RuntimeTunParams.ROOT_POLICY_DEFAULT -> stringResource(R.string.tun_root_policy_default)
+                                    RuntimeTunParams.ROOT_POLICY_EXCLUDE -> stringResource(R.string.tun_root_policy_exclude)
+                                    else -> stringResource(R.string.tun_root_policy_include)
+                                },
+                            )
                         },
-                        modifier = Modifier.clickable { showSharedIfacesDialog = true },
+                        modifier = Modifier.clickable { showRootPolicyDialog = true },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    )
+                    ListItem(
+                        headlineContent = { Text(stringResource(R.string.tun_interface_filter)) },
+                        supportingContent = {
+                            val summary = when (tunInterfaceFilterMode) {
+                                RuntimeTunParams.IFACE_FILTER_INCLUDE -> {
+                                    val prefix = stringResource(R.string.tun_interface_filter_include)
+                                    if (tunSharedInterfaces.isBlank()) prefix else "$prefix: $tunSharedInterfaces"
+                                }
+                                RuntimeTunParams.IFACE_FILTER_EXCLUDE -> {
+                                    val prefix = stringResource(R.string.tun_interface_filter_exclude)
+                                    if (tunExcludeInterfaces.isBlank()) prefix else "$prefix: $tunExcludeInterfaces"
+                                }
+                                else -> stringResource(R.string.tun_interface_filter_all)
+                            }
+                            Text(summary)
+                        },
+                        modifier = Modifier.clickable { showInterfaceFilterDialog = true },
                         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                     )
                     ListItem(
@@ -572,6 +751,14 @@ fun ServiceSettingsScreen(
                             Text(tunBypassRuleSets.ifBlank { stringResource(R.string.tun_bypass_rule_sets_hint) })
                         },
                         modifier = Modifier.clickable { showBypassRuleSetsDialog = true },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    )
+                    ListItem(
+                        headlineContent = { Text(stringResource(R.string.tun_route_rule_sets)) },
+                        supportingContent = {
+                            Text(tunRouteRuleSets.ifBlank { stringResource(R.string.tun_route_rule_sets_hint) })
+                        },
+                        modifier = Modifier.clickable { showRouteRuleSetsDialog = true },
                         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                     )
                     ListItem(
@@ -819,27 +1006,76 @@ fun ServiceSettingsScreen(
         )
     }
 
-    if (showSharedIfacesDialog) {
-        var input by remember(showSharedIfacesDialog, tunSharedInterfaces) { mutableStateOf(tunSharedInterfaces) }
+    if (showDnsModeDialog) {
+        val options = listOf(
+            "" to stringResource(R.string.tuning_follow_profile),
+            "hijack" to stringResource(R.string.tun_dns_mode_hijack),
+            "native" to stringResource(R.string.tun_dns_mode_native),
+            "disabled" to stringResource(R.string.tun_dns_mode_disabled),
+        )
         AlertDialog(
-            onDismissRequest = { showSharedIfacesDialog = false },
-            title = { Text(stringResource(R.string.tun_shared_interfaces)) },
+            onDismissRequest = { showDnsModeDialog = false },
+            title = { Text(stringResource(R.string.tun_dns_mode)) },
+            text = {
+                Column {
+                    options.forEach { (value, label) ->
+                        ListItem(
+                            headlineContent = { Text(label) },
+                            leadingContent = { RadioButton(selected = tunDnsMode == value, onClick = null) },
+                            modifier = Modifier.clickable {
+                                tunDnsMode = value
+                                showDnsModeDialog = false
+                                ServiceTransitions.scope.launch {
+                                    Settings.tunDnsMode = value
+                                    withContext(Dispatchers.Main) { notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload) }
+                                }
+                            },
+                            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showDnsModeDialog = false }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            },
+        )
+    }
+
+    if (showDnsAddressesDialog) {
+        var input by remember(showDnsAddressesDialog, tunDnsAddresses) { mutableStateOf(tunDnsAddresses) }
+        AlertDialog(
+            onDismissRequest = { showDnsAddressesDialog = false },
+            title = { Text(stringResource(R.string.tun_dns_addresses)) },
             text = {
                 OutlinedTextField(
                     value = input,
                     onValueChange = { input = it },
-                    placeholder = { Text(stringResource(R.string.tun_shared_interfaces_hint)) },
-                    singleLine = true,
+                    placeholder = { Text(stringResource(R.string.tun_dns_addresses_hint)) },
+                    singleLine = false,
+                    maxLines = 3,
+                    modifier = Modifier.fillMaxWidth(),
                 )
             },
             confirmButton = {
                 TextButton(
                     onClick = {
-                        val set = input.split(",").map { it.trim() }.filter { it.isNotEmpty() }.toSet()
-                        tunSharedInterfaces = set.joinToString(", ")
-                        showSharedIfacesDialog = false
+                        val items = parseCommaOrLineTokens(input)
+                        val invalid = items.firstOrNull { !RuntimeTunInjector.isValidIpAddress(it) }
+                        if (invalid != null) {
+                            Toast.makeText(
+                                context,
+                                context.getString(R.string.tun_dns_addresses_invalid, invalid),
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                            return@TextButton
+                        }
+                        val set = items.toSet()
+                        tunDnsAddresses = set.sorted().joinToString(", ")
+                        showDnsAddressesDialog = false
                         ServiceTransitions.scope.launch {
-                            Settings.tunSharedInterfaces = set
+                            Settings.tunDnsAddresses = set
                             withContext(Dispatchers.Main) { notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload) }
                         }
                     },
@@ -848,7 +1084,249 @@ fun ServiceSettingsScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showSharedIfacesDialog = false }) {
+                TextButton(onClick = { showDnsAddressesDialog = false }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            },
+        )
+    }
+
+    if (showRouteExcludeDialog) {
+        var input by remember(showRouteExcludeDialog, tunRouteExcludeAddresses) { mutableStateOf(tunRouteExcludeAddresses) }
+        AlertDialog(
+            onDismissRequest = { showRouteExcludeDialog = false },
+            title = { Text(stringResource(R.string.tun_route_exclude_addresses)) },
+            text = {
+                OutlinedTextField(
+                    value = input,
+                    onValueChange = { input = it },
+                    placeholder = { Text(stringResource(R.string.tun_route_exclude_addresses_hint)) },
+                    singleLine = false,
+                    maxLines = 4,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val items = parseCommaOrLineTokens(input)
+                        val invalid = items.firstOrNull { !RuntimeTunInjector.isValidCidr(it) }
+                        if (invalid != null) {
+                            Toast.makeText(
+                                context,
+                                context.getString(R.string.tun_cidr_invalid, invalid),
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                            return@TextButton
+                        }
+                        val set = items.toSet()
+                        tunRouteExcludeAddresses = set.sorted().joinToString(", ")
+                        showRouteExcludeDialog = false
+                        ServiceTransitions.scope.launch {
+                            Settings.tunRouteExcludeAddresses = set
+                            withContext(Dispatchers.Main) { notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload) }
+                        }
+                    },
+                ) {
+                    Text(stringResource(R.string.ok))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRouteExcludeDialog = false }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            },
+        )
+    }
+
+    if (showRouteIncludeDialog) {
+        var input by remember(showRouteIncludeDialog, tunRouteAddresses) { mutableStateOf(tunRouteAddresses) }
+        AlertDialog(
+            onDismissRequest = { showRouteIncludeDialog = false },
+            title = { Text(stringResource(R.string.tun_route_addresses)) },
+            text = {
+                OutlinedTextField(
+                    value = input,
+                    onValueChange = { input = it },
+                    placeholder = { Text(stringResource(R.string.tun_route_addresses_hint)) },
+                    singleLine = false,
+                    maxLines = 4,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val items = parseCommaOrLineTokens(input)
+                        val invalid = items.firstOrNull { !RuntimeTunInjector.isValidCidr(it) }
+                        if (invalid != null) {
+                            Toast.makeText(
+                                context,
+                                context.getString(R.string.tun_cidr_invalid, invalid),
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                            return@TextButton
+                        }
+                        val set = items.toSet()
+                        tunRouteAddresses = set.sorted().joinToString(", ")
+                        showRouteIncludeDialog = false
+                        ServiceTransitions.scope.launch {
+                            Settings.tunRouteAddresses = set
+                            withContext(Dispatchers.Main) { notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload) }
+                        }
+                    },
+                ) {
+                    Text(stringResource(R.string.ok))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRouteIncludeDialog = false }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            },
+        )
+    }
+
+    if (showRootPolicyDialog) {
+        val options = listOf(
+            RuntimeTunParams.ROOT_POLICY_INCLUDE to stringResource(R.string.tun_root_policy_include),
+            RuntimeTunParams.ROOT_POLICY_DEFAULT to stringResource(R.string.tun_root_policy_default),
+            RuntimeTunParams.ROOT_POLICY_EXCLUDE to stringResource(R.string.tun_root_policy_exclude),
+        )
+        AlertDialog(
+            onDismissRequest = { showRootPolicyDialog = false },
+            title = { Text(stringResource(R.string.tun_root_process_policy)) },
+            text = {
+                Column {
+                    options.forEach { (value, label) ->
+                        ListItem(
+                            headlineContent = { Text(label) },
+                            leadingContent = { RadioButton(selected = tunRootProcessPolicy == value, onClick = null) },
+                            modifier = Modifier.clickable {
+                                tunRootProcessPolicy = value
+                                showRootPolicyDialog = false
+                                ServiceTransitions.scope.launch {
+                                    Settings.tunRootProcessPolicy = value
+                                    withContext(Dispatchers.Main) { notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload) }
+                                }
+                            },
+                            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showRootPolicyDialog = false }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            },
+        )
+    }
+
+    if (showInterfaceFilterDialog) {
+        var selectedMode by remember(showInterfaceFilterDialog, tunInterfaceFilterMode) {
+            mutableStateOf(tunInterfaceFilterMode)
+        }
+        var includeInput by remember(showInterfaceFilterDialog, tunSharedInterfaces) {
+            mutableStateOf(tunSharedInterfaces)
+        }
+        var excludeInput by remember(showInterfaceFilterDialog, tunExcludeInterfaces) {
+            mutableStateOf(tunExcludeInterfaces)
+        }
+        val activeInput = if (selectedMode == RuntimeTunParams.IFACE_FILTER_EXCLUDE) excludeInput else includeInput
+        val activeTokens = parseCommaOrLineTokens(activeInput)
+        val modes = listOf(
+            RuntimeTunParams.IFACE_FILTER_ALL to stringResource(R.string.tun_interface_filter_all),
+            RuntimeTunParams.IFACE_FILTER_INCLUDE to stringResource(R.string.tun_interface_filter_include),
+            RuntimeTunParams.IFACE_FILTER_EXCLUDE to stringResource(R.string.tun_interface_filter_exclude),
+        )
+        AlertDialog(
+            onDismissRequest = { showInterfaceFilterDialog = false },
+            title = { Text(stringResource(R.string.tun_interface_filter)) },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .heightIn(max = 420.dp)
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    modes.forEach { (mode, label) ->
+                        ListItem(
+                            headlineContent = { Text(label) },
+                            leadingContent = { RadioButton(selected = selectedMode == mode, onClick = null) },
+                            modifier = Modifier.clickable { selectedMode = mode },
+                            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                        )
+                    }
+                    if (selectedMode != RuntimeTunParams.IFACE_FILTER_ALL) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        OutlinedTextField(
+                            value = activeInput,
+                            onValueChange = { next ->
+                                if (selectedMode == RuntimeTunParams.IFACE_FILTER_EXCLUDE) {
+                                    excludeInput = next
+                                } else {
+                                    includeInput = next
+                                }
+                            },
+                            placeholder = { Text(stringResource(R.string.tun_interface_filter_hint)) },
+                            singleLine = false,
+                            maxLines = 3,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        if (detectedInterfaces.isNotEmpty()) {
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Text(
+                                text = stringResource(R.string.tun_interface_detected),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                            detectedInterfaces.forEach { iface ->
+                                val checked = iface in activeTokens
+                                ListItem(
+                                    headlineContent = { Text(iface) },
+                                    trailingContent = {
+                                        Checkbox(
+                                            checked = checked,
+                                            onCheckedChange = null,
+                                        )
+                                    },
+                                    modifier = Modifier.clickable {
+                                        val updated = toggleCommaToken(activeInput, iface)
+                                        if (selectedMode == RuntimeTunParams.IFACE_FILTER_EXCLUDE) {
+                                            excludeInput = updated
+                                        } else {
+                                            includeInput = updated
+                                        }
+                                    },
+                                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val incSet = parseCommaOrLineTokens(includeInput).toSet()
+                        val excSet = parseCommaOrLineTokens(excludeInput).toSet()
+                        tunInterfaceFilterMode = selectedMode
+                        tunSharedInterfaces = incSet.sorted().joinToString(", ")
+                        tunExcludeInterfaces = excSet.sorted().joinToString(", ")
+                        showInterfaceFilterDialog = false
+                        ServiceTransitions.scope.launch {
+                            Settings.tunInterfaceFilterMode = selectedMode
+                            Settings.tunSharedInterfaces = incSet
+                            Settings.tunExcludeInterfaces = excSet
+                            withContext(Dispatchers.Main) { notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload) }
+                        }
+                    },
+                ) {
+                    Text(stringResource(R.string.ok))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showInterfaceFilterDialog = false }) {
                     Text(stringResource(R.string.cancel))
                 }
             },
@@ -856,40 +1334,200 @@ fun ServiceSettingsScreen(
     }
 
     if (showBypassRuleSetsDialog) {
-        var input by remember(showBypassRuleSetsDialog, tunBypassRuleSets) { mutableStateOf(tunBypassRuleSets) }
-        AlertDialog(
-            onDismissRequest = { showBypassRuleSetsDialog = false },
-            title = { Text(stringResource(R.string.tun_bypass_rule_sets)) },
-            text = {
-                OutlinedTextField(
-                    value = input,
-                    onValueChange = { input = it },
-                    placeholder = { Text(stringResource(R.string.tun_bypass_rule_sets_hint)) },
-                    singleLine = true,
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        val set = input.split(",").map { it.trim() }.filter { it.isNotEmpty() }.toSet()
-                        tunBypassRuleSets = set.joinToString(", ")
-                        showBypassRuleSetsDialog = false
-                        ServiceTransitions.scope.launch {
-                            Settings.tunBypassRuleSetTags = set
-                            withContext(Dispatchers.Main) { notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload) }
-                        }
-                    },
-                ) {
-                    Text(stringResource(R.string.ok))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showBypassRuleSetsDialog = false }) {
-                    Text(stringResource(R.string.cancel))
+        RuleSetPickerDialog(
+            title = stringResource(R.string.tun_bypass_rule_sets),
+            placeholder = stringResource(R.string.tun_bypass_rule_sets_hint),
+            initialValue = tunBypassRuleSets,
+            detectedRuleSets = detectedRuleSets,
+            onDismiss = { showBypassRuleSetsDialog = false },
+            onConfirm = { set ->
+                tunBypassRuleSets = set.sorted().joinToString(", ")
+                showBypassRuleSetsDialog = false
+                ServiceTransitions.scope.launch {
+                    Settings.tunBypassRuleSetTags = set
+                    withContext(Dispatchers.Main) { notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload) }
                 }
             },
         )
     }
+
+    if (showRouteRuleSetsDialog) {
+        RuleSetPickerDialog(
+            title = stringResource(R.string.tun_route_rule_sets),
+            placeholder = stringResource(R.string.tun_route_rule_sets_hint),
+            initialValue = tunRouteRuleSets,
+            detectedRuleSets = detectedRuleSets,
+            onDismiss = { showRouteRuleSetsDialog = false },
+            onConfirm = { set ->
+                tunRouteRuleSets = set.sorted().joinToString(", ")
+                showRouteRuleSetsDialog = false
+                ServiceTransitions.scope.launch {
+                    Settings.tunRouteRuleSetTags = set
+                    withContext(Dispatchers.Main) { notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload) }
+                }
+            },
+        )
+    }
+
+    if (showEffectiveConfigDialog) {
+        val preview = effectivePreview
+        AlertDialog(
+            onDismissRequest = { showEffectiveConfigDialog = false },
+            title = { Text(stringResource(R.string.service_effective_config)) },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 460.dp),
+                ) {
+                    if (effectiveConfigLoading) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.padding(vertical = 16.dp),
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                            Text(stringResource(R.string.service_effective_config_loading))
+                        }
+                    } else if (preview != null) {
+                        if (preview.profileName.isNotBlank()) {
+                            Text(
+                                text = "${preview.profileName} (${preview.runMode})",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                        }
+                        Text(
+                            text = if (preview.error == null) {
+                                stringResource(R.string.service_effective_config_valid)
+                            } else {
+                                stringResource(R.string.service_effective_config_invalid, preview.error)
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (preview.error == null) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.error
+                            },
+                        )
+                        if (preview.compiledJson.isNotBlank()) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            HorizontalDivider()
+                            Spacer(modifier = Modifier.height(8.dp))
+                            SelectionContainer(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .weight(1f, fill = false)
+                                    .verticalScroll(rememberScrollState()),
+                            ) {
+                                Text(
+                                    text = preview.compiledJson,
+                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val compiledJson = preview?.compiledJson.orEmpty()
+                    if (!effectiveConfigLoading && compiledJson.isNotBlank()) {
+                        TextButton(
+                            onClick = {
+                                clipboardText = compiledJson
+                                Toast.makeText(context, R.string.copied_to_clipboard, Toast.LENGTH_SHORT).show()
+                            },
+                        ) {
+                            Text(stringResource(R.string.per_app_proxy_action_copy))
+                        }
+                    }
+                    TextButton(onClick = { showEffectiveConfigDialog = false }) {
+                        Text(stringResource(R.string.ok))
+                    }
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun RuleSetPickerDialog(
+    title: String,
+    placeholder: String,
+    initialValue: String,
+    detectedRuleSets: List<String>,
+    onDismiss: () -> Unit,
+    onConfirm: (Set<String>) -> Unit,
+) {
+    var input by remember(initialValue) { mutableStateOf(initialValue) }
+    val activeTokens = parseCommaOrLineTokens(input)
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                OutlinedTextField(
+                    value = input,
+                    onValueChange = { input = it },
+                    placeholder = { Text(placeholder) },
+                    singleLine = false,
+                    maxLines = 3,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (detectedRuleSets.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text(
+                        text = stringResource(R.string.tun_rule_sets_detected),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    detectedRuleSets.forEach { tag ->
+                        val checked = tag in activeTokens
+                        ListItem(
+                            headlineContent = { Text(tag) },
+                            trailingContent = { Checkbox(checked = checked, onCheckedChange = null) },
+                            modifier = Modifier.clickable {
+                                input = toggleCommaToken(input, tag)
+                            },
+                            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onConfirm(parseCommaOrLineTokens(input).toSet()) }) {
+                Text(stringResource(R.string.ok))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.cancel))
+            }
+        },
+    )
+}
+
+private fun parseCommaOrLineTokens(raw: String): List<String> = raw
+    .split(",", "\n", "\r")
+    .map { it.trim() }
+    .filter { it.isNotEmpty() }
+    .distinct()
+
+private fun toggleCommaToken(raw: String, token: String): String {
+    val tokens = parseCommaOrLineTokens(raw).toMutableList()
+    if (token in tokens) {
+        tokens.remove(token)
+    } else {
+        tokens.add(token)
+    }
+    return tokens.joinToString(", ")
 }
 
 private const val ALLOW_BYPASS_DOC_URL =

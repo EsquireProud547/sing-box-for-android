@@ -252,9 +252,9 @@ fun ProfileOverrideScreen(
             )
         }
 
-        // Upstream VPN Auto Redirect card (VPN/NORMAL only; Root TUN uses Settings.tunAutoRedirect
-        // in ServiceSettingsScreen).
-        if (Settings.runMode != ServiceMode.ROOT_TUN) {
+        // Upstream VPN Auto Redirect card (VPN only; Root TUN uses Settings.tunAutoRedirect
+        // in ServiceSettingsScreen, and NORMAL proxy-only mode has no TUN).
+        if (Settings.runMode == ServiceMode.VPN) {
             Card(
                 modifier =
                 Modifier
@@ -340,254 +340,256 @@ fun ProfileOverrideScreen(
             }
         }
 
-        // Section: Per-App Proxy
-        val canUsePerAppProxy = if (showModeSelector) {
-            if (useRootMode) true else isShizukuAvailable
-        } else {
-            true
-        }
+        // Section: Per-App Proxy (applicable to VPN and Root TUN modes only)
+        if (Settings.runMode != ServiceMode.NORMAL) {
+            val canUsePerAppProxy = if (showModeSelector) {
+                if (useRootMode) true else isShizukuAvailable
+            } else {
+                true
+            }
 
-        Text(
-            text = stringResource(R.string.per_app_proxy),
-            style = MaterialTheme.typography.labelLarge,
-            color = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.padding(start = 32.dp, top = 16.dp, bottom = 8.dp),
-        )
+            Text(
+                text = stringResource(R.string.per_app_proxy),
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(start = 32.dp, top = 16.dp, bottom = 8.dp),
+            )
 
-        Card(
-            modifier =
-            Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp),
-            colors =
-            CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surfaceContainer,
-            ),
-        ) {
-            Column {
-                // Mode selector (only when privileged query is needed)
-                if (showModeSelector) {
-                    val modeEnabled = !perAppProxyEnabled
-                    val disabledAlpha = 0.38f
-                    ListItem(
-                        headlineContent = {
-                            Text(
-                                stringResource(R.string.per_app_proxy_package_query_mode),
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = if (modeEnabled) {
-                                    Color.Unspecified
-                                } else {
-                                    MaterialTheme.colorScheme.onSurface.copy(alpha = disabledAlpha)
-                                },
-                            )
-                        },
-                        supportingContent = {
-                            Text(
-                                if (useRootMode) "ROOT" else "Shizuku",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = if (modeEnabled) {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = disabledAlpha)
-                                },
-                            )
-                        },
-                        leadingContent = {
-                            Icon(
-                                imageVector = Icons.Outlined.Tune,
-                                contentDescription = null,
-                                tint = if (modeEnabled) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.onSurface.copy(alpha = disabledAlpha)
-                                },
-                            )
-                        },
-                        trailingContent = {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
-                                contentDescription = null,
-                                tint = if (modeEnabled) {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                } else {
-                                    MaterialTheme.colorScheme.onSurface.copy(alpha = disabledAlpha)
-                                },
-                            )
-                        },
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp))
-                            .clickable(enabled = modeEnabled) { showModeDialog = true },
-                        colors = ListItemDefaults.colors(
-                            containerColor = Color.Transparent,
-                        ),
-                    )
-                }
-
-                // Enabled toggle
-                ListItem(
-                    headlineContent = {
-                        Text(
-                            stringResource(R.string.enabled),
-                            style = MaterialTheme.typography.bodyLarge,
-                        )
-                    },
-                    leadingContent = {
-                        Icon(
-                            imageVector = Icons.Outlined.FilterList,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                        )
-                    },
-                    trailingContent = {
-                        Switch(
-                            checked = perAppProxyEnabled,
-                            onCheckedChange = { checked ->
-                                if (checked && showModeSelector) {
-                                    if (useRootMode) {
-                                        showRootDialog = true
+            Card(
+                modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp),
+                colors =
+                CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                ),
+            ) {
+                Column {
+                    // Mode selector (only when privileged query is needed)
+                    if (showModeSelector) {
+                        val modeEnabled = !perAppProxyEnabled
+                        val disabledAlpha = 0.38f
+                        ListItem(
+                            headlineContent = {
+                                Text(
+                                    stringResource(R.string.per_app_proxy_package_query_mode),
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = if (modeEnabled) {
+                                        Color.Unspecified
                                     } else {
-                                        showShizukuDialog = true
-                                    }
-                                } else {
-                                    perAppProxyEnabled = checked
-                                    ServiceTransitions.scope.launch {
-                                        Settings.perAppProxyEnabled = checked
-                                        if (!checked || !managedModeEnabled) {
-                                            withContext(Dispatchers.Main) {
-                                                notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload)
-                                            }
-                                        }
-                                    }
-                                    if (checked && managedModeEnabled) {
-                                        scanAndSaveManagedList(shouldNotify = true)
-                                    }
-                                }
+                                        MaterialTheme.colorScheme.onSurface.copy(alpha = disabledAlpha)
+                                    },
+                                )
                             },
-                            enabled = !isScanning,
+                            supportingContent = {
+                                Text(
+                                    if (useRootMode) "ROOT" else "Shizuku",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = if (modeEnabled) {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = disabledAlpha)
+                                    },
+                                )
+                            },
+                            leadingContent = {
+                                Icon(
+                                    imageVector = Icons.Outlined.Tune,
+                                    contentDescription = null,
+                                    tint = if (modeEnabled) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface.copy(alpha = disabledAlpha)
+                                    },
+                                )
+                            },
+                            trailingContent = {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                                    contentDescription = null,
+                                    tint = if (modeEnabled) {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface.copy(alpha = disabledAlpha)
+                                    },
+                                )
+                            },
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp))
+                                .clickable(enabled = modeEnabled) { showModeDialog = true },
+                            colors = ListItemDefaults.colors(
+                                containerColor = Color.Transparent,
+                            ),
                         )
-                    },
-                    modifier =
-                    Modifier.clip(
-                        if (showModeSelector) {
-                            RoundedCornerShape(0.dp)
-                        } else if (perAppProxyEnabled && canUsePerAppProxy) {
-                            RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp)
-                        } else {
-                            RoundedCornerShape(12.dp)
-                        },
-                    ),
-                    colors =
-                    ListItemDefaults.colors(
-                        containerColor = Color.Transparent,
-                    ),
-                )
+                    }
 
-                if (perAppProxyEnabled && canUsePerAppProxy) {
-                    // Manage entry
-                    val manageEnabled = !managedModeEnabled
-                    val disabledAlpha = 0.38f
+                    // Enabled toggle
                     ListItem(
                         headlineContent = {
                             Text(
-                                stringResource(R.string.per_app_proxy_manage),
+                                stringResource(R.string.enabled),
                                 style = MaterialTheme.typography.bodyLarge,
-                                color = if (manageEnabled) {
-                                    Color.Unspecified
-                                } else {
-                                    MaterialTheme.colorScheme.onSurface.copy(alpha = disabledAlpha)
-                                },
                             )
                         },
                         leadingContent = {
                             Icon(
-                                imageVector = Icons.Outlined.AppShortcut,
-                                contentDescription = null,
-                                tint = if (manageEnabled) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.onSurface.copy(alpha = disabledAlpha)
-                                },
-                            )
-                        },
-                        trailingContent = {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
-                                contentDescription = null,
-                                tint = if (manageEnabled) {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                } else {
-                                    MaterialTheme.colorScheme.onSurface.copy(alpha = disabledAlpha)
-                                },
-                            )
-                        },
-                        modifier =
-                        Modifier.clickable(enabled = manageEnabled) {
-                            navController.navigate("settings/profile_override/manage")
-                        },
-                        colors =
-                        ListItemDefaults.colors(
-                            containerColor = Color.Transparent,
-                        ),
-                    )
-
-                    // Managed Mode toggle
-                    ListItem(
-                        headlineContent = {
-                            Text(
-                                stringResource(R.string.per_app_proxy_managed_mode),
-                                style = MaterialTheme.typography.bodyLarge,
-                            )
-                        },
-                        supportingContent = {
-                            Text(
-                                stringResource(R.string.per_app_proxy_managed_mode_description),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(top = 4.dp),
-                            )
-                        },
-                        leadingContent = {
-                            Icon(
-                                imageVector = Icons.Outlined.SmartToy,
+                                imageVector = Icons.Outlined.FilterList,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.primary,
                             )
                         },
                         trailingContent = {
-                            if (isScanning) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(24.dp),
-                                    strokeWidth = 2.dp,
-                                )
-                            } else {
-                                Switch(
-                                    checked = managedModeEnabled,
-                                    onCheckedChange = { checked ->
-                                        if (checked) {
-                                            managedModeEnabled = true
-                                            ServiceTransitions.scope.launch {
-                                                Settings.perAppProxyManagedMode = true
-                                            }
-                                            scanAndSaveManagedList(shouldNotify = true)
+                            Switch(
+                                checked = perAppProxyEnabled,
+                                onCheckedChange = { checked ->
+                                    if (checked && showModeSelector) {
+                                        if (useRootMode) {
+                                            showRootDialog = true
                                         } else {
-                                            managedModeEnabled = false
-                                            ServiceTransitions.scope.launch {
-                                                Settings.perAppProxyManagedMode = false
+                                            showShizukuDialog = true
+                                        }
+                                    } else {
+                                        perAppProxyEnabled = checked
+                                        ServiceTransitions.scope.launch {
+                                            Settings.perAppProxyEnabled = checked
+                                            if (!checked || !managedModeEnabled) {
                                                 withContext(Dispatchers.Main) {
                                                     notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload)
                                                 }
                                             }
                                         }
-                                    },
-                                )
-                            }
+                                        if (checked && managedModeEnabled) {
+                                            scanAndSaveManagedList(shouldNotify = true)
+                                        }
+                                    }
+                                },
+                                enabled = !isScanning,
+                            )
                         },
-                        modifier = Modifier.clip(RoundedCornerShape(bottomStart = 12.dp, bottomEnd = 12.dp)),
+                        modifier =
+                        Modifier.clip(
+                            if (showModeSelector) {
+                                RoundedCornerShape(0.dp)
+                            } else if (perAppProxyEnabled && canUsePerAppProxy) {
+                                RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp)
+                            } else {
+                                RoundedCornerShape(12.dp)
+                            },
+                        ),
                         colors =
                         ListItemDefaults.colors(
                             containerColor = Color.Transparent,
                         ),
                     )
+
+                    if (perAppProxyEnabled && canUsePerAppProxy) {
+                        // Manage entry
+                        val manageEnabled = !managedModeEnabled
+                        val disabledAlpha = 0.38f
+                        ListItem(
+                            headlineContent = {
+                                Text(
+                                    stringResource(R.string.per_app_proxy_manage),
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = if (manageEnabled) {
+                                        Color.Unspecified
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface.copy(alpha = disabledAlpha)
+                                    },
+                                )
+                            },
+                            leadingContent = {
+                                Icon(
+                                    imageVector = Icons.Outlined.AppShortcut,
+                                    contentDescription = null,
+                                    tint = if (manageEnabled) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface.copy(alpha = disabledAlpha)
+                                    },
+                                )
+                            },
+                            trailingContent = {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                                    contentDescription = null,
+                                    tint = if (manageEnabled) {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface.copy(alpha = disabledAlpha)
+                                    },
+                                )
+                            },
+                            modifier =
+                            Modifier.clickable(enabled = manageEnabled) {
+                                navController.navigate("settings/profile_override/manage")
+                            },
+                            colors =
+                            ListItemDefaults.colors(
+                                containerColor = Color.Transparent,
+                            ),
+                        )
+
+                        // Managed Mode toggle
+                        ListItem(
+                            headlineContent = {
+                                Text(
+                                    stringResource(R.string.per_app_proxy_managed_mode),
+                                    style = MaterialTheme.typography.bodyLarge,
+                                )
+                            },
+                            supportingContent = {
+                                Text(
+                                    stringResource(R.string.per_app_proxy_managed_mode_description),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(top = 4.dp),
+                                )
+                            },
+                            leadingContent = {
+                                Icon(
+                                    imageVector = Icons.Outlined.SmartToy,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                )
+                            },
+                            trailingContent = {
+                                if (isScanning) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(24.dp),
+                                        strokeWidth = 2.dp,
+                                    )
+                                } else {
+                                    Switch(
+                                        checked = managedModeEnabled,
+                                        onCheckedChange = { checked ->
+                                            if (checked) {
+                                                managedModeEnabled = true
+                                                ServiceTransitions.scope.launch {
+                                                    Settings.perAppProxyManagedMode = true
+                                                }
+                                                scanAndSaveManagedList(shouldNotify = true)
+                                            } else {
+                                                managedModeEnabled = false
+                                                ServiceTransitions.scope.launch {
+                                                    Settings.perAppProxyManagedMode = false
+                                                    withContext(Dispatchers.Main) {
+                                                        notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload)
+                                                    }
+                                                }
+                                            }
+                                        },
+                                    )
+                                }
+                            },
+                            modifier = Modifier.clip(RoundedCornerShape(bottomStart = 12.dp, bottomEnd = 12.dp)),
+                            colors =
+                            ListItemDefaults.colors(
+                                containerColor = Color.Transparent,
+                            ),
+                        )
+                    }
                 }
             }
         }

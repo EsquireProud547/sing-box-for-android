@@ -24,7 +24,7 @@ import io.nekohasekai.sfa.database.ProfileManager
 import io.nekohasekai.sfa.database.Settings
 import io.nekohasekai.sfa.override.ConfigCompiler
 import io.nekohasekai.sfa.override.OverrideEntry
-import io.nekohasekai.sfa.override.RuntimeTunParams
+import io.nekohasekai.sfa.override.RuntimeConfigHelper
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -298,43 +298,13 @@ class RootTunService : Service() {
         } else {
             emptyList()
         }
-        val tunParams = RuntimeTunParams(
+        val tunParams = RuntimeConfigHelper.buildRuntimeTunParams(
             runMode = ServiceMode.ROOT_TUN,
-            mtu = Settings.tunMtu,
-            ipv6Enabled = Settings.tunIpv6Enabled,
-            strictRoute = Settings.tunStrictRoute,
-            bypassPrivateNetwork = Settings.tunBypassPrivateNetwork,
-            autoRedirect = Settings.tunAutoRedirect,
-            rootBypassDirect = Settings.tunRootBypassDirect,
-            multiQueue = Settings.tunMultiQueue,
-            overrideAndroidVpn = Settings.tunOverrideAndroidVpn,
-            perAppEnabled = Settings.perAppProxyEnabled,
-            perAppMode = perAppMode,
-            perAppPackages = Settings.getEffectivePerAppProxyList(),
-            resolvedUids = resolvedUids,
+            packageName = packageName,
             myUid = Process.myUid(),
-            myPackageName = packageName,
-            sharedInterfaces = Settings.tunSharedInterfaces.toList(),
-            bypassRuleSetTags = Settings.tunBypassRuleSetTags.toList(),
-            stack = Settings.tunStack,
-            udpMapping = Settings.tunUdpMapping,
-            udpFiltering = Settings.tunUdpFiltering,
-            udpTimeout = Settings.tunUdpTimeout,
-            udpNatMax = Settings.tunUdpNatMax,
-            dnsOptimisticEnabled = Settings.dnsOptimisticEnabled,
-            dnsOptimisticTimeout = Settings.dnsOptimisticTimeout,
-            cacheStoreDns = Settings.cacheStoreDns,
-            dnsStrategy = Settings.dnsStrategy,
-            dnsTimeout = Settings.dnsTimeout,
-            dnsCacheCapacity = Settings.dnsCacheCapacity,
-            findProcess = Settings.routeFindProcess,
-            sniffMode = Settings.routeSniffMode,
-            sniffTimeout = Settings.routeSniffTimeout,
-            tcpFastOpen = Settings.dialerTcpFastOpen,
-            tcpMultiPath = Settings.dialerTcpMultiPath,
-            udpFragment = Settings.dialerUdpFragment,
-            connectTimeout = Settings.dialerConnectTimeout,
-            tcpKeepAliveMode = Settings.dialerTcpKeepAliveMode,
+            resolvedUids = resolvedUids,
+            includeVpnPerAppAndAutoRedirect = false,
+            ensureTunInbound = false,
         )
         val compiled = ConfigCompiler.compile(
             rawConfig = raw,

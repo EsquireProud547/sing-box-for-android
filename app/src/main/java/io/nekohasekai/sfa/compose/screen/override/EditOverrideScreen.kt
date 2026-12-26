@@ -101,7 +101,7 @@ import io.nekohasekai.sfa.ktx.clipboardText
 import io.nekohasekai.sfa.override.CompileResult
 import io.nekohasekai.sfa.override.ConfigCompiler
 import io.nekohasekai.sfa.override.OverrideEntry
-import io.nekohasekai.sfa.override.RuntimeTunParams
+import io.nekohasekai.sfa.override.RuntimeConfigHelper
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -297,46 +297,12 @@ fun EditOverrideScreen(
                 ConfigCompiler.compile(
                     rawConfig = baseConfig,
                     overrides = listOf(OverrideEntry(tempItem, code)),
-                    tunParams = RuntimeTunParams(
+                    tunParams = RuntimeConfigHelper.buildRuntimeTunParams(
                         runMode = Settings.runMode,
-                        mtu = Settings.tunMtu,
-                        ipv6Enabled = Settings.tunIpv6Enabled,
-                        strictRoute = Settings.tunStrictRoute,
-                        bypassPrivateNetwork = Settings.tunBypassPrivateNetwork,
-                        autoRedirect = if (Settings.runMode == ServiceMode.ROOT_TUN) Settings.tunAutoRedirect else Settings.autoRedirect,
-                        rootBypassDirect = Settings.tunRootBypassDirect,
-                        multiQueue = Settings.tunMultiQueue,
-                        overrideAndroidVpn = Settings.tunOverrideAndroidVpn,
-                        perAppEnabled = Settings.perAppProxyEnabled,
-                        perAppMode = Settings.getEffectivePerAppProxyMode(),
-                        perAppPackages = Settings.getEffectivePerAppProxyList(),
-                        resolvedUids = resolvedUids,
+                        packageName = context.packageName,
                         myUid = Process.myUid(),
-                        myPackageName = context.packageName,
-                        sharedInterfaces = Settings.tunSharedInterfaces.toList(),
-                        bypassRuleSetTags = Settings.tunBypassRuleSetTags.toList(),
-                        stack = Settings.tunStack,
-                        udpMapping = Settings.tunUdpMapping,
-                        udpFiltering = Settings.tunUdpFiltering,
-                        udpTimeout = Settings.tunUdpTimeout,
-                        udpNatMax = Settings.tunUdpNatMax,
-                        appendHttpProxy = Settings.tunAppendHttpProxy,
-                        dnsOptimisticEnabled = Settings.dnsOptimisticEnabled,
-                        dnsOptimisticTimeout = Settings.dnsOptimisticTimeout,
-                        cacheStoreDns = Settings.cacheStoreDns,
-                        dnsStrategy = Settings.dnsStrategy,
-                        dnsTimeout = Settings.dnsTimeout,
-                        dnsCacheCapacity = Settings.dnsCacheCapacity,
-                        networkStrategy = Settings.routeNetworkStrategy,
-                        fallbackDelay = Settings.routeFallbackDelay,
-                        findProcess = Settings.routeFindProcess,
-                        sniffMode = Settings.routeSniffMode,
-                        sniffTimeout = Settings.routeSniffTimeout,
-                        tcpFastOpen = Settings.dialerTcpFastOpen,
-                        tcpMultiPath = Settings.dialerTcpMultiPath,
-                        udpFragment = Settings.dialerUdpFragment,
-                        connectTimeout = Settings.dialerConnectTimeout,
-                        tcpKeepAliveMode = Settings.dialerTcpKeepAliveMode,
+                        resolvedUids = resolvedUids,
+                        includeVpnPerAppAndAutoRedirect = true,
                         ensureTunInbound = Settings.runMode == ServiceMode.VPN,
                     ),
                     disableAllOverrides = false,

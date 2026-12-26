@@ -43,7 +43,7 @@ import io.nekohasekai.sfa.database.Settings
 import io.nekohasekai.sfa.ktx.hasPermission
 import io.nekohasekai.sfa.override.ConfigCompiler
 import io.nekohasekai.sfa.override.OverrideEntry
-import io.nekohasekai.sfa.override.RuntimeTunParams
+import io.nekohasekai.sfa.override.RuntimeConfigHelper
 import io.nekohasekai.sfa.override.YamlJsonCodec
 import io.nekohasekai.sfa.utils.AppLanguage
 import io.nekohasekai.sfa.vendor.Vendor
@@ -672,49 +672,30 @@ class BoxService(private val service: Service, private val platformInterface: Pl
         val overrides = OverrideManager.listEnabledForProfile(profileId).map { item ->
             OverrideEntry(item, OverrideManager.readContent(item))
         }
-        val fullParams = RuntimeTunParams(
-            // Use the concrete service type as ground truth rather than global DataStore state.
-            runMode = if (service is VPNService) ServiceMode.VPN else ServiceMode.NORMAL,
-            mtu = Settings.tunMtu,
-            ipv6Enabled = Settings.tunIpv6Enabled,
-            strictRoute = Settings.tunStrictRoute,
-            bypassPrivateNetwork = Settings.tunBypassPrivateNetwork,
-            stack = Settings.tunStack,
-            udpMapping = Settings.tunUdpMapping,
-            udpFiltering = Settings.tunUdpFiltering,
-            udpTimeout = Settings.tunUdpTimeout,
-            udpNatMax = Settings.tunUdpNatMax,
-            appendHttpProxy = Settings.tunAppendHttpProxy,
-            dnsOptimisticEnabled = Settings.dnsOptimisticEnabled,
-            dnsOptimisticTimeout = Settings.dnsOptimisticTimeout,
-            cacheStoreDns = Settings.cacheStoreDns,
-            dnsStrategy = Settings.dnsStrategy,
-            dnsTimeout = Settings.dnsTimeout,
-            dnsCacheCapacity = Settings.dnsCacheCapacity,
-            networkStrategy = Settings.routeNetworkStrategy,
-            fallbackDelay = Settings.routeFallbackDelay,
-            findProcess = Settings.routeFindProcess,
-            sniffMode = Settings.routeSniffMode,
-            sniffTimeout = Settings.routeSniffTimeout,
-            tcpFastOpen = Settings.dialerTcpFastOpen,
-            tcpMultiPath = Settings.dialerTcpMultiPath,
-            udpFragment = Settings.dialerUdpFragment,
-            connectTimeout = Settings.dialerConnectTimeout,
-            tcpKeepAliveMode = Settings.dialerTcpKeepAliveMode,
+        // Use the concrete service type as ground truth rather than global DataStore state.
+        val effectiveRunMode = if (service is VPNService) ServiceMode.VPN else ServiceMode.NORMAL
+        val fullParams = RuntimeConfigHelper.buildRuntimeTunParams(
+            runMode = effectiveRunMode,
+            packageName = service.packageName,
+            includeVpnPerAppAndAutoRedirect = false,
+            ensureTunInbound = effectiveRunMode == ServiceMode.VPN,
         )
-        // If the user explicitly runs VPN Service on a profile that lacks a tun inbound,
-        // a TUN inbound must be provided or VpnService will have no tunnel fd (0 traffic).
-        val rawHasTun = fullParams.runMode == ServiceMode.VPN &&
-            runCatching { hasTunInbound(rawContent) }.getOrDefault(false)
-        val needEnsureTun = fullParams.runMode == ServiceMode.VPN && !rawHasTun
-        val needsLegacyStackMigration = fullParams.runMode == ServiceMode.VPN && hasLegacyGvisorStack(rawContent)
+        // VPN requires a TUN inbound (inject one if missing); NORMAL (ProxyService) cannot open
+        // a TUN fd and requires stripping TUN inbounds / ensuring a local proxy inbound.
+        val rawHasTun = runCatching { hasTunInbound(rawContent) }.getOrDefault(false)
+        val needInboundAdjustment = when (effectiveRunMode) {
+            ServiceMode.VPN -> !rawHasTun
+            ServiceMode.NORMAL -> rawHasTun
+            else -> false
+        }
+        val needsLegacyStackMigration = effectiveRunMode == ServiceMode.VPN && hasLegacyGvisorStack(rawContent)
 
         // Fast path (upstream default behavior): pass the original profile bytes straight to libbox
-        // when the profile already has TUN, has no unsupported legacy gvisor/mixed stack, and no
-        // custom overrides / explicit tuning are active.
+        // when inbound shape is already compatible, no unsupported legacy gvisor/mixed stack exists,
+        // and no custom overrides / explicit tuning are active.
         if (
             shouldSkipCompilation(
-                needEnsureTun,
+                needInboundAdjustment,
                 Settings.disableAllOverrides,
                 overrides.isEmpty(),
                 fullParams.hasNonDefaultTuning(),
@@ -723,16 +704,10 @@ class BoxService(private val service: Service, private val platformInterface: Pl
         ) {
             return rawContent
         }
-        val tunParams = fullParams.copy(
-            autoRedirect = false,
-            perAppEnabled = false,
-            // Re-check after overrides run: an override may remove or replace the profile's tun inbound.
-            ensureTunInbound = fullParams.runMode == ServiceMode.VPN,
-        )
         val result = ConfigCompiler.compile(
             rawConfig = rawContent,
             overrides = overrides,
-            tunParams = tunParams,
+            tunParams = fullParams,
             disableAllOverrides = Settings.disableAllOverrides,
             prettyPrint = false,
             validator = { checkConfig(it) },

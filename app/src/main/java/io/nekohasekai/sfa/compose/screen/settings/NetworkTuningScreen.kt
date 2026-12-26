@@ -65,6 +65,7 @@ fun NetworkTuningScreen(
 ) {
     val notifyApplyChange = rememberApplyServiceChangeNotifier(serviceStatus)
     val isRootTun = Settings.runMode == ServiceMode.ROOT_TUN
+    val isNormal = Settings.runMode == ServiceMode.NORMAL
 
     var dnsOptimistic by remember { mutableStateOf(Settings.dnsOptimisticEnabled) }
     var dnsOptimisticTimeout by remember { mutableStateOf(Settings.dnsOptimisticTimeout) }
@@ -261,54 +262,56 @@ fun NetworkTuningScreen(
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
         ) {
             Column {
-                val mappingTitle = stringResource(R.string.tuning_udp_mapping)
-                OptionRow(
-                    title = mappingTitle,
-                    valueLabel = labelFor(natBehaviorOptions, udpMapping, followLabel),
-                    onClick = {
-                        activeOptionDialog = OptionDialogSpec(mappingTitle, natBehaviorOptions, udpMapping) { v ->
-                            udpMapping = v
-                            saveAndReload { Settings.tunUdpMapping = v }
-                        }
-                    },
-                )
-                val filteringTitle = stringResource(R.string.tuning_udp_filtering)
-                OptionRow(
-                    title = filteringTitle,
-                    valueLabel = labelFor(natBehaviorOptions, udpFiltering, followLabel),
-                    onClick = {
-                        activeOptionDialog = OptionDialogSpec(filteringTitle, natBehaviorOptions, udpFiltering) { v ->
-                            udpFiltering = v
-                            saveAndReload { Settings.tunUdpFiltering = v }
-                        }
-                    },
-                )
-                val udpTimeoutTitle = stringResource(R.string.tuning_udp_timeout)
-                val udpTimeoutOpts = listOf("" to followLabel, "1m" to "1m", "3m" to "3m", "5m" to "5m", "10m" to "10m")
-                OptionRow(
-                    title = udpTimeoutTitle,
-                    valueLabel = labelFor(udpTimeoutOpts, udpTimeout, followLabel),
-                    onClick = {
-                        activeOptionDialog = OptionDialogSpec(udpTimeoutTitle, udpTimeoutOpts, udpTimeout) { v ->
-                            udpTimeout = v
-                            saveAndReload { Settings.tunUdpTimeout = v }
-                        }
-                    },
-                )
-                val natMaxTitle = stringResource(R.string.tuning_udp_nat_max)
-                val natMaxAuto = stringResource(R.string.tuning_udp_nat_max_auto)
-                val natMaxOpts = listOf("0" to natMaxAuto, "2048" to "2048", "4096" to "4096", "8192" to "8192", "16384" to "16384")
-                OptionRow(
-                    title = natMaxTitle,
-                    valueLabel = labelFor(natMaxOpts, udpNatMax.toString(), natMaxAuto),
-                    onClick = {
-                        activeOptionDialog = OptionDialogSpec(natMaxTitle, natMaxOpts, udpNatMax.toString()) { v ->
-                            val parsed = v.toIntOrNull() ?: 0
-                            udpNatMax = parsed
-                            saveAndReload { Settings.tunUdpNatMax = parsed }
-                        }
-                    },
-                )
+                if (!isNormal) {
+                    val mappingTitle = stringResource(R.string.tuning_udp_mapping)
+                    OptionRow(
+                        title = mappingTitle,
+                        valueLabel = labelFor(natBehaviorOptions, udpMapping, followLabel),
+                        onClick = {
+                            activeOptionDialog = OptionDialogSpec(mappingTitle, natBehaviorOptions, udpMapping) { v ->
+                                udpMapping = v
+                                saveAndReload { Settings.tunUdpMapping = v }
+                            }
+                        },
+                    )
+                    val filteringTitle = stringResource(R.string.tuning_udp_filtering)
+                    OptionRow(
+                        title = filteringTitle,
+                        valueLabel = labelFor(natBehaviorOptions, udpFiltering, followLabel),
+                        onClick = {
+                            activeOptionDialog = OptionDialogSpec(filteringTitle, natBehaviorOptions, udpFiltering) { v ->
+                                udpFiltering = v
+                                saveAndReload { Settings.tunUdpFiltering = v }
+                            }
+                        },
+                    )
+                    val udpTimeoutTitle = stringResource(R.string.tuning_udp_timeout)
+                    val udpTimeoutOpts = listOf("" to followLabel, "1m" to "1m", "3m" to "3m", "5m" to "5m", "10m" to "10m")
+                    OptionRow(
+                        title = udpTimeoutTitle,
+                        valueLabel = labelFor(udpTimeoutOpts, udpTimeout, followLabel),
+                        onClick = {
+                            activeOptionDialog = OptionDialogSpec(udpTimeoutTitle, udpTimeoutOpts, udpTimeout) { v ->
+                                udpTimeout = v
+                                saveAndReload { Settings.tunUdpTimeout = v }
+                            }
+                        },
+                    )
+                    val natMaxTitle = stringResource(R.string.tuning_udp_nat_max)
+                    val natMaxAuto = stringResource(R.string.tuning_udp_nat_max_auto)
+                    val natMaxOpts = listOf("0" to natMaxAuto, "2048" to "2048", "4096" to "4096", "8192" to "8192", "16384" to "16384")
+                    OptionRow(
+                        title = natMaxTitle,
+                        valueLabel = labelFor(natMaxOpts, udpNatMax.toString(), natMaxAuto),
+                        onClick = {
+                            activeOptionDialog = OptionDialogSpec(natMaxTitle, natMaxOpts, udpNatMax.toString()) { v ->
+                                val parsed = v.toIntOrNull() ?: 0
+                                udpNatMax = parsed
+                                saveAndReload { Settings.tunUdpNatMax = parsed }
+                            }
+                        },
+                    )
+                }
                 if (!isRootTun) {
                     val netStrategyTitle = stringResource(R.string.tuning_network_strategy)
                     OptionRow(
@@ -335,7 +338,7 @@ fun NetworkTuningScreen(
                             },
                         )
                     }
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    if (!isNormal && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                         SwitchRow(
                             title = stringResource(R.string.tuning_append_http_proxy),
                             subtitle = stringResource(R.string.tuning_append_http_proxy_desc),

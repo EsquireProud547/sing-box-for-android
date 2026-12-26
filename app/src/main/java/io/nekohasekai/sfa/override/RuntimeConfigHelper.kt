@@ -1,0 +1,246 @@
+package io.nekohasekai.sfa.override
+
+import android.content.Context
+import android.os.Process
+import io.nekohasekai.libbox.checkConfig
+import io.nekohasekai.sfa.R
+import io.nekohasekai.sfa.bg.RootPackageResolver
+import io.nekohasekai.sfa.constant.ServiceMode
+import io.nekohasekai.sfa.database.OverrideManager
+import io.nekohasekai.sfa.database.ProfileManager
+import io.nekohasekai.sfa.database.Settings
+import kotlinx.coroutines.CancellationException
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import java.io.File
+import java.net.NetworkInterface
+
+object RuntimeConfigHelper {
+    fun buildRuntimeTunParams(
+        runMode: String,
+        packageName: String = "",
+        myUid: Int = Process.myUid(),
+        resolvedUids: List<Int> = emptyList(),
+        includeVpnPerAppAndAutoRedirect: Boolean = false,
+        ensureTunInbound: Boolean = runMode == ServiceMode.VPN,
+    ): RuntimeTunParams {
+        val isRootTun = runMode == ServiceMode.ROOT_TUN
+        val effectivePerApp = isRootTun || (runMode == ServiceMode.VPN && includeVpnPerAppAndAutoRedirect)
+        return RuntimeTunParams(
+            runMode = runMode,
+            mtu = Settings.tunMtu,
+            ipv6Enabled = Settings.tunIpv6Enabled,
+            strictRoute = Settings.tunStrictRoute,
+            bypassPrivateNetwork = Settings.tunBypassPrivateNetwork,
+            dnsMode = Settings.tunDnsMode,
+            dnsAddresses = Settings.tunDnsAddresses.toList().sorted(),
+            routeAddresses = Settings.tunRouteAddresses.toList().sorted(),
+            routeExcludeAddresses = Settings.tunRouteExcludeAddresses.toList().sorted(),
+            autoRedirect = when {
+                isRootTun -> Settings.tunAutoRedirect
+                runMode == ServiceMode.VPN && includeVpnPerAppAndAutoRedirect -> Settings.autoRedirect
+                else -> false
+            },
+            rootBypassDirect = Settings.tunRootBypassDirect,
+            multiQueue = Settings.tunMultiQueue,
+            overrideAndroidVpn = Settings.tunOverrideAndroidVpn,
+            rootProcessPolicy = Settings.tunRootProcessPolicy,
+            perAppEnabled = if (effectivePerApp) Settings.perAppProxyEnabled else false,
+            perAppMode = Settings.getEffectivePerAppProxyMode(),
+            perAppPackages = if (effectivePerApp) Settings.getEffectivePerAppProxyList() else emptySet(),
+            resolvedUids = if (isRootTun) resolvedUids else emptyList(),
+            myUid = if (isRootTun) myUid else -1,
+            myPackageName = packageName,
+            interfaceFilterMode = Settings.tunInterfaceFilterMode,
+            sharedInterfaces = Settings.tunSharedInterfaces.toList().sorted(),
+            excludeInterfaces = Settings.tunExcludeInterfaces.toList().sorted(),
+            bypassRuleSetTags = Settings.tunBypassRuleSetTags.toList().sorted(),
+            routeRuleSetTags = Settings.tunRouteRuleSetTags.toList().sorted(),
+            stack = Settings.tunStack,
+            udpMapping = Settings.tunUdpMapping,
+            udpFiltering = Settings.tunUdpFiltering,
+            udpTimeout = Settings.tunUdpTimeout,
+            udpNatMax = Settings.tunUdpNatMax,
+            appendHttpProxy = Settings.tunAppendHttpProxy,
+            dnsOptimisticEnabled = Settings.dnsOptimisticEnabled,
+            dnsOptimisticTimeout = Settings.dnsOptimisticTimeout,
+            cacheStoreDns = Settings.cacheStoreDns,
+            dnsStrategy = Settings.dnsStrategy,
+            dnsTimeout = Settings.dnsTimeout,
+            dnsCacheCapacity = Settings.dnsCacheCapacity,
+            networkStrategy = Settings.routeNetworkStrategy,
+            fallbackDelay = Settings.routeFallbackDelay,
+            findProcess = Settings.routeFindProcess,
+            sniffMode = Settings.routeSniffMode,
+            sniffTimeout = Settings.routeSniffTimeout,
+            tcpFastOpen = Settings.dialerTcpFastOpen,
+            tcpMultiPath = Settings.dialerTcpMultiPath,
+            udpFragment = Settings.dialerUdpFragment,
+            connectTimeout = Settings.dialerConnectTimeout,
+            tcpKeepAliveMode = Settings.dialerTcpKeepAliveMode,
+            ensureTunInbound = ensureTunInbound,
+        )
+    }
+
+    fun hasLocalProxyInbound(rawContent: String): Boolean {
+        if (
+            !rawContent.contains("mixed") &&
+            !rawContent.contains("http") &&
+            !rawContent.contains("socks")
+        ) {
+            return false
+        }
+        return runCatching {
+            val obj = YamlJsonCodec.parseConfigToJsonObject(rawContent)
+            val inbounds = obj["inbounds"] as? JsonArray ?: return@runCatching false
+            inbounds.any { elem ->
+                val type = ((elem as? JsonObject)?.get("type") as? JsonPrimitive)?.contentOrNull
+                type == "mixed" || type == "http" || type == "socks"
+            }
+        }.getOrDefault(false)
+    }
+
+    fun extractRuleSetTagsFromConfig(config: JsonObject): List<String> {
+        val routeObj = config["route"] as? JsonObject ?: return emptyList()
+        val ruleSets = routeObj["rule_set"] as? JsonArray ?: return emptyList()
+        val tags = LinkedHashSet<String>()
+        for (elem in ruleSets) {
+            val obj = elem as? JsonObject ?: continue
+            when (val tagElem = obj["tag"]) {
+                is JsonPrimitive -> tagElem.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }?.let(tags::add)
+                is JsonArray -> {
+                    for (item in tagElem) {
+                        (item as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }?.let(tags::add)
+                    }
+                }
+                else -> {}
+            }
+        }
+        return tags.toList().sorted()
+    }
+
+    suspend fun discoverActiveProfileRuleSetTags(): List<String> {
+        val selectedId = Settings.selectedProfile
+        if (selectedId == -1L) return emptyList()
+        val profile = ProfileManager.get(selectedId) ?: return emptyList()
+        val raw = runCatching { File(profile.typed.path).readText() }.getOrNull()
+            ?.takeIf { it.isNotBlank() } ?: return emptyList()
+        val overrides = if (Settings.disableAllOverrides) {
+            emptyList()
+        } else {
+            OverrideManager.listEnabledForProfile(profile.id).map { item ->
+                OverrideEntry(item, OverrideManager.readContent(item))
+            }
+        }
+        val compiled = runCatching {
+            ConfigCompiler.compile(
+                rawConfig = raw,
+                overrides = overrides,
+                tunParams = RuntimeTunParams(),
+                disableAllOverrides = Settings.disableAllOverrides,
+                prettyPrint = false,
+                validator = null,
+            )
+        }.getOrNull()
+        val parsed = compiled?.compiledJson?.takeIf { it.isNotBlank() }?.let {
+            runCatching { YamlJsonCodec.parseConfigToJsonObject(it) }.getOrNull()
+        } ?: runCatching { YamlJsonCodec.parseConfigToJsonObject(raw) }.getOrNull()
+            ?: return emptyList()
+        return extractRuleSetTagsFromConfig(parsed)
+    }
+
+    fun discoverNetworkInterfaces(): List<String> = runCatching {
+        val all = NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
+        all.mapNotNull { it.name?.trim()?.takeIf { name -> name.isNotEmpty() } }
+            .filterNot { name ->
+                name == "lo" ||
+                    name.startsWith("tun") ||
+                    name.startsWith("dummy") ||
+                    name.startsWith("ip_vti") ||
+                    name.startsWith("ip6_vti") ||
+                    name.startsWith("sit") ||
+                    name.startsWith("gre") ||
+                    name.startsWith("ip6tnl")
+            }
+            .distinct()
+            .sortedWith(
+                compareBy<String>(
+                    {
+                        when {
+                            it.startsWith("wlan") || it.startsWith("ap") || it.startsWith("swlan") -> 0
+                            it.startsWith("rndis") || it.startsWith("usb") || it.startsWith("ncm") -> 1
+                            it.startsWith("eth") || it.startsWith("en") -> 2
+                            it.startsWith("rmnet") || it.startsWith("ccmni") -> 3
+                            else -> 4
+                        }
+                    },
+                    { it },
+                ),
+            )
+    }.getOrDefault(emptyList())
+
+    suspend fun compileEffectivePreview(context: Context): EffectivePreviewResult = try {
+        val selectedId = Settings.selectedProfile
+        if (selectedId == -1L) {
+            EffectivePreviewResult(error = context.getString(R.string.error_empty_configuration))
+        } else {
+            val profile = ProfileManager.get(selectedId)
+            if (profile == null) {
+                EffectivePreviewResult(error = context.getString(R.string.error_empty_configuration))
+            } else {
+                val raw = File(profile.typed.path).readText()
+                if (raw.isBlank()) {
+                    EffectivePreviewResult(
+                        profileName = profile.name,
+                        error = context.getString(R.string.error_empty_configuration),
+                    )
+                } else {
+                    val overrides = OverrideManager.listEnabledForProfile(profile.id).map { item ->
+                        OverrideEntry(item, OverrideManager.readContent(item))
+                    }
+                    val runMode = Settings.runMode
+                    val perAppMode = Settings.getEffectivePerAppProxyMode()
+                    val resolvedUids = if (runMode == ServiceMode.ROOT_TUN && Settings.perAppProxyEnabled) {
+                        RootPackageResolver.resolveUidsForStart(Settings.getEffectivePerAppProxyList(), perAppMode)
+                    } else {
+                        emptyList()
+                    }
+                    val tunParams = buildRuntimeTunParams(
+                        runMode = runMode,
+                        packageName = context.packageName,
+                        resolvedUids = resolvedUids,
+                        includeVpnPerAppAndAutoRedirect = true,
+                        ensureTunInbound = runMode == ServiceMode.VPN,
+                    )
+                    val compiled = ConfigCompiler.compile(
+                        rawConfig = raw,
+                        overrides = overrides,
+                        tunParams = tunParams,
+                        disableAllOverrides = Settings.disableAllOverrides,
+                        prettyPrint = true,
+                        validator = { checkConfig(it) },
+                    )
+                    EffectivePreviewResult(
+                        profileName = profile.name,
+                        runMode = runMode,
+                        compiledJson = compiled.compiledJson,
+                        error = compiled.error,
+                    )
+                }
+            }
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Throwable) {
+        EffectivePreviewResult(error = e.message ?: e.toString())
+    }
+}
+
+data class EffectivePreviewResult(
+    val profileName: String = "",
+    val runMode: String = "",
+    val compiledJson: String = "",
+    val error: String? = null,
+)

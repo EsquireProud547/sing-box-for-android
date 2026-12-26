@@ -9,6 +9,9 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import java.net.Inet4Address
+import java.net.Inet6Address
+import java.net.InetAddress
 
 data class RuntimeTunParams(
     val runMode: String = ServiceMode.VPN,
@@ -16,18 +19,26 @@ data class RuntimeTunParams(
     val ipv6Enabled: Boolean = true,
     val strictRoute: Boolean = false,
     val bypassPrivateNetwork: Boolean = false,
+    val dnsMode: String = "",
+    val dnsAddresses: List<String> = emptyList(),
+    val routeAddresses: List<String> = emptyList(),
+    val routeExcludeAddresses: List<String> = emptyList(),
     val autoRedirect: Boolean = false,
     val rootBypassDirect: Boolean = false,
     val multiQueue: Boolean = false,
     val overrideAndroidVpn: Boolean = false,
+    val rootProcessPolicy: String = ROOT_POLICY_INCLUDE,
     val perAppEnabled: Boolean = false,
     val perAppMode: Int = PER_APP_EXCLUDE,
     val perAppPackages: Set<String> = emptySet(),
     val resolvedUids: List<Int> = emptyList(),
     val myUid: Int = -1,
     val myPackageName: String = "",
+    val interfaceFilterMode: String = "",
     val sharedInterfaces: List<String> = emptyList(),
+    val excludeInterfaces: List<String> = emptyList(),
     val bypassRuleSetTags: List<String> = emptyList(),
+    val routeRuleSetTags: List<String> = emptyList(),
     // P1 & P2 Network Performance Tuning
     val stack: String = "",
     val udpMapping: String = "",
@@ -83,6 +94,10 @@ data class RuntimeTunParams(
             !ipv6Enabled ||
             strictRoute ||
             bypassPrivateNetwork ||
+            dnsMode.isNotBlank() ||
+            dnsAddresses.any { it.isNotBlank() } ||
+            routeAddresses.any { it.isNotBlank() } ||
+            routeExcludeAddresses.any { it.isNotBlank() } ||
             stack.isNotBlank() ||
             udpMapping.isNotBlank() ||
             udpFiltering.isNotBlank() ||
@@ -94,6 +109,13 @@ data class RuntimeTunParams(
     companion object {
         const val PER_APP_EXCLUDE = 1
         const val PER_APP_INCLUDE = 2
+        const val ROOT_POLICY_DEFAULT = "default"
+        const val ROOT_POLICY_INCLUDE = "include"
+        const val ROOT_POLICY_EXCLUDE = "exclude"
+        const val IFACE_FILTER_ALL = "all"
+        const val IFACE_FILTER_INCLUDE = "include"
+        const val IFACE_FILTER_EXCLUDE = "exclude"
+        const val ALL_UID_EXCLUDE_RANGE = "0:4294967294"
     }
 }
 
@@ -190,7 +212,29 @@ object RuntimeTunInjector {
         val routeObj = LinkedHashMap<String, JsonElement>((root["route"] as? JsonObject) ?: emptyMap())
         var routeModified = root.containsKey("route")
 
-        if (params.runMode != ServiceMode.NORMAL) {
+        if (params.runMode == ServiceMode.NORMAL) {
+            // ProxyService cannot open a TUN fd; strip any TUN inbounds. If stripping TUN leaves
+            // no local proxy inbound on a TUN-only profile, inject a local mixed inbound so
+            // proxy-only mode remains usable, while leaving inbound-less configs untouched.
+            val existingInbounds = root["inbounds"] as? JsonArray
+            if (existingInbounds != null) {
+                val filtered = existingInbounds.filterNot {
+                    ((it as? JsonObject)?.get("type") as? JsonPrimitive)?.contentOrNull == "tun"
+                }.toMutableList()
+                val strippedTun = filtered.size != existingInbounds.size
+                if (strippedTun) {
+                    val hasLocalProxy = filtered.any { elem ->
+                        val obj = elem as? JsonObject ?: return@any false
+                        val type = (obj["type"] as? JsonPrimitive)?.contentOrNull
+                        type == "mixed" || type == "http" || type == "socks"
+                    }
+                    if (!hasLocalProxy) {
+                        filtered.add(createLocalMixedInbound(filtered))
+                    }
+                    root["inbounds"] = JsonArray(filtered)
+                }
+            }
+        } else {
             val inboundsList = (root["inbounds"] as? JsonArray)?.toMutableList() ?: mutableListOf()
             val tunIndex = inboundsList.indexOfFirst {
                 ((it as? JsonObject)?.get("type") as? JsonPrimitive)?.contentOrNull == "tun"
@@ -207,6 +251,34 @@ object RuntimeTunInjector {
 
             if (params.mtu > 0) {
                 tunMap["mtu"] = JsonPrimitive(params.mtu)
+            }
+
+            if (params.dnsMode in setOf("hijack", "native", "disabled")) {
+                tunMap["dns_mode"] = JsonPrimitive(params.dnsMode)
+            }
+
+            val cleanedDnsAddresses = params.dnsAddresses
+                .map { it.trim() }
+                .filter { it.isNotEmpty() && isValidIpAddress(it) }
+                .distinct()
+            if (cleanedDnsAddresses.isNotEmpty()) {
+                tunMap["dns_address"] = JsonArray(cleanedDnsAddresses.map { JsonPrimitive(it) })
+            }
+
+            val cleanedRouteAddresses = params.routeAddresses
+                .map { it.trim() }
+                .filter { it.isNotEmpty() && isValidCidr(it) }
+            if (cleanedRouteAddresses.isNotEmpty()) {
+                val mergedRoutes = (asStringList(tunMap["route_address"]) + cleanedRouteAddresses).distinct()
+                tunMap["route_address"] = JsonArray(mergedRoutes.map { JsonPrimitive(it) })
+            }
+
+            val cleanedRouteExcludes = params.routeExcludeAddresses
+                .map { it.trim() }
+                .filter { it.isNotEmpty() && isValidCidr(it) }
+            if (cleanedRouteExcludes.isNotEmpty()) {
+                val mergedExcludes = (asStringList(tunMap["route_exclude_address"]) + cleanedRouteExcludes).distinct()
+                tunMap["route_exclude_address"] = JsonArray(mergedExcludes.map { JsonPrimitive(it) })
             }
 
             when (params.stack) {
@@ -320,57 +392,70 @@ object RuntimeTunInjector {
                 tunMap.remove("exclude_package")
 
                 val uids = params.resolvedUids.distinct()
-                if (params.perAppEnabled) {
-                    // Remove stale UID range / Android user filters from the profile so app per-app
-                    // selection is the single source of truth in ROOT_TUN mode.
-                    tunMap.remove("include_uid_range")
-                    tunMap.remove("exclude_uid_range")
-                    tunMap.remove("include_android_user")
-                    if (params.perAppMode == RuntimeTunParams.PER_APP_INCLUDE) {
-                        // Preserve root (0) and Android tether dnsmasq (1052)
-                        val includeUids = (uids + 0 + 1052)
-                            .filter { it != params.myUid }
-                            .distinct()
-                            .sorted()
-                        tunMap["include_uid"] = JsonArray(includeUids.map { JsonPrimitive(it) })
-                        if (params.myUid >= 0) {
-                            tunMap["exclude_uid"] = JsonArray(listOf(JsonPrimitive(params.myUid)))
-                        } else {
-                            tunMap.remove("exclude_uid")
-                        }
+                val rootPolicy = when (params.rootProcessPolicy) {
+                    RuntimeTunParams.ROOT_POLICY_DEFAULT,
+                    RuntimeTunParams.ROOT_POLICY_INCLUDE,
+                    RuntimeTunParams.ROOT_POLICY_EXCLUDE,
+                    -> params.rootProcessPolicy
+                    else -> RuntimeTunParams.ROOT_POLICY_INCLUDE
+                }
+                applyRootUidPolicy(tunMap, params, uids, rootPolicy)
+
+                val effectiveIfaceMode = when (params.interfaceFilterMode) {
+                    RuntimeTunParams.IFACE_FILTER_ALL,
+                    RuntimeTunParams.IFACE_FILTER_INCLUDE,
+                    RuntimeTunParams.IFACE_FILTER_EXCLUDE,
+                    -> params.interfaceFilterMode
+                    else -> if (params.sharedInterfaces.any { it.isNotBlank() }) {
+                        RuntimeTunParams.IFACE_FILTER_INCLUDE
                     } else {
-                        val excludeUids = if (params.myUid >= 0) {
-                            (uids + params.myUid).distinct().sorted()
-                        } else {
-                            uids.sorted()
-                        }
-                        tunMap["exclude_uid"] = JsonArray(excludeUids.map { JsonPrimitive(it) })
-                        tunMap.remove("include_uid")
+                        RuntimeTunParams.IFACE_FILTER_ALL
                     }
-                } else if (params.myUid >= 0) {
-                    val existingExclude = asIntList(tunMap["exclude_uid"])
-                    val excludeUids = (existingExclude + params.myUid).distinct().sorted()
-                    tunMap["exclude_uid"] = JsonArray(excludeUids.map { JsonPrimitive(it) })
+                }
+                when (effectiveIfaceMode) {
+                    RuntimeTunParams.IFACE_FILTER_INCLUDE -> {
+                        val cleanedSharedIfaces = params.sharedInterfaces
+                            .map { it.trim() }
+                            .filter { it.isNotEmpty() }
+                        if (cleanedSharedIfaces.isNotEmpty()) {
+                            val existingIfaces = asStringList(tunMap["include_interface"])
+                            val ifaces = (listOf("lo") + existingIfaces + cleanedSharedIfaces).distinct()
+                            tunMap["include_interface"] = JsonArray(ifaces.map { JsonPrimitive(it) })
+                            tunMap.remove("exclude_interface")
+                        }
+                    }
+                    RuntimeTunParams.IFACE_FILTER_EXCLUDE -> {
+                        val cleanedExcludeIfaces = params.excludeInterfaces
+                            .map { it.trim() }
+                            .filter { it.isNotEmpty() }
+                        if (cleanedExcludeIfaces.isNotEmpty()) {
+                            val existingExcludes = asStringList(tunMap["exclude_interface"])
+                            val ifaces = (existingExcludes + cleanedExcludeIfaces).distinct()
+                            tunMap["exclude_interface"] = JsonArray(ifaces.map { JsonPrimitive(it) })
+                            tunMap.remove("include_interface")
+                        }
+                    }
                 }
 
-                val cleanedSharedIfaces = params.sharedInterfaces
-                    .map { it.trim() }
-                    .filter { it.isNotEmpty() }
-                if (cleanedSharedIfaces.isNotEmpty()) {
-                    val existingIfaces = asStringList(tunMap["include_interface"])
-                    val ifaces = (listOf("lo") + existingIfaces + cleanedSharedIfaces).distinct()
-                    tunMap["include_interface"] = JsonArray(ifaces.map { JsonPrimitive(it) })
-                }
-
-                if (params.bypassRuleSetTags.isNotEmpty()) {
+                if (params.bypassRuleSetTags.isNotEmpty() || params.routeRuleSetTags.isNotEmpty()) {
                     val definedRuleSets = (routeObj["rule_set"] as? JsonArray)
                         ?.flatMap { asStringList((it as? JsonObject)?.get("tag")) }
                         ?.toSet() ?: emptySet()
-                    val validTags = params.bypassRuleSetTags.filter { it in definedRuleSets }.distinct()
-                    if (validTags.isNotEmpty()) {
-                        val existingExcludeSets = asStringList(tunMap["route_exclude_address_set"])
-                        val mergedExcludeSets = (existingExcludeSets + validTags).distinct()
-                        tunMap["route_exclude_address_set"] = JsonArray(mergedExcludeSets.map { JsonPrimitive(it) })
+                    if (params.bypassRuleSetTags.isNotEmpty()) {
+                        val validBypassTags = params.bypassRuleSetTags.filter { it in definedRuleSets }.distinct()
+                        if (validBypassTags.isNotEmpty()) {
+                            val existingExcludeSets = asStringList(tunMap["route_exclude_address_set"])
+                            val mergedExcludeSets = (existingExcludeSets + validBypassTags).distinct()
+                            tunMap["route_exclude_address_set"] = JsonArray(mergedExcludeSets.map { JsonPrimitive(it) })
+                        }
+                    }
+                    if (params.routeRuleSetTags.isNotEmpty()) {
+                        val validRouteTags = params.routeRuleSetTags.filter { it in definedRuleSets }.distinct()
+                        if (validRouteTags.isNotEmpty()) {
+                            val existingRouteSets = asStringList(tunMap["route_address_set"])
+                            val mergedRouteSets = (existingRouteSets + validRouteTags).distinct()
+                            tunMap["route_address_set"] = JsonArray(mergedRouteSets.map { JsonPrimitive(it) })
+                        }
                     }
                 }
 
@@ -466,6 +551,164 @@ object RuntimeTunInjector {
         return JsonObject(root)
     }
 
+    private fun createLocalMixedInbound(existingInbounds: List<JsonElement>): JsonObject {
+        val usedPorts = existingInbounds.mapNotNull { elem ->
+            ((elem as? JsonObject)?.get("listen_port") as? JsonPrimitive)?.contentOrNull?.toIntOrNull()
+        }.toSet()
+        val usedTags = existingInbounds.mapNotNull { elem ->
+            ((elem as? JsonObject)?.get("tag") as? JsonPrimitive)?.contentOrNull
+        }.toSet()
+        var candidate = 2080
+        while (candidate in usedPorts) {
+            candidate++
+        }
+        var tagCandidate = "narabox-mixed-in"
+        if (tagCandidate in usedTags) {
+            var idx = 2
+            while ("narabox-mixed-in-$idx" in usedTags) idx++
+            tagCandidate = "narabox-mixed-in-$idx"
+        }
+        return JsonObject(
+            mapOf(
+                "type" to JsonPrimitive("mixed"),
+                "tag" to JsonPrimitive(tagCandidate),
+                "listen" to JsonPrimitive("127.0.0.1"),
+                "listen_port" to JsonPrimitive(candidate),
+            ),
+        )
+    }
+
+    private fun applyRootUidPolicy(
+        tunMap: LinkedHashMap<String, JsonElement>,
+        params: RuntimeTunParams,
+        uids: List<Int>,
+        rootPolicy: String,
+    ) {
+        if (params.perAppEnabled) {
+            // Remove stale UID range / Android user filters from the profile so app per-app
+            // selection is the single source of truth in ROOT_TUN mode.
+            tunMap.remove("include_uid_range")
+            tunMap.remove("exclude_uid_range")
+            tunMap.remove("include_android_user")
+            if (params.perAppMode == RuntimeTunParams.PER_APP_INCLUDE) {
+                val baseInclude = when (rootPolicy) {
+                    // Include root (0) and Android tether dnsmasq (1052) when taking over root.
+                    RuntimeTunParams.ROOT_POLICY_INCLUDE -> uids + 0 + 1052
+                    RuntimeTunParams.ROOT_POLICY_EXCLUDE -> uids.filter { it != 0 }
+                    else -> uids
+                }
+                val includeUids = baseInclude
+                    .filter { it != params.myUid }
+                    .distinct()
+                    .sorted()
+                val excludeUids = buildList {
+                    if (rootPolicy == RuntimeTunParams.ROOT_POLICY_EXCLUDE) add(0)
+                    if (params.myUid >= 0) add(params.myUid)
+                }.distinct().sorted()
+                if (includeUids.isEmpty()) {
+                    // Empty include_uid means "proxy all UIDs" in sing-tun; block all valid UIDs
+                    // explicitly so an empty whitelist does not silently hijack everything.
+                    tunMap.remove("include_uid")
+                    tunMap["exclude_uid_range"] = JsonArray(listOf(JsonPrimitive(RuntimeTunParams.ALL_UID_EXCLUDE_RANGE)))
+                    tunMap.remove("exclude_uid")
+                } else {
+                    tunMap["include_uid"] = JsonArray(includeUids.map { JsonPrimitive(it) })
+                    if (excludeUids.isNotEmpty()) {
+                        tunMap["exclude_uid"] = JsonArray(excludeUids.map { JsonPrimitive(it) })
+                    } else {
+                        tunMap.remove("exclude_uid")
+                    }
+                }
+            } else {
+                val excludeUids = buildList {
+                    addAll(uids)
+                    if (params.myUid >= 0) add(params.myUid)
+                    if (rootPolicy == RuntimeTunParams.ROOT_POLICY_EXCLUDE) add(0)
+                }.let { list ->
+                    if (rootPolicy == RuntimeTunParams.ROOT_POLICY_INCLUDE && params.myUid != 0) {
+                        list.filter { it != 0 }
+                    } else {
+                        list
+                    }
+                }.distinct().sorted()
+                if (excludeUids.isNotEmpty()) {
+                    tunMap["exclude_uid"] = JsonArray(excludeUids.map { JsonPrimitive(it) })
+                } else {
+                    tunMap.remove("exclude_uid")
+                }
+                tunMap.remove("include_uid")
+            }
+            return
+        }
+
+        // Per-app disabled: preserve profile UID filters while ensuring myUid is excluded
+        // and applying explicit rootProcessPolicy overrides.
+        val existingInclude = asIntList(tunMap["include_uid"])
+        val existingIncludeRanges = asStringList(tunMap["include_uid_range"])
+        val existingExclude = asIntList(tunMap["exclude_uid"])
+        val excludeSet = LinkedHashSet<Int>(existingExclude)
+        if (params.myUid >= 0) {
+            excludeSet.add(params.myUid)
+        }
+        when (rootPolicy) {
+            RuntimeTunParams.ROOT_POLICY_INCLUDE -> {
+                if (params.myUid != 0) {
+                    excludeSet.remove(0)
+                }
+                if (existingInclude.isNotEmpty() || existingIncludeRanges.isNotEmpty()) {
+                    val nextInclude = (existingInclude + 0).filter { it != params.myUid }.distinct().sorted()
+                    tunMap["include_uid"] = JsonArray(nextInclude.map { JsonPrimitive(it) })
+                }
+            }
+            RuntimeTunParams.ROOT_POLICY_EXCLUDE -> {
+                excludeSet.add(0)
+                if (existingInclude.isNotEmpty()) {
+                    val nextInclude = existingInclude.filter { it != 0 }.distinct().sorted()
+                    if (nextInclude.isEmpty() && existingIncludeRanges.isEmpty()) {
+                        tunMap.remove("include_uid")
+                        tunMap["exclude_uid_range"] = JsonArray(
+                            (asStringList(tunMap["exclude_uid_range"]) + RuntimeTunParams.ALL_UID_EXCLUDE_RANGE)
+                                .distinct()
+                                .map { JsonPrimitive(it) },
+                        )
+                    } else if (nextInclude.isNotEmpty()) {
+                        tunMap["include_uid"] = JsonArray(nextInclude.map { JsonPrimitive(it) })
+                    } else {
+                        tunMap.remove("include_uid")
+                    }
+                }
+            }
+        }
+        if (excludeSet.isNotEmpty()) {
+            tunMap["exclude_uid"] = JsonArray(excludeSet.sorted().map { JsonPrimitive(it) })
+        } else if (tunMap.containsKey("exclude_uid")) {
+            tunMap.remove("exclude_uid")
+        }
+    }
+
+    fun isValidIpAddress(raw: String): Boolean {
+        val text = raw.trim()
+        if (text.isEmpty() || text.contains('/') || text.any { it.isWhitespace() }) return false
+        val isV4Syntax = text.all { it.isDigit() || it == '.' } && text.count { it == '.' } == 3
+        val isV6Syntax = text.contains(':') && text.all { it.isDigit() || it in 'a'..'f' || it in 'A'..'F' || it == ':' || it == '.' }
+        if (!isV4Syntax && !isV6Syntax) return false
+        return runCatching {
+            val addr = InetAddress.getByName(text)
+            (isV4Syntax && addr is Inet4Address) || (isV6Syntax && addr is Inet6Address)
+        }.getOrDefault(false)
+    }
+
+    fun isValidCidr(raw: String): Boolean {
+        val text = raw.trim()
+        val slash = text.indexOf('/')
+        if (slash <= 0 || slash == text.length - 1 || text.indexOf('/', slash + 1) >= 0) return false
+        val ipPart = text.substring(0, slash)
+        val prefix = text.substring(slash + 1).toIntOrNull() ?: return false
+        if (!isValidIpAddress(ipPart)) return false
+        val maxPrefix = if (ipPart.contains(':')) 128 else 32
+        return prefix in 0..maxPrefix
+    }
+
     private fun injectVpnHttpProxy(
         tunMap: LinkedHashMap<String, JsonElement>,
         inboundsList: MutableList<JsonElement>,
@@ -490,34 +733,10 @@ object RuntimeTunInjector {
             }
             port = existingProxyInbound["listen_port"]!!.jsonPrimitive.content.toInt()
         } else {
-            val usedPorts = inboundsList.mapNotNull { elem ->
-                ((elem as? JsonObject)?.get("listen_port") as? JsonPrimitive)?.contentOrNull?.toIntOrNull()
-            }.toSet()
-            val usedTags = inboundsList.mapNotNull { elem ->
-                ((elem as? JsonObject)?.get("tag") as? JsonPrimitive)?.contentOrNull
-            }.toSet()
-            var candidate = 2080
-            while (candidate in usedPorts) {
-                candidate++
-            }
-            var tagCandidate = "narabox-mixed-in"
-            if (tagCandidate in usedTags) {
-                var idx = 2
-                while ("narabox-mixed-in-$idx" in usedTags) idx++
-                tagCandidate = "narabox-mixed-in-$idx"
-            }
-            host = "127.0.0.1"
-            port = candidate
-            inboundsList.add(
-                JsonObject(
-                    mapOf(
-                        "type" to JsonPrimitive("mixed"),
-                        "tag" to JsonPrimitive(tagCandidate),
-                        "listen" to JsonPrimitive(host),
-                        "listen_port" to JsonPrimitive(port),
-                    ),
-                ),
-            )
+            val mixed = createLocalMixedInbound(inboundsList)
+            host = mixed["listen"]!!.jsonPrimitive.content
+            port = mixed["listen_port"]!!.jsonPrimitive.content.toInt()
+            inboundsList.add(mixed)
         }
 
         val platformObj = LinkedHashMap<String, JsonElement>((tunMap["platform"] as? JsonObject) ?: emptyMap())
