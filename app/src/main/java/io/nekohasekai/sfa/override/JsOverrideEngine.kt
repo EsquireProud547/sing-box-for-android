@@ -190,10 +190,11 @@ object JsOverrideEngine {
                   try {
                     $scriptContent
                     var __nb_userOpts = JSON.parse($userOptsJsonString);
-                    if (typeof NARABOX_OPTIONS !== 'undefined' && NARABOX_OPTIONS && typeof NARABOX_OPTIONS === 'object') {
+                    var __nb_hasUserOpts = __nb_userOpts && typeof __nb_userOpts === 'object' && Object.keys(__nb_userOpts).length > 0;
+                    if (__nb_hasUserOpts && typeof NARABOX_OPTIONS !== 'undefined' && NARABOX_OPTIONS && typeof NARABOX_OPTIONS === 'object') {
                       Object.assign(NARABOX_OPTIONS, __nb_userOpts);
                     }
-                    if (typeof ruleOptionsEnable !== 'undefined' && ruleOptionsEnable && typeof ruleOptionsEnable === 'object') {
+                    if (__nb_hasUserOpts && typeof ruleOptionsEnable !== 'undefined' && ruleOptionsEnable && typeof ruleOptionsEnable === 'object') {
                       Object.assign(ruleOptionsEnable, __nb_userOpts);
                     }
                     if (typeof main !== 'function') {

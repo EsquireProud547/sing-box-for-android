@@ -77,4 +77,17 @@ class HTTPClientTest {
         val normalCandidates = HTTPClient.selectProxyCandidateFiles(ServiceMode.NORMAL, filesDir, profilePath)
         assertEquals(listOf(File(profilePath)), normalCandidates)
     }
+
+    @Test
+    fun `validateInitialUrl accepts http and https and rejects unsupported schemes`() {
+        assertEquals("https://example.com/sub", HTTPClient.validateInitialUrl("https://example.com/sub").toString())
+        assertEquals("http://example.com/sub", HTTPClient.validateInitialUrl("http://example.com/sub").toString())
+        for (bad in listOf("file:///etc/passwd", "ftp://example.com/sub")) {
+            try {
+                HTTPClient.validateInitialUrl(bad)
+                fail("Expected initial URL rejection for $bad")
+            } catch (_: IllegalArgumentException) {
+            }
+        }
+    }
 }

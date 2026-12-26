@@ -142,6 +142,7 @@ fun EditOverrideScreen(
     var canRedo by remember { mutableStateOf(false) }
     var debugResult by remember { mutableStateOf<CompileResult?>(null) }
     var isSaving by remember { mutableStateOf(false) }
+    var isTesting by remember { mutableStateOf(false) }
     var isActiveComposition by remember { mutableStateOf(true) }
 
     LaunchedEffect(overrideId) {
@@ -207,33 +208,34 @@ fun EditOverrideScreen(
         if (isSaving || !initialized || (overrideId > 0 && existingItem == null)) return
         isSaving = true
         val code = currentCodeText()
-        val currentExisting = existingItem
+        val existingId = existingItem?.id
         val resolvedName = name.ifBlank { "Override (${type.uppercase()})" }
         val targetType = type
         val targetScopeId = scopeProfileId
         val targetRemoteUrl = remoteUrl.trim()
-        val itemToPersist = if (currentExisting != null) {
-            currentExisting.copy(
-                name = resolvedName,
-                type = targetType,
-                scopeProfileId = targetScopeId,
-                remoteUrl = targetRemoteUrl,
-            )
-        } else {
-            OverrideItem(
-                name = resolvedName,
-                type = targetType,
-                scopeProfileId = targetScopeId,
-                remoteUrl = targetRemoteUrl,
-            )
-        }
         val appContext = context.applicationContext
         ServiceTransitions.scope.launch {
             val saveError = try {
-                if (currentExisting == null) {
-                    OverrideManager.create(itemToPersist, code)
+                if (existingId == null) {
+                    val newItem = OverrideItem(
+                        name = resolvedName,
+                        type = targetType,
+                        scopeProfileId = targetScopeId,
+                        remoteUrl = targetRemoteUrl,
+                    )
+                    OverrideManager.create(newItem, code)
                 } else {
-                    OverrideManager.update(itemToPersist, code)
+                    // Reload the latest DB row to avoid clobbering concurrent enabled/userOrder/scriptOptionsJson updates.
+                    val latest = OverrideManager.get(existingId)
+                        ?: error("Override no longer exists")
+                    val updated = latest.copy(
+                        name = resolvedName,
+                        type = targetType,
+                        scopeProfileId = targetScopeId,
+                        remoteUrl = targetRemoteUrl,
+                    )
+                    val rows = OverrideManager.update(updated, code)
+                    check(rows > 0) { "Override no longer exists" }
                 }
                 null
             } catch (e: CancellationException) {
@@ -261,6 +263,8 @@ fun EditOverrideScreen(
     }
 
     fun runDebugTest() {
+        if (isTesting || !initialized) return
+        isTesting = true
         val code = currentCodeText()
         val testName = name.ifBlank { "Test" }
         val testType = type
@@ -342,6 +346,7 @@ fun EditOverrideScreen(
                 )
             }
             withContext(Dispatchers.Main) {
+                isTesting = false
                 debugResult = result
             }
         }
@@ -388,7 +393,7 @@ fun EditOverrideScreen(
                         tint = if (showSettingsPanel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                     )
                 }
-                IconButton(enabled = initialized, onClick = { runDebugTest() }) {
+                IconButton(enabled = initialized && !isTesting, onClick = { runDebugTest() }) {
                     Icon(
                         imageVector = Icons.Default.PlayArrow,
                         contentDescription = stringResource(R.string.override_test_debug),

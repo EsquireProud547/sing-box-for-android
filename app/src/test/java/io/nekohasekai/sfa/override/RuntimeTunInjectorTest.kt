@@ -89,7 +89,7 @@ class RuntimeTunInjectorTest {
         assertTrue(tun["strict_route"]!!.jsonPrimitive.boolean)
         assertEquals(listOf(0, 1052, 10123, 10010123), tun["include_uid"]!!.jsonArray.map { it.jsonPrimitive.int })
         assertEquals(listOf(10999), tun["exclude_uid"]!!.jsonArray.map { it.jsonPrimitive.int })
-        assertEquals(listOf("lo", "wlan2", "ap0"), tun["include_interface"]!!.jsonArray.map { it.jsonPrimitive.content })
+        assertEquals(listOf("lo", "wlan0", "wlan2", "ap0"), tun["include_interface"]!!.jsonArray.map { it.jsonPrimitive.content })
         assertEquals(listOf("geoip-cn"), tun["route_exclude_address_set"]!!.jsonArray.map { it.jsonPrimitive.content })
         assertEquals(JsonPrimitive(true), out["route"]!!.jsonObject["override_android_vpn"])
         // sing-box v1.15 forbids route.default_mark when tun.auto_redirect is enabled.
@@ -1355,5 +1355,144 @@ class RuntimeTunInjectorTest {
         assertNull(apiSvc["dashboard"]!!.jsonObject["http_client"]!!.jsonObject["routing_mark"])
         assertNull(apiSvc["tls"]!!.jsonObject["acme"]!!.jsonObject["routing_mark"])
         assertNull(apiSvc["tls"]!!.jsonObject["acme"]!!.jsonObject["http_client"]!!.jsonObject["routing_mark"])
+    }
+
+    @Test
+    fun `auto_redirect strips routing_mark from inline tls certificate_provider and service reality handshake`() {
+        val cfg = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            {
+              "inbounds": [
+                {
+                  "type": "vless",
+                  "tag": "vless-in",
+                  "tls": {
+                    "enabled": true,
+                    "certificate_provider": {
+                      "type": "acme",
+                      "http_client": { "routing_mark": 301 }
+                    }
+                  }
+                }
+              ],
+              "services": [
+                {
+                  "type": "derp",
+                  "tag": "derp-svc",
+                  "tls": {
+                    "enabled": true,
+                    "certificate_provider": {
+                      "type": "cloudflare_origin_ca",
+                      "http_client": { "routing_mark": 302 }
+                    },
+                    "reality": {
+                      "enabled": true,
+                      "handshake": { "server": "example.com", "server_port": 443, "routing_mark": 303 }
+                    }
+                  }
+                }
+              ],
+              "outbounds": [{ "type": "direct", "tag": "direct" }]
+            }
+            """.trimIndent(),
+        )
+        val out = RuntimeTunInjector.inject(
+            cfg,
+            RuntimeTunParams(runMode = ServiceMode.ROOT_TUN, autoRedirect = true, myUid = 10100),
+        )
+        val vlessIn = out["inbounds"]!!.jsonArray.first { it.jsonObject["tag"]?.jsonPrimitive?.content == "vless-in" }.jsonObject
+        assertNull(
+            vlessIn["tls"]!!.jsonObject["certificate_provider"]!!.jsonObject["http_client"]!!.jsonObject["routing_mark"],
+        )
+        val derpSvc = out["services"]!!.jsonArray[0].jsonObject
+        assertNull(
+            derpSvc["tls"]!!.jsonObject["certificate_provider"]!!.jsonObject["http_client"]!!.jsonObject["routing_mark"],
+        )
+        assertNull(
+            derpSvc["tls"]!!.jsonObject["reality"]!!.jsonObject["handshake"]!!.jsonObject["routing_mark"],
+        )
+    }
+
+    @Test
+    fun `rootBypassDirect skips custom direct outbounds with detour, bind_interface, or fragment`() {
+        val cfg = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            {
+              "outbounds": [
+                { "type": "direct", "tag": "direct" },
+                { "type": "direct", "tag": "direct-frag", "tls_fragment": true },
+                { "type": "direct", "tag": "direct-bind", "bind_interface": "eth0" },
+                { "type": "direct", "tag": "direct-detour", "detour": "relay" },
+                { "type": "socks", "tag": "relay", "server": "1.2.3.4", "server_port": 1080 }
+              ],
+              "route": {
+                "rules": [
+                  { "domain_suffix": "plain.test", "outbound": "direct" },
+                  { "domain_suffix": "frag.test", "outbound": "direct-frag" },
+                  { "domain_suffix": "bind.test", "outbound": "direct-bind" },
+                  { "domain_suffix": "detour.test", "outbound": "direct-detour" }
+                ]
+              }
+            }
+            """.trimIndent(),
+        )
+        val out = RuntimeTunInjector.inject(
+            cfg,
+            RuntimeTunParams(
+                runMode = ServiceMode.ROOT_TUN,
+                autoRedirect = true,
+                rootBypassDirect = true,
+                myUid = 10100,
+            ),
+        )
+        val rules = out["route"]!!.jsonObject["rules"]!!.jsonArray
+        assertEquals("bypass", rules[0].jsonObject["action"]?.jsonPrimitive?.content)
+        assertNull(rules[1].jsonObject["action"])
+        assertNull(rules[2].jsonObject["action"])
+        assertNull(rules[3].jsonObject["action"])
+    }
+
+    @Test
+    fun `sharedInterfaces and bypassRuleSetTags merge with existing fields and ipv6 disabled filters loopback_address`() {
+        val cfg = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            {
+              "inbounds": [
+                {
+                  "type": "tun",
+                  "tag": "tun-in",
+                  "address": ["172.19.0.1/30", "fdfe:dcba:9876::1/126"],
+                  "loopback_address": ["10.7.0.2", "fd00::2"],
+                  "include_interface": ["wlan0"],
+                  "route_exclude_address_set": ["existing-set"]
+                }
+              ],
+              "route": {
+                "rule_set": [
+                  { "tag": "existing-set", "type": "remote", "url": "https://example.com/a.srs" },
+                  { "tag": "geoip-cn", "type": "remote", "url": "https://example.com/b.srs" }
+                ]
+              },
+              "outbounds": [{ "type": "direct", "tag": "direct" }]
+            }
+            """.trimIndent(),
+        )
+        val out = RuntimeTunInjector.inject(
+            cfg,
+            RuntimeTunParams(
+                runMode = ServiceMode.ROOT_TUN,
+                ipv6Enabled = false,
+                myUid = 10100,
+                sharedInterfaces = listOf("ap0"),
+                bypassRuleSetTags = listOf("geoip-cn"),
+            ),
+        )
+        val tun = out["inbounds"]!!.jsonArray[0].jsonObject
+        assertEquals(listOf("10.7.0.2"), tun["loopback_address"]!!.jsonArray.map { it.jsonPrimitive.content })
+        assertEquals(listOf("lo", "wlan0", "ap0"), tun["include_interface"]!!.jsonArray.map { it.jsonPrimitive.content })
+        assertEquals(
+            listOf("existing-set", "geoip-cn"),
+            tun["route_exclude_address_set"]!!.jsonArray.map { it.jsonPrimitive.content },
+        )
     }
 }

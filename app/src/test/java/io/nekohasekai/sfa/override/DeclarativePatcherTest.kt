@@ -299,4 +299,52 @@ class DeclarativePatcherTest {
         assertNull(newOut["server!"])
         assertEquals("127.0.0.1", newOut["server"]!!.jsonPrimitive.content)
     }
+
+    @Test
+    fun `force modifiers normalize nested directives and mixed multi-tag rule_set arrays merge without leaking meta keys`() {
+        val base = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            {
+              "route": {
+                "final": "old",
+                "rule_set": [
+                  { "tag": "geosite-cn", "type": "remote", "url": "https://a.test/cn.srs" },
+                  { "tag": ["geoip-cn", "geoip-priv"], "type": "remote", "url": "https://a.test/{tag}.srs" }
+                ]
+              }
+            }
+            """.trimIndent(),
+        )
+        val forcePatch = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            route!:
+              final: direct
+              -stale: true
+              rules+:
+                - outbound: direct
+            """.trimIndent(),
+        )
+        val forced = DeclarativePatcher.applyPatch(base, forcePatch)
+        val forcedRoute = forced["route"]!!.jsonObject
+        assertEquals("direct", forcedRoute["final"]!!.jsonPrimitive.content)
+        assertNull(forcedRoute["-stale"])
+        assertNull(forcedRoute["rules+"])
+        assertEquals(1, forcedRoute["rules"]!!.jsonArray.size)
+
+        val mixedPatch = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            route:
+              rule_set:
+                - tag: geosite-cn
+                  _delete: true
+                - tag: ["geoip-cn", "geoip-priv"]
+                  download_detour: direct
+            """.trimIndent(),
+        )
+        val mixed = DeclarativePatcher.applyPatch(base, mixedPatch)
+        val ruleSets = mixed["route"]!!.jsonObject["rule_set"]!!.jsonArray
+        assertEquals(1, ruleSets.size)
+        assertEquals("direct", ruleSets[0].jsonObject["download_detour"]!!.jsonPrimitive.content)
+        assertNull(ruleSets[0].jsonObject["_delete"])
+    }
 }

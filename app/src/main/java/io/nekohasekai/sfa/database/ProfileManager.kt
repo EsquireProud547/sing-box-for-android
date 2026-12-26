@@ -75,7 +75,9 @@ object ProfileManager {
 
     suspend fun delete(profile: Profile): Int {
         try {
-            return instance.profileDao().delete(profile)
+            val res = instance.profileDao().delete(profile)
+            runCatching { OverrideManager.deleteByScopeProfileIds(listOf(profile.id)) }
+            return res
         } finally {
             onProfilesChanged()
         }
@@ -83,7 +85,9 @@ object ProfileManager {
 
     suspend fun delete(profiles: List<Profile>): Int {
         try {
-            return instance.profileDao().delete(profiles)
+            val res = instance.profileDao().delete(profiles)
+            runCatching { OverrideManager.deleteByScopeProfileIds(profiles.map { it.id }) }
+            return res
         } finally {
             onProfilesChanged()
         }

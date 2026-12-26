@@ -126,6 +126,7 @@ fun ServiceSettingsScreen(
     var tunSharedInterfaces by remember { mutableStateOf(Settings.tunSharedInterfaces.joinToString(", ")) }
     var tunBypassRuleSets by remember { mutableStateOf(Settings.tunBypassRuleSetTags.joinToString(", ")) }
     var rootBootScript by remember { mutableStateOf(Settings.rootBootScriptEnabled) }
+    var isSyncingBootScript by remember { mutableStateOf(false) }
 
     var showStackDialog by remember { mutableStateOf(false) }
     var showMtuDialog by remember { mutableStateOf(false) }
@@ -566,24 +567,33 @@ fun ServiceSettingsScreen(
                         trailingContent = {
                             Switch(
                                 checked = rootBootScript,
+                                enabled = !isSyncingBootScript,
                                 onCheckedChange = { checked ->
+                                    if (isSyncingBootScript) return@Switch
+                                    isSyncingBootScript = true
                                     val appContext = context.applicationContext
                                     // Run on ServiceTransitions.scope so backing out mid-su never leaves
                                     // the Magisk boot script out-of-sync with Settings.rootBootScriptEnabled.
                                     ServiceTransitions.scope.launch {
-                                        val res = RootDaemonController.syncBootScript(checked)
-                                        if (res.isSuccess) {
-                                            Settings.rootBootScriptEnabled = checked
-                                            withContext(Dispatchers.Main) {
-                                                rootBootScript = checked
+                                        try {
+                                            val res = RootDaemonController.syncBootScript(checked)
+                                            if (res.isSuccess) {
+                                                Settings.rootBootScriptEnabled = checked
+                                                withContext(Dispatchers.Main) {
+                                                    rootBootScript = checked
+                                                }
+                                            } else {
+                                                withContext(Dispatchers.Main) {
+                                                    Toast.makeText(
+                                                        appContext,
+                                                        res.exceptionOrNull()?.message ?: "Failed",
+                                                        Toast.LENGTH_LONG,
+                                                    ).show()
+                                                }
                                             }
-                                        } else {
+                                        } finally {
                                             withContext(Dispatchers.Main) {
-                                                Toast.makeText(
-                                                    appContext,
-                                                    res.exceptionOrNull()?.message ?: "Failed",
-                                                    Toast.LENGTH_LONG,
-                                                ).show()
+                                                isSyncingBootScript = false
                                             }
                                         }
                                     }

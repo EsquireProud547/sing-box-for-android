@@ -79,4 +79,17 @@ class YamlJsonCodecTest {
         assertEquals(bigInt.toString(), YamlJsonCodec.anyToJsonElement(bigInt).jsonPrimitive.content)
         assertEquals(bigDec.toPlainString(), YamlJsonCodec.anyToJsonElement(bigDec).jsonPrimitive.content)
     }
+
+    @Test
+    fun `stripJsonCommentsAndTrailingCommas preserves token separation for block comments and rejects unterminated comments`() {
+        val stripped = YamlJsonCodec.stripJsonCommentsAndTrailingCommas("{\"a\":1/*c*/, \"b\":/*sep*/true}")
+        val obj = YamlJsonCodec.parseConfigToJsonObject(stripped)
+        assertEquals("1", obj["a"]?.jsonPrimitive?.content)
+        assertEquals("true", obj["b"]?.jsonPrimitive?.content)
+
+        val unterminated = runCatching {
+            YamlJsonCodec.stripJsonCommentsAndTrailingCommas("{\"a\": 1 /* unclosed")
+        }
+        assertTrue(unterminated.isFailure)
+    }
 }

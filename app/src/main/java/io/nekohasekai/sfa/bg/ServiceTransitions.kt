@@ -9,10 +9,14 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.Executors
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 /**
  * Serializes mode transitions between Root TUN and VPN/NORMAL services so old daemons,
@@ -20,6 +24,7 @@ import kotlinx.coroutines.withTimeoutOrNull
  */
 object ServiceTransitions {
     private val transitionMutex = Mutex()
+    private val probeExecutor = Executors.newCachedThreadPool()
     private val _isSwitchingMode = MutableStateFlow(false)
 
     /** Global mode-switch guard shared across recompositions and navigation away from Settings. */
@@ -115,9 +120,7 @@ object ServiceTransitions {
                 // treat it as alive and keep probing until the overall deadline.
                 withTimeoutOrNull(1_000L) {
                     try {
-                        checkNotNull(newStandaloneCommandClient()).use { client ->
-                            client.getStartedAt()
-                        }
+                        probeCommandServerAlive()
                         true
                     } catch (e: CancellationException) {
                         // Must propagate TimeoutCancellationException so withTimeoutOrNull returns
@@ -130,6 +133,21 @@ object ServiceTransitions {
             }
             if (!alive) return
             delay(200L)
+        }
+    }
+
+    private suspend fun probeCommandServerAlive() = suspendCancellableCoroutine<Unit> { cont ->
+        val client = checkNotNull(newStandaloneCommandClient())
+        cont.invokeOnCancellation {
+            runCatching { client.disconnect() }
+        }
+        probeExecutor.execute {
+            try {
+                client.use { it.getStartedAt() }
+                if (cont.isActive) cont.resume(Unit)
+            } catch (t: Throwable) {
+                if (cont.isActive) cont.resumeWithException(t)
+            }
         }
     }
 }

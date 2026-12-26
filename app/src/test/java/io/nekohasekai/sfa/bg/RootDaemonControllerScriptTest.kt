@@ -5,6 +5,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import java.nio.file.Files
 
 class RootDaemonControllerScriptTest {
     @Test
@@ -25,8 +26,13 @@ class RootDaemonControllerScriptTest {
             "shell must not reference unset Kotlin variable names",
             script.contains("\${rulesPath}") || script.contains("\${legacyRulesPath}"),
         )
-        assertTrue(script.contains("/-j sing-box(-[A-Za-z0-9_.-]+)?( |\$)/"))
-        assertTrue(script.contains("sub(/^-A /, \"-D \")"))
+        assertFalse(
+            "cleanup script must not rely on awk (absent on legacy Android API 23-28)",
+            script.contains("awk "),
+        )
+        assertTrue(script.contains("extract_singtun_del_rules"))
+        assertTrue(script.contains("extract_singtun_chains"))
+        assertTrue(script.contains("\"-D \${line#-A }\""))
         assertTrue(script.contains("--noflush -w 2"))
         assertTrue(
             "iptables-restore failure must fall back to per-rule deletion instead of swallowing with || true",
@@ -37,9 +43,11 @@ class RootDaemonControllerScriptTest {
         assertTrue(script.contains("table 2022"))
         assertTrue(script.contains("ip rule del pref 1"))
         assertTrue(script.contains("ip -6 rule del pref 1"))
-        assertTrue(script.contains("-D \"\$hk\" -p udp --dport 53 -j \"\$ch\""))
-        assertTrue(script.contains("-D \"\$hk\" -p tcp --dport 53 -j \"\$ch\""))
+        assertTrue(script.contains("-D \"\$hk\" -p \"\$proto\" --dport 53 -j \"\$ch\""))
         assertTrue(script.contains("-D \"\$hk\" -j \"\$ch\""))
+        assertTrue(script.contains("inet_goto)"))
+        assertTrue(script.contains("inet6_goto)"))
+        assertTrue(script.endsWith("exit \"\$clean_rc\""))
         // Flush loop must appear before delete loop so cross-chain references do not block -X.
         val flushIdx = script.indexOf("-F \"\$ch\"")
         val deleteIdx = script.indexOf("-X \"\$ch\"")
@@ -240,5 +248,73 @@ class RootDaemonControllerScriptTest {
         assertTrue(script.contains("command -v ip6tables"))
         assertTrue(script.contains("command -v \"\$restore_bin\""))
         assertFalse(script.contains("[ ! -x \"\$restore_bin\" ]"))
+    }
+
+    @Test
+    fun `buildResidualCleanupScript returns non-zero on xtables lock and zero on clean POSIX sh run`() {
+        val shBin = File("/bin/sh")
+        if (!shBin.exists()) return
+        val tempDir = Files.createTempDirectory("narabox-cleanup-sh-").toFile()
+        try {
+            val rulesFile = File(tempDir, "root-tun-dns.rules").apply {
+                writeText("inet 8999 2022 172.19.0.2/32\ninet_goto 8998 9000 0x4000000 1.1.1.1/32\n")
+            }
+            val legacyRules = File(tempDir, "legacy.rules")
+            val legacyPrio = File(tempDir, "legacy.prio")
+            val ipLog = File(tempDir, "ip.log")
+
+            // Mock binaries on PATH (override /system/bin fallback via script edit to use PATH lookup).
+            File(tempDir, "ip").apply {
+                writeText("#!/bin/sh\necho \"\$*\" >> ${ipLog.absolutePath}\nexit 1\n")
+                setExecutable(true)
+            }
+            File(tempDir, "ndc").apply {
+                writeText("#!/bin/sh\nexit 0\n")
+                setExecutable(true)
+            }
+            val ipt = File(tempDir, "iptables").apply {
+                writeText(
+                    """
+                    #!/bin/sh
+                    case " $* " in
+                      *" -D "*) exit 1 ;;
+                      *" -S "*) exit 0 ;;
+                    esac
+                    exit 0
+                    """.trimIndent() + "\n",
+                )
+                setExecutable(true)
+            }
+            val ip6t = File(tempDir, "ip6tables").apply {
+                writeText(ipt.readText())
+                setExecutable(true)
+            }
+            val script = RootDaemonController.buildResidualCleanupScript(
+                rulesFilePath = rulesFile.absolutePath,
+                legacyRulesFilePath = legacyRules.absolutePath,
+                legacyPrioFilePath = legacyPrio.absolutePath,
+                includeSharedSingTun = true,
+            )
+                .replace("IPT=/system/bin/iptables", "IPT=${ipt.absolutePath}")
+                .replace("IP6T=/system/bin/ip6tables", "IP6T=${ip6t.absolutePath}")
+
+            val pbOk = ProcessBuilder("/bin/sh", "-c", script).apply {
+                environment()["PATH"] = "${tempDir.absolutePath}:${System.getenv("PATH")}"
+            }.start()
+            assertEquals(0, pbOk.waitFor())
+            assertFalse(rulesFile.exists())
+            val loggedIp = ipLog.readText()
+            assertTrue(loggedIp.contains("rule del prio 8999 table 2022 to 172.19.0.2/32"))
+            assertTrue(loggedIp.contains("rule del prio 8998 fwmark 0x4000000/0x4000000 to 1.1.1.1/32 goto 9000"))
+
+            // Simulate xtables lock (exit 4): script must return non-zero instead of 0.
+            ipt.writeText("#!/bin/sh\nexit 4\n")
+            val pbLock = ProcessBuilder("/bin/sh", "-c", script).apply {
+                environment()["PATH"] = "${tempDir.absolutePath}:${System.getenv("PATH")}"
+            }.start()
+            assertEquals(1, pbLock.waitFor())
+        } finally {
+            tempDir.deleteRecursively()
+        }
     }
 }

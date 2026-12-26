@@ -737,7 +737,7 @@ fun ProfilesCard(
                                 checkConfig(mergedJson)
                                 val nextId = ProfileManager.nextFileID()
                                 val configDir = File(appContext.filesDir, "configs").apply { mkdirs() }
-                                val outFile = File(configDir, "config_$nextId.json")
+                                val outFile = File(configDir, "$nextId.json")
                                 outFile.writeTextAtomically(mergedJson)
                                 val created = try {
                                     val newProfile = Profile(

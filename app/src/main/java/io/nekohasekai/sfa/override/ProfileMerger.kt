@@ -168,20 +168,35 @@ object ProfileMerger {
                     // or to any unmerged secondary tag.
                     updatedMap.remove("detour")
                 }
+                val httpClientObj = ob["http_client"] as? JsonObject
+                if (httpClientObj != null) {
+                    val hcDetourTag = extractOutboundRefTag(httpClientObj["detour"])
+                    val remappedHcDetour = remapOutboundRef(httpClientObj["detour"], profileTagMap)
+                    if (remappedHcDetour != null) {
+                        val hcMap = LinkedHashMap<String, JsonElement>(httpClientObj)
+                        hcMap["detour"] = remappedHcDetour
+                        updatedMap["http_client"] = JsonObject(hcMap)
+                    } else if (
+                        profileIdx > 0 &&
+                        hcDetourTag != null &&
+                        (
+                            hcDetourTag in profileGroupTags ||
+                                (hcDetourTag !in profileTagMap && hcDetourTag !in builtInTags && hcDetourTag !in endpointTags)
+                            )
+                    ) {
+                        val hcMap = LinkedHashMap<String, JsonElement>(httpClientObj)
+                        hcMap.remove("detour")
+                        updatedMap["http_client"] = JsonObject(hcMap)
+                    }
+                }
                 collectedProxyOutbounds.add(JsonObject(updatedMap))
             }
         }
 
         // Remap detours on base built-in outbounds in case they target a renamed base proxy node.
         for (ob in baseBuiltInOutbounds) {
-            val remappedDetour = remapOutboundRef(ob["detour"], baseTagRenameMap)
-            if (remappedDetour != null) {
-                val updated = LinkedHashMap<String, JsonElement>(ob)
-                updated["detour"] = remappedDetour
-                mergedOutbounds.add(JsonObject(updated))
-            } else {
-                mergedOutbounds.add(ob)
-            }
+            val (updated, _) = remapDetourInObject(ob, baseTagRenameMap, listOf("http_client"))
+            mergedOutbounds.add(updated)
         }
         mergedOutbounds.addAll(extraBuiltInOutbounds)
         mergedOutbounds.addAll(collectedProxyOutbounds)
@@ -287,17 +302,21 @@ object ProfileMerger {
             remapBaseReferences(base, baseTagRenameMap)
         }
         if (droppedGroupTags.isNotEmpty()) {
-            val fallbackTag = mergedOutbounds.firstNotNullOfOrNull {
-                (it["tag"] as? JsonPrimitive)?.contentOrNull
-            }
+            // Prefer a non-block outbound (group > proxy > direct > any) as fallback so traffic
+            // is never silently blackholed by a "block" outbound.
+            val fallbackTag = mergedOutbounds
+                .firstOrNull { ((it["type"] as? JsonPrimitive)?.contentOrNull) != "block" && (it["tag"] as? JsonPrimitive)?.contentOrNull != null }
+                ?.let { (it["tag"] as? JsonPrimitive)?.contentOrNull }
+                ?: mergedOutbounds.firstNotNullOfOrNull { (it["tag"] as? JsonPrimitive)?.contentOrNull }
             if (fallbackTag != null) {
                 val droppedRemap = droppedGroupTags.associateWith { fallbackTag }
                 val remappedOutbounds = mergedOutbounds.map { ob ->
-                    val (updatedOb, _) = remapDetourInObject(ob, droppedRemap, listOf("http_client"))
+                    val obTag = (ob["tag"] as? JsonPrimitive)?.contentOrNull
+                    val (updatedOb, _) = remapDetourInObject(ob, droppedRemap, listOf("http_client"), selfTag = obTag)
                     updatedOb
                 }
                 base["outbounds"] = JsonArray(remappedOutbounds)
-                remapBaseReferences(base, droppedRemap)
+                remapBaseReferences(base, droppedRemap, remapOutboundsHttpClient = false)
             } else {
                 cleanupDroppedGroupFinal(base, droppedGroupTags, null)
             }
@@ -380,6 +399,7 @@ object ProfileMerger {
     private fun remapBaseReferences(
         base: LinkedHashMap<String, JsonElement>,
         renameMap: Map<String, String>,
+        remapOutboundsHttpClient: Boolean = false,
     ) {
         val routeElem = base["route"] as? JsonObject
         if (routeElem != null) {
@@ -476,11 +496,13 @@ object ProfileMerger {
                 base["ntp"] = JsonObject(ntpMap)
             }
         }
-        val outboundsArray = base["outbounds"] as? JsonArray
-        if (outboundsArray != null) {
-            val (updatedOutbounds, obHcChanged) = remapNestedOnlyInArray(outboundsArray, renameMap, listOf("http_client"))
-            if (obHcChanged) {
-                base["outbounds"] = updatedOutbounds
+        if (remapOutboundsHttpClient) {
+            val outboundsArray = base["outbounds"] as? JsonArray
+            if (outboundsArray != null) {
+                val (updatedOutbounds, obHcChanged) = remapNestedOnlyInArray(outboundsArray, renameMap, listOf("http_client"))
+                if (obHcChanged) {
+                    base["outbounds"] = updatedOutbounds
+                }
             }
         }
         val inboundsArray = base["inbounds"] as? JsonArray
@@ -547,14 +569,11 @@ object ProfileMerger {
                     }
                 }
                 val tlsObj = (map ?: obj)["tls"] as? JsonObject
-                val acmeObj = tlsObj?.get("acme") as? JsonObject
-                if (tlsObj != null && acmeObj != null) {
-                    val (updatedAcme, acmeChanged) = remapDetourInObject(acmeObj, renameMap, listOf("http_client"))
-                    if (acmeChanged) {
+                if (tlsObj != null) {
+                    val (updatedTls, tlsChanged) = remapInboundTlsDetours(tlsObj, renameMap)
+                    if (tlsChanged) {
                         if (map == null) map = LinkedHashMap(obj)
-                        val tlsMap = LinkedHashMap<String, JsonElement>(tlsObj)
-                        tlsMap["acme"] = updatedAcme
-                        map["tls"] = JsonObject(tlsMap)
+                        map["tls"] = updatedTls
                     }
                 }
                 if (map != null) {
@@ -635,29 +654,10 @@ object ProfileMerger {
             }
             val tlsObj = (map ?: obj)["tls"] as? JsonObject
             if (tlsObj != null) {
-                var tlsMap: LinkedHashMap<String, JsonElement>? = null
-                val acmeObj = tlsObj["acme"] as? JsonObject
-                if (acmeObj != null) {
-                    val (updatedAcme, acmeChanged) = remapDetourInObject(acmeObj, renameMap, listOf("http_client"))
-                    if (acmeChanged) {
-                        tlsMap = LinkedHashMap(tlsObj)
-                        tlsMap["acme"] = updatedAcme
-                    }
-                }
-                val realityObj = (tlsMap ?: tlsObj)["reality"] as? JsonObject
-                val realityHandshake = realityObj?.get("handshake") as? JsonObject
-                if (realityObj != null && realityHandshake != null) {
-                    val (updatedHs, hsChanged) = remapDetourInObject(realityHandshake, renameMap)
-                    if (hsChanged) {
-                        if (tlsMap == null) tlsMap = LinkedHashMap(tlsObj)
-                        val realityMap = LinkedHashMap<String, JsonElement>(realityObj)
-                        realityMap["handshake"] = updatedHs
-                        tlsMap["reality"] = JsonObject(realityMap)
-                    }
-                }
-                if (tlsMap != null) {
+                val (updatedTls, tlsChanged) = remapInboundTlsDetours(tlsObj, renameMap)
+                if (tlsChanged) {
                     if (map == null) map = LinkedHashMap(obj)
-                    map["tls"] = JsonObject(tlsMap)
+                    map["tls"] = updatedTls
                 }
             }
             val handshakeBySni = (map ?: obj)["handshake_for_server_name"] as? JsonObject
@@ -687,20 +687,60 @@ object ProfileMerger {
         return JsonArray(updated) to changed
     }
 
+    private fun remapInboundTlsDetours(
+        tlsObj: JsonObject,
+        renameMap: Map<String, String>,
+    ): Pair<JsonObject, Boolean> {
+        var tlsMap: LinkedHashMap<String, JsonElement>? = null
+        val acmeObj = tlsObj["acme"] as? JsonObject
+        if (acmeObj != null) {
+            val (updatedAcme, acmeChanged) = remapDetourInObject(acmeObj, renameMap, listOf("http_client"))
+            if (acmeChanged) {
+                tlsMap = LinkedHashMap(tlsObj)
+                tlsMap["acme"] = updatedAcme
+            }
+        }
+        val certProviderObj = (tlsMap ?: tlsObj)["certificate_provider"] as? JsonObject
+        if (certProviderObj != null) {
+            val (updatedProvider, providerChanged) = remapDetourInObject(certProviderObj, renameMap, listOf("http_client"))
+            if (providerChanged) {
+                if (tlsMap == null) tlsMap = LinkedHashMap(tlsObj)
+                tlsMap["certificate_provider"] = updatedProvider
+            }
+        }
+        val realityObj = (tlsMap ?: tlsObj)["reality"] as? JsonObject
+        val realityHandshake = realityObj?.get("handshake") as? JsonObject
+        if (realityObj != null && realityHandshake != null) {
+            val (updatedHs, hsChanged) = remapDetourInObject(realityHandshake, renameMap)
+            if (hsChanged) {
+                if (tlsMap == null) tlsMap = LinkedHashMap(tlsObj)
+                val realityMap = LinkedHashMap<String, JsonElement>(realityObj)
+                realityMap["handshake"] = updatedHs
+                tlsMap["reality"] = JsonObject(realityMap)
+            }
+        }
+        return if (tlsMap != null) JsonObject(tlsMap) to true else tlsObj to false
+    }
+
     private fun remapDetourInObject(
         obj: JsonObject,
         renameMap: Map<String, String>,
         nestedDialerKeys: List<String> = emptyList(),
+        selfTag: String? = null,
     ): Pair<JsonObject, Boolean> {
         var map: LinkedHashMap<String, JsonElement>? = null
         val remappedDetour = remapOutboundRef(obj["detour"], renameMap)
         if (remappedDetour != null) {
             map = LinkedHashMap(obj)
-            map["detour"] = remappedDetour
+            if (selfTag != null && extractOutboundRefTag(remappedDetour) == selfTag) {
+                map.remove("detour")
+            } else {
+                map["detour"] = remappedDetour
+            }
         }
         for (nestedKey in nestedDialerKeys) {
             val nestedObj = (map?.get(nestedKey) ?: obj[nestedKey]) as? JsonObject ?: continue
-            val (updatedNested, nestedChanged) = remapDetourInObject(nestedObj, renameMap)
+            val (updatedNested, nestedChanged) = remapDetourInObject(nestedObj, renameMap, selfTag = selfTag)
             if (nestedChanged) {
                 if (map == null) map = LinkedHashMap(obj)
                 map[nestedKey] = updatedNested

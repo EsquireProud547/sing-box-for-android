@@ -76,8 +76,20 @@ object YamlJsonCodec {
                 }
                 if (next == '*') {
                     i += 2
-                    while (i + 1 < input.length && !(input[i] == '*' && input[i + 1] == '/')) i++
-                    i = (i + 2).coerceAtMost(input.length)
+                    var closed = false
+                    while (i + 1 < input.length) {
+                        if (input[i] == '*' && input[i + 1] == '/') {
+                            i += 2
+                            closed = true
+                            break
+                        }
+                        i++
+                    }
+                    if (!closed) {
+                        throw IllegalArgumentException("Unterminated block comment in JSON")
+                    }
+                    // Preserve token separation where a block comment sat between adjacent tokens.
+                    noComments.append(' ')
                     continue
                 }
             }

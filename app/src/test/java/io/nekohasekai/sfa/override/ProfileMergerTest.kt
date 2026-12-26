@@ -652,4 +652,111 @@ class ProfileMergerTest {
         assertEquals("[S1] nodeA", acme["detour"]!!.jsonPrimitive.content)
         assertEquals("[S1] nodeA", acme["http_client"]!!.jsonObject["detour"]!!.jsonObject["tag"]!!.jsonPrimitive.content)
     }
+
+    @Test
+    fun `merge remaps inline tls certificate_provider, service reality handshake, and secondary http_client detour`() {
+        val p1 = """
+            {
+              "inbounds": [
+                {
+                  "type": "vless",
+                  "tag": "vless-in",
+                  "tls": {
+                    "certificate_provider": {
+                      "type": "acme",
+                      "http_client": { "detour": "nodeA" }
+                    }
+                  }
+                }
+              ],
+              "services": [
+                {
+                  "type": "derp",
+                  "tag": "derp-svc",
+                  "tls": {
+                    "certificate_provider": {
+                      "type": "cloudflare_origin_ca",
+                      "http_client": { "detour": "nodeA" }
+                    },
+                    "reality": {
+                      "handshake": { "detour": "nodeA" }
+                    }
+                  }
+                }
+              ],
+              "outbounds": [
+                { "type": "socks", "tag": "nodeA", "server": "1.1.1.1", "server_port": 1080 },
+                { "type": "direct", "tag": "direct" }
+              ]
+            }
+        """.trimIndent()
+        val p2 = """
+            {
+              "outbounds": [
+                { "type": "socks", "tag": "nodeA", "server": "2.2.2.2", "server_port": 1080 },
+                { "type": "tailcat", "tag": "tc2", "server_public_key": "pk", "server_disco_key": "dk", "http_client": { "detour": "nodeA" } }
+              ]
+            }
+        """.trimIndent()
+        val merged = YamlJsonCodec.parseConfigToJsonObject(
+            ProfileMerger.merge(listOf("S1" to p1, "S2" to p2), addPrefix = true, deduplicate = false),
+        )
+        val vlessIn = merged["inbounds"]!!.jsonArray[0].jsonObject
+        assertEquals(
+            "[S1] nodeA",
+            vlessIn["tls"]!!.jsonObject["certificate_provider"]!!.jsonObject["http_client"]!!.jsonObject["detour"]!!.jsonPrimitive.content,
+        )
+        val derpSvc = merged["services"]!!.jsonArray[0].jsonObject
+        assertEquals(
+            "[S1] nodeA",
+            derpSvc["tls"]!!.jsonObject["certificate_provider"]!!.jsonObject["http_client"]!!.jsonObject["detour"]!!.jsonPrimitive.content,
+        )
+        assertEquals(
+            "[S1] nodeA",
+            derpSvc["tls"]!!.jsonObject["reality"]!!.jsonObject["handshake"]!!.jsonObject["detour"]!!.jsonPrimitive.content,
+        )
+        val tc2 = merged["outbounds"]!!.jsonArray.first { it.jsonObject["tag"]!!.jsonPrimitive.content == "[S2] tc2" }.jsonObject
+        assertEquals("[S2] nodeA", tc2["http_client"]!!.jsonObject["detour"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun `merge dropped group fallback avoids block outbound and self-detour cycles`() {
+        val p1 = """
+            {
+              "outbounds": [
+                { "type": "selector", "tag": "empty-grp", "outbounds": ["ghost"] },
+                { "type": "block", "tag": "block" },
+                { "type": "direct", "tag": "direct", "detour": "empty-grp" }
+              ],
+              "route": { "final": "empty-grp" }
+            }
+        """.trimIndent()
+        val p2 = """
+            {
+              "outbounds": []
+            }
+        """.trimIndent()
+        val merged = YamlJsonCodec.parseConfigToJsonObject(
+            ProfileMerger.merge(listOf("S1" to p1, "S2" to p2), addPrefix = true, deduplicate = false),
+        )
+        // empty-grp falls back to built-in direct/block? Wait: empty-grp gets builtInTags when nodes are empty.
+        // Force an actual dropped group by having zero nodes and zero built-ins in groups:
+        val p1Drop = """
+            {
+              "outbounds": [
+                { "type": "selector", "tag": "grpA", "outbounds": ["grpB"] },
+                { "type": "selector", "tag": "grpB", "outbounds": ["ghost"] },
+                { "type": "block", "tag": "block" },
+                { "type": "direct", "tag": "direct", "detour": "grpB" }
+              ],
+              "route": { "final": "grpB" }
+            }
+        """.trimIndent()
+        val merged2 = YamlJsonCodec.parseConfigToJsonObject(
+            ProfileMerger.merge(listOf("S1" to p1Drop, "S2" to p2), addPrefix = true, deduplicate = false),
+        )
+        val direct = merged2["outbounds"]!!.jsonArray.first { it.jsonObject["tag"]!!.jsonPrimitive.content == "direct" }.jsonObject
+        assertTrue(direct["detour"]?.jsonPrimitive?.content != "direct")
+        assertTrue(merged["route"]!!.jsonObject["final"]!!.jsonPrimitive.content != "block")
+    }
 }

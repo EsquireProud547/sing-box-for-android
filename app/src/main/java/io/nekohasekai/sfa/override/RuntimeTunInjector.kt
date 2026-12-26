@@ -107,6 +107,7 @@ object RuntimeTunInjector {
         "socks",
         "http",
         "shadowsocks",
+        "shadowsocksr",
         "vmess",
         "trojan",
         "naive",
@@ -119,6 +120,37 @@ object RuntimeTunInjector {
         "ssh",
         "tor",
         "snell",
+        "openvpn",
+        "openconnect",
+        "ikev2",
+        "sstp",
+        "masque",
+        "tailcat",
+    )
+
+    // Direct outbounds configuring any of these fields alter routing, destination, interface
+    // binding, or fragmentation and must NOT be converted to kernel-level `action: "bypass"`.
+    private val NON_BYPASSABLE_DIRECT_KEYS = setOf(
+        "detour",
+        "override_address",
+        "override_port",
+        "bind_interface",
+        "inet4_bind_address",
+        "inet6_bind_address",
+        "bind_address_no_port",
+        "netns",
+        "protect_path",
+        "routing_mark",
+        "network_strategy",
+        "network_type",
+        "fallback_network_type",
+        "domain_resolver",
+        "domain_strategy",
+        "tcp_fragment",
+        "tls_fragment",
+        "tls_record_fragment",
+        "fragment",
+        "fragment_fallback_delay",
     )
 
     // Loopback (127.0.0.0/8, ::1/128) is deliberately absent: Android VpnService.Builder rejects
@@ -191,6 +223,7 @@ object RuntimeTunInjector {
             if (!params.ipv6Enabled) {
                 filterOutPrefixes(tunMap, "address") { it.contains(":") }
                 filterOutPrefixes(tunMap, "dns_address") { it.contains(":") }
+                filterOutPrefixes(tunMap, "loopback_address") { it.contains(":") }
                 filterOutPrefixes(tunMap, "route_address") { it.contains(":") }
                 filterOutPrefixes(tunMap, "route_exclude_address") { it.contains(":") }
             }
@@ -306,7 +339,8 @@ object RuntimeTunInjector {
                     .map { it.trim() }
                     .filter { it.isNotEmpty() }
                 if (cleanedSharedIfaces.isNotEmpty()) {
-                    val ifaces = (listOf("lo") + cleanedSharedIfaces).distinct()
+                    val existingIfaces = asStringList(tunMap["include_interface"])
+                    val ifaces = (listOf("lo") + existingIfaces + cleanedSharedIfaces).distinct()
                     tunMap["include_interface"] = JsonArray(ifaces.map { JsonPrimitive(it) })
                 }
 
@@ -316,7 +350,9 @@ object RuntimeTunInjector {
                         ?.toSet() ?: emptySet()
                     val validTags = params.bypassRuleSetTags.filter { it in definedRuleSets }.distinct()
                     if (validTags.isNotEmpty()) {
-                        tunMap["route_exclude_address_set"] = JsonArray(validTags.map { JsonPrimitive(it) })
+                        val existingExcludeSets = asStringList(tunMap["route_exclude_address_set"])
+                        val mergedExcludeSets = (existingExcludeSets + validTags).distinct()
+                        tunMap["route_exclude_address_set"] = JsonArray(mergedExcludeSets.map { JsonPrimitive(it) })
                     }
                 }
 
@@ -480,16 +516,23 @@ object RuntimeTunInjector {
         routeObj: LinkedHashMap<String, JsonElement>,
     ) {
         val rules = routeObj["rules"] as? JsonArray ?: return
-        val directTags = (root["outbounds"] as? JsonArray)
+        val outboundsArray = root["outbounds"] as? JsonArray
+        val hasDirectOutbound = outboundsArray?.any { elem ->
+            ((elem as? JsonObject)?.get("type") as? JsonPrimitive)?.contentOrNull == "direct"
+        } == true
+        val directTags = outboundsArray
             ?.mapNotNull { elem ->
                 val obj = elem as? JsonObject ?: return@mapNotNull null
                 val type = (obj["type"] as? JsonPrimitive)?.contentOrNull
                 val tag = (obj["tag"] as? JsonPrimitive)?.contentOrNull
-                if (type == "direct" && !tag.isNullOrBlank()) tag else null
+                if (type != "direct" || tag.isNullOrBlank()) return@mapNotNull null
+                if (obj.keys.any { it in NON_BYPASSABLE_DIRECT_KEYS }) return@mapNotNull null
+                tag
             }
             ?.toSet()
-            ?.takeIf { it.isNotEmpty() }
-            ?: setOf("direct")
+            ?: emptySet()
+        val effectiveDirectTags = if (hasDirectOutbound) directTags else setOf("direct")
+        if (effectiveDirectTags.isEmpty()) return
 
         var changed = false
         val updated = rules.map { elem ->
@@ -499,7 +542,7 @@ object RuntimeTunInjector {
                 return@map elem
             }
             val outbound = extractOutboundRefTag(obj["outbound"])
-            if (outbound != null && outbound in directTags) {
+            if (outbound != null && outbound in effectiveDirectTags) {
                 changed = true
                 val map = LinkedHashMap<String, JsonElement>(obj)
                 map["action"] = JsonPrimitive("bypass")
@@ -787,14 +830,11 @@ object RuntimeTunInjector {
                     map["dashboard"] = JsonObject(dashboardMap)
                 }
                 val tlsObj = (map ?: obj)["tls"] as? JsonObject
-                val acmeObj = tlsObj?.get("acme") as? JsonObject
-                if (tlsObj != null && acmeObj != null) {
-                    val (strippedAcme, acmeChanged) = stripRoutingMarkFromObject(acmeObj, listOf("http_client"))
-                    if (acmeChanged) {
+                if (tlsObj != null) {
+                    val (strippedTls, tlsChanged) = stripInboundTlsRoutingMarks(tlsObj)
+                    if (tlsChanged) {
                         if (map == null) map = LinkedHashMap(obj)
-                        val tlsMap = LinkedHashMap<String, JsonElement>(tlsObj)
-                        tlsMap["acme"] = strippedAcme
-                        map["tls"] = JsonObject(tlsMap)
+                        map["tls"] = strippedTls
                     }
                 }
                 if (map != null) {
@@ -882,26 +922,9 @@ object RuntimeTunInjector {
 
         val tlsObj = inboundMap["tls"] as? JsonObject
         if (tlsObj != null) {
-            val tlsMap = LinkedHashMap<String, JsonElement>(tlsObj)
-            var tlsChanged = false
-            val acmeObj = tlsMap["acme"] as? JsonObject
-            if (acmeObj != null) {
-                val (strippedAcme, acmeChanged) = stripRoutingMarkFromObject(acmeObj, listOf("http_client"))
-                if (acmeChanged) {
-                    tlsMap["acme"] = strippedAcme
-                    tlsChanged = true
-                }
-            }
-            val realityObj = tlsMap["reality"] as? JsonObject
-            val realityHandshake = realityObj?.get("handshake") as? JsonObject
-            if (realityObj != null && realityHandshake != null && realityHandshake.containsKey("routing_mark")) {
-                val realityMap = LinkedHashMap<String, JsonElement>(realityObj)
-                realityMap["handshake"] = JsonObject(realityHandshake.filterKeys { it != "routing_mark" })
-                tlsMap["reality"] = JsonObject(realityMap)
-                tlsChanged = true
-            }
+            val (strippedTls, tlsChanged) = stripInboundTlsRoutingMarks(tlsObj)
             if (tlsChanged) {
-                inboundMap["tls"] = JsonObject(tlsMap)
+                inboundMap["tls"] = strippedTls
                 changed = true
             }
         }
@@ -930,6 +953,36 @@ object RuntimeTunInjector {
         }
 
         return (if (changed) JsonObject(inboundMap) else obj) to changed
+    }
+
+    private fun stripInboundTlsRoutingMarks(tlsObj: JsonObject): Pair<JsonObject, Boolean> {
+        val tlsMap = LinkedHashMap<String, JsonElement>(tlsObj)
+        var tlsChanged = false
+        val acmeObj = tlsMap["acme"] as? JsonObject
+        if (acmeObj != null) {
+            val (strippedAcme, acmeChanged) = stripRoutingMarkFromObject(acmeObj, listOf("http_client"))
+            if (acmeChanged) {
+                tlsMap["acme"] = strippedAcme
+                tlsChanged = true
+            }
+        }
+        val certProviderObj = tlsMap["certificate_provider"] as? JsonObject
+        if (certProviderObj != null) {
+            val (strippedProvider, providerChanged) = stripRoutingMarkFromObject(certProviderObj, listOf("http_client"))
+            if (providerChanged) {
+                tlsMap["certificate_provider"] = strippedProvider
+                tlsChanged = true
+            }
+        }
+        val realityObj = tlsMap["reality"] as? JsonObject
+        val realityHandshake = realityObj?.get("handshake") as? JsonObject
+        if (realityObj != null && realityHandshake != null && realityHandshake.containsKey("routing_mark")) {
+            val realityMap = LinkedHashMap<String, JsonElement>(realityObj)
+            realityMap["handshake"] = JsonObject(realityHandshake.filterKeys { it != "routing_mark" })
+            tlsMap["reality"] = JsonObject(realityMap)
+            tlsChanged = true
+        }
+        return (if (tlsChanged) JsonObject(tlsMap) else tlsObj) to tlsChanged
     }
 
     private fun normalizeLegacyTunFields(tunMap: LinkedHashMap<String, JsonElement>) {

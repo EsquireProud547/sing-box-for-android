@@ -46,7 +46,7 @@ object OverrideManager {
 
     suspend fun listEnabledForProfile(profileId: Long): List<OverrideItem> = dao().listEnabledForProfile(profileId)
 
-    suspend fun create(item: OverrideItem, content: String): OverrideItem {
+    suspend fun create(item: OverrideItem, content: String): OverrideItem = mutationMutex.withLock {
         item.userOrder = nextOrder()
         item.id = dao().insert(item)
         val file = fileFor(item.id, item.type)
@@ -60,12 +60,15 @@ object OverrideManager {
             throw e
         }
         notifyChanged()
-        return item
+        item
     }
 
-    suspend fun update(item: OverrideItem, content: String? = null): Int {
+    suspend fun update(item: OverrideItem, content: String? = null): Int = mutationMutex.withLock {
+        // Verify the row still exists under mutationMutex so a concurrent delete cannot be
+        // followed by writing an orphan file on disk.
+        val existing = dao().get(item.id) ?: return@withLock 0
         val desiredFile = fileFor(item.id, item.type)
-        val oldPath = item.path
+        val oldPath = item.path.ifBlank { existing.path }
         if (content != null) {
             desiredFile.writeTextAtomically(content)
             if (oldPath.isNotBlank() && oldPath != desiredFile.absolutePath) {
@@ -83,13 +86,13 @@ object OverrideManager {
         }
         val res = dao().update(item)
         notifyChanged()
-        return res
+        res
     }
 
-    suspend fun update(items: List<OverrideItem>): Int {
+    suspend fun update(items: List<OverrideItem>): Int = mutationMutex.withLock {
         val res = dao().update(items)
         notifyChanged()
-        return res
+        res
     }
 
     suspend fun move(itemId: Long, delta: Int): Boolean = mutationMutex.withLock {
@@ -119,6 +122,25 @@ object OverrideManager {
         val res = dao().delete(item)
         notifyChanged()
         res
+    }
+
+    /** Cleans up profile-scoped overrides when their owning profile(s) are deleted. */
+    suspend fun deleteByScopeProfileIds(profileIds: Collection<Long>): Int = mutationMutex.withLock {
+        val targetIds = profileIds.filter { it > 0L }.toSet()
+        if (targetIds.isEmpty()) return@withLock 0
+        val scoped = dao().list().filter { it.scopeProfileId in targetIds }
+        if (scoped.isEmpty()) return@withLock 0
+        var removed = 0
+        for (item in scoped) {
+            if (item.path.isNotBlank()) {
+                runCatching { File(item.path).delete() }
+            }
+            removed += dao().delete(item)
+        }
+        if (removed > 0) {
+            notifyChanged()
+        }
+        removed
     }
 
     fun readContent(item: OverrideItem): String {

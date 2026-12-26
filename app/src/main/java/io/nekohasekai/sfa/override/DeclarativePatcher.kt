@@ -23,6 +23,17 @@ import kotlinx.serialization.json.contentOrNull
  *   - Otherwise -> replaces target value
  */
 object DeclarativePatcher {
+    private val TAG_KEYED_ARRAY_KEYS = setOf(
+        "inbounds",
+        "outbounds",
+        "servers",
+        "rule_set",
+        "endpoints",
+        "services",
+        "http_clients",
+        "certificate_providers",
+    )
+
     fun applyPatch(base: JsonObject, patch: JsonObject): JsonObject {
         val result = LinkedHashMap<String, JsonElement>(base)
         for ((rawKey, patchValue) in patch) {
@@ -36,11 +47,11 @@ object DeclarativePatcher {
                 }
                 rawKey.endsWith("!") && rawKey.length > 1 -> {
                     val targetKey = rawKey.dropLast(1)
-                    result[targetKey] = patchValue
+                    result[targetKey] = normalizeValue(patchValue)
                 }
                 rawKey.endsWith("-force") && rawKey.length > 6 -> {
                     val targetKey = rawKey.removeSuffix("-force")
-                    result[targetKey] = patchValue
+                    result[targetKey] = normalizeValue(patchValue)
                 }
                 rawKey.startsWith("+") && rawKey.length > 1 -> {
                     val targetKey = rawKey.substring(1)
@@ -68,7 +79,7 @@ object DeclarativePatcher {
                 }
                 else -> {
                     val existing = result[rawKey]
-                    result[rawKey] = mergeValue(existing, patchValue)
+                    result[rawKey] = mergeValue(rawKey, existing, patchValue)
                 }
             }
         }
@@ -81,16 +92,39 @@ object DeclarativePatcher {
         else -> JsonArray(listOf(element))
     }
 
-    private fun mergeValue(existing: JsonElement?, patchValue: JsonElement): JsonElement {
+    private fun normalizeValue(value: JsonElement): JsonElement = when (value) {
+        is JsonObject -> {
+            val cleaned = if (value.containsKey("_delete") || value.containsKey("_replace")) {
+                JsonObject(value.filterKeys { it != "_delete" && it != "_replace" })
+            } else {
+                value
+            }
+            applyPatch(JsonObject(emptyMap()), cleaned)
+        }
+        is JsonArray -> {
+            val normalized = ArrayList<JsonElement>(value.size)
+            for (elem in value) {
+                val obj = elem as? JsonObject
+                if (obj != null && (obj["_delete"] as? JsonPrimitive)?.booleanOrNull == true) {
+                    continue
+                }
+                normalized.add(normalizeValue(elem))
+            }
+            JsonArray(normalized)
+        }
+        else -> value
+    }
+
+    private fun mergeValue(key: String, existing: JsonElement?, patchValue: JsonElement): JsonElement {
         if (patchValue is JsonObject) {
             // Always run applyPatch so key modifiers (+, -, !, -force, -start, -end) are evaluated
             // even when creating a brand new nested object where existing is null or non-object.
             return applyPatch(existing as? JsonObject ?: JsonObject(emptyMap()), patchValue)
         }
-        if (patchValue is JsonArray && shouldMergeByTag(patchValue)) {
+        if (patchValue is JsonArray && shouldMergeByTag(key, patchValue)) {
             return mergeTagKeyedArray(existing as? JsonArray ?: JsonArray(emptyList()), patchValue)
         }
-        return patchValue
+        return normalizeValue(patchValue)
     }
 
     private fun combineArray(
@@ -98,8 +132,9 @@ object DeclarativePatcher {
         patchItems: JsonArray,
         prepend: Boolean,
     ): JsonArray {
-        if (!shouldMergeByTag(patchItems)) {
-            return if (prepend) JsonArray(patchItems + existing) else JsonArray(existing + patchItems)
+        if (!shouldMergeByTag("", patchItems)) {
+            val normalizedItems = (normalizeValue(patchItems) as? JsonArray) ?: patchItems
+            return if (prepend) JsonArray(normalizedItems + existing) else JsonArray(existing + normalizedItems)
         }
         val patchTags = HashSet<String>()
         val cleanedPatchItems = ArrayList<JsonElement>(patchItems.size)
@@ -117,12 +152,7 @@ object DeclarativePatcher {
             if (isDelete) {
                 continue
             }
-            if (obj.containsKey("_delete") || obj.containsKey("_replace")) {
-                val stripped = JsonObject(obj.filterKeys { it != "_delete" && it != "_replace" })
-                cleanedPatchItems.add(applyPatch(JsonObject(emptyMap()), stripped))
-            } else {
-                cleanedPatchItems.add(applyPatch(JsonObject(emptyMap()), obj))
-            }
+            cleanedPatchItems.add(normalizeValue(obj))
         }
         // Patch items win on tag collisions so prepending/appending cannot create duplicate tags.
         val filteredExisting = existing.filter { elem ->
@@ -132,23 +162,49 @@ object DeclarativePatcher {
         return JsonArray(if (prepend) cleanedPatchItems + filteredExisting else filteredExisting + cleanedPatchItems)
     }
 
-    private fun shouldMergeByTag(patchArray: JsonArray): Boolean = patchArray.isNotEmpty() &&
-        patchArray.all { it is JsonObject && (it["tag"] as? JsonPrimitive)?.contentOrNull != null }
+    private fun shouldMergeByTag(key: String, patchArray: JsonArray): Boolean {
+        if (patchArray.isEmpty()) return false
+        if (patchArray.all { it is JsonObject && (it["tag"] as? JsonPrimitive)?.contentOrNull != null }) {
+            return true
+        }
+        // Support mixed tag arrays (e.g. sing-box 1.15 array-form multi-tag rule_set alongside
+        // string-tag items, or partial _delete/_replace patches in known sing-box tag arrays).
+        val hasTagOrDirective = patchArray.any { elem ->
+            val obj = elem as? JsonObject ?: return@any false
+            (obj["tag"] as? JsonPrimitive)?.contentOrNull != null ||
+                obj.containsKey("_delete") ||
+                obj.containsKey("_replace")
+        }
+        return hasTagOrDirective && (key in TAG_KEYED_ARRAY_KEYS || patchArray.all { it is JsonObject })
+    }
 
     private fun mergeTagKeyedArray(existing: JsonArray, patchArray: JsonArray): JsonArray {
         val merged = existing.toMutableList()
         for (patchElem in patchArray) {
-            val patchObj = patchElem as? JsonObject ?: continue
-            val tag = (patchObj["tag"] as? JsonPrimitive)?.contentOrNull ?: continue
-            val idx = merged.indexOfFirst {
-                ((it as? JsonObject)?.get("tag") as? JsonPrimitive)?.contentOrNull == tag
+            val patchObj = patchElem as? JsonObject
+            if (patchObj == null) {
+                merged.add(patchElem)
+                continue
             }
+            val tagElem = patchObj["tag"]
+            val tag = (tagElem as? JsonPrimitive)?.contentOrNull
             val isDelete = (patchObj["_delete"] as? JsonPrimitive)?.booleanOrNull == true
             val isReplace = (patchObj["_replace"] as? JsonPrimitive)?.booleanOrNull == true
             val cleanedPatch = if (patchObj.containsKey("_delete") || patchObj.containsKey("_replace")) {
                 JsonObject(patchObj.filterKeys { it != "_delete" && it != "_replace" })
             } else {
                 patchObj
+            }
+            val idx = if (tag != null) {
+                merged.indexOfFirst {
+                    ((it as? JsonObject)?.get("tag") as? JsonPrimitive)?.contentOrNull == tag
+                }
+            } else if (tagElem is JsonArray) {
+                merged.indexOfFirst {
+                    (it as? JsonObject)?.get("tag") == tagElem
+                }
+            } else {
+                -1
             }
             when {
                 isDelete -> {

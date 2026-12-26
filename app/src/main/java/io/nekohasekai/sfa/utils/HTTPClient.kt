@@ -77,6 +77,15 @@ class HTTPClient : Closeable {
             return SubscriptionUserInfo(upload, download, total, expire)
         }
 
+        internal fun validateInitialUrl(url: String): URL {
+            val parsed = URL(url)
+            val scheme = parsed.protocol.lowercase(Locale.US)
+            require(scheme == "http" || scheme == "https") {
+                "Unsupported URL scheme: $scheme"
+            }
+            return parsed
+        }
+
         internal fun validateRedirectUrl(currentUrl: URL, location: String): URL {
             val nextUrl = URL(currentUrl, location)
             val nextScheme = nextUrl.protocol.lowercase(Locale.US)
@@ -179,6 +188,9 @@ class HTTPClient : Closeable {
                 request.setURL(url)
                 checkNotNull(request.execute()).use { it.getContent() }
             }
+            if (body.toByteArray(StandardCharsets.UTF_8).size > maxBytes) {
+                throw IllegalArgumentException("Response exceeds maximum size limit ($maxBytes bytes)")
+            }
             return HttpFetchResult(body = body, userInfo = null)
         }
         val effectiveProxy = if (useProxy) {
@@ -188,7 +200,7 @@ class HTTPClient : Closeable {
             null
         }
 
-        var currentUrl = URL(url)
+        var currentUrl = validateInitialUrl(url)
         var redirects = 0
         while (true) {
             val connection = if (effectiveProxy != null) {

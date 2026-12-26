@@ -158,9 +158,10 @@ fun PerAppProxyScreen(
     var scanProgress by remember { mutableStateOf<ScanProgress?>(null) }
     var scanResult by remember { mutableStateOf<ScanResult?>(null) }
 
-    fun buildPackageList(newUids: Set<Int>): Set<String> = newUids.mapNotNull { uid ->
-        packages.find { it.uid == uid }?.spec
-    }.toSet()
+    fun buildPackageList(newUids: Set<Int>): Set<String> = packages
+        .filter { it.uid in newUids }
+        .map { it.spec }
+        .toSet()
 
     fun updateCurrentPackages(filterQuery: String) {
         currentPackages =
@@ -499,7 +500,10 @@ fun PerAppProxyScreen(
                                     null
                                 }
                             }
-                        val packageList = buildExportPackageSpecs(selectedSpecs, preservedSecondarySpecs)
+                        val packageList = buildExportPackageSpecs(
+                            selectedSpecs,
+                            preservedSecondarySpecs + missingSelectedSpecs,
+                        )
                         clipboardText = packageList.joinToString("\n")
                         Toast.makeText(
                             context,

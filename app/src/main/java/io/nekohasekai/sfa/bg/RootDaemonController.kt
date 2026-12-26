@@ -15,6 +15,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -26,8 +27,11 @@ import kotlinx.serialization.json.contentOrNull
 import java.io.File
 import java.io.RandomAccessFile
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 object RootDaemonController {
     private const val STATE_FILE_NAME = "root-tun.state"
@@ -42,7 +46,9 @@ object RootDaemonController {
 
     private val stopping = AtomicBoolean(false)
     private val operationMutex = Mutex()
+    private val bootScriptMutex = Mutex()
     private val launchGeneration = AtomicLong(0L)
+    private val rpcExecutor = Executors.newCachedThreadPool()
 
     fun currentGeneration(): Long = launchGeneration.get()
 
@@ -410,10 +416,8 @@ object RootDaemonController {
                 // abort the daemon promptly instead of waiting 45s.
                 Application.application.setupLibbox()
                 withTimeout(45_000L) {
-                    checkNotNull(newStandaloneCommandClient()).use { client ->
-                        client.serviceReload()
-                        rpcSucceeded = true
-                    }
+                    callCancellableReload()
+                    rpcSucceeded = true
                 }
                 if (!isProcessAlive(state)) {
                     error("Root TUN daemon exited during reload")
@@ -445,6 +449,22 @@ object RootDaemonController {
             throw e
         } catch (e: Throwable) {
             Result.failure(e)
+        }
+    }
+
+    private suspend fun callCancellableReload() = suspendCancellableCoroutine<Unit> { cont ->
+        val client = checkNotNull(newStandaloneCommandClient())
+        cont.invokeOnCancellation {
+            // Closing the underlying gRPC connection cancels Go's c.ctx and unblocks JNI serviceReload().
+            runCatching { client.disconnect() }
+        }
+        rpcExecutor.execute {
+            try {
+                client.use { it.serviceReload() }
+                if (cont.isActive) cont.resume(Unit)
+            } catch (t: Throwable) {
+                if (cont.isActive) cont.resumeWithException(t)
+            }
         }
     }
 
@@ -731,8 +751,10 @@ object RootDaemonController {
                 """
             i=0
             while [ "${'$'}i" -lt 32 ] && ip rule del table $table >/dev/null 2>&1; do i=${'$'}((i + 1)); done
+            [ "${'$'}i" -ge 32 ] && clean_rc=1
             i=0
             while [ "${'$'}i" -lt 32 ] && ip -6 rule del table $table >/dev/null 2>&1; do i=${'$'}((i + 1)); done
+            [ "${'$'}i" -ge 32 ] && clean_rc=1
                 """.trimIndent()
             }
             """
@@ -742,13 +764,16 @@ object RootDaemonController {
             $tableLoops
             i=0
             while [ "${'$'}i" -lt 32 ] && ip rule del pref 1 >/dev/null 2>&1; do i=${'$'}((i + 1)); done
+            [ "${'$'}i" -ge 32 ] && clean_rc=1
             i=0
             while [ "${'$'}i" -lt 32 ] && ip -6 rule del pref 1 >/dev/null 2>&1; do i=${'$'}((i + 1)); done
+            [ "${'$'}i" -ge 32 ] && clean_rc=1
             """
         } else {
             ""
         }
         return """
+            clean_rc=0
             IPT=/system/bin/iptables
             [ -x "${'$'}IPT" ] || IPT=${'$'}(command -v iptables 2>/dev/null || echo iptables)
             IP6T=/system/bin/ip6tables
@@ -756,31 +781,87 @@ object RootDaemonController {
 
             clean_chain() {
               bin="${'$'}1"; tbl="${'$'}2"; hk="${'$'}3"; ch="${'$'}4"
-              i=0
-              while [ "${'$'}i" -lt 32 ] && "${'$'}bin" -w 2 -t "${'$'}tbl" -D "${'$'}hk" -p udp --dport 53 -j "${'$'}ch" >/dev/null 2>&1; do
-                i=${'$'}((i + 1))
+              command -v "${'$'}bin" >/dev/null 2>&1 || return 0
+              for proto in udp tcp; do
+                i=0
+                while [ "${'$'}i" -lt 32 ]; do
+                  "${'$'}bin" -w 2 -t "${'$'}tbl" -D "${'$'}hk" -p "${'$'}proto" --dport 53 -j "${'$'}ch" >/dev/null 2>&1
+                  rc=${'$'}?
+                  if [ "${'$'}rc" -eq 0 ]; then
+                    i=${'$'}((i + 1))
+                  elif [ "${'$'}rc" -eq 4 ]; then
+                    clean_rc=1
+                    break
+                  else
+                    break
+                  fi
+                done
+                [ "${'$'}i" -ge 32 ] && clean_rc=1
               done
               i=0
-              while [ "${'$'}i" -lt 32 ] && "${'$'}bin" -w 2 -t "${'$'}tbl" -D "${'$'}hk" -p tcp --dport 53 -j "${'$'}ch" >/dev/null 2>&1; do
-                i=${'$'}((i + 1))
+              while [ "${'$'}i" -lt 32 ]; do
+                "${'$'}bin" -w 2 -t "${'$'}tbl" -D "${'$'}hk" -j "${'$'}ch" >/dev/null 2>&1
+                rc=${'$'}?
+                if [ "${'$'}rc" -eq 0 ]; then
+                  i=${'$'}((i + 1))
+                elif [ "${'$'}rc" -eq 4 ]; then
+                  clean_rc=1
+                  break
+                else
+                  break
+                fi
               done
-              i=0
-              while [ "${'$'}i" -lt 32 ] && "${'$'}bin" -w 2 -t "${'$'}tbl" -D "${'$'}hk" -j "${'$'}ch" >/dev/null 2>&1; do
-                i=${'$'}((i + 1))
-              done
+              [ "${'$'}i" -ge 32 ] && clean_rc=1
               "${'$'}bin" -w 2 -t "${'$'}tbl" -F "${'$'}ch" >/dev/null 2>&1
+              [ "${'$'}?" -eq 4 ] && clean_rc=1
               "${'$'}bin" -w 2 -t "${'$'}tbl" -X "${'$'}ch" >/dev/null 2>&1
+              [ "${'$'}?" -eq 4 ] && clean_rc=1
             }
 
             clean_chain "${'$'}IPT" nat OUTPUT narabox-dns-out
             clean_chain "${'$'}IP6T" nat OUTPUT narabox-dns-out
             clean_chain "${'$'}IP6T" filter OUTPUT narabox-dns-v6blk
 
+            extract_singtun_del_rules() {
+              while IFS= read -r line; do
+                case "${'$'}line" in
+                  "-A "*)
+                    case "${'$'}line" in
+                      *" -j sing-box"|*" -j sing-box "*|*" -j sing-box-"*)
+                        printf '%s\n' "-D ${'$'}{line#-A }"
+                        ;;
+                    esac
+                    ;;
+                esac
+              done
+            }
+
+            extract_singtun_chains() {
+              while IFS= read -r line; do
+                case "${'$'}line" in
+                  "-N sing-box"|"-N sing-box-"*)
+                    set -f
+                    set -- ${'$'}line
+                    set +f
+                    [ -n "${'$'}2" ] && printf '%s\n' "${'$'}2"
+                    ;;
+                esac
+              done
+            }
+
             clean_singtun_iptables() {
               bin="${'$'}1"
+              command -v "${'$'}bin" >/dev/null 2>&1 || return 0
               restore_bin="${'$'}{bin}-restore"
               for tbl in nat mangle filter; do
-                del_rules=${'$'}("${'$'}bin" -w 2 -t "${'$'}tbl" -S 2>/dev/null | awk '/^-A / && /-j sing-box(-[A-Za-z0-9_.-]+)?( |${'$'})/ { sub(/^-A /, "-D "); print }')
+                rules_dump=${'$'}("${'$'}bin" -w 2 -t "${'$'}tbl" -S 2>/dev/null)
+                dump_rc=${'$'}?
+                if [ "${'$'}dump_rc" -eq 4 ]; then
+                  clean_rc=1
+                  continue
+                fi
+                [ -z "${'$'}rules_dump" ] && continue
+                del_rules=${'$'}(printf '%s\n' "${'$'}rules_dump" | extract_singtun_del_rules)
                 if [ -n "${'$'}del_rules" ]; then
                   if ! command -v "${'$'}restore_bin" >/dev/null 2>&1 || ! printf '*%s\n%s\nCOMMIT\n' "${'$'}tbl" "${'$'}del_rules" | "${'$'}restore_bin" --noflush -w 2 >/dev/null 2>&1; then
                     printf '%s\n' "${'$'}del_rules" | while IFS= read -r line; do
@@ -791,23 +872,33 @@ object RootDaemonController {
                     done
                   fi
                 fi
-                chains=${'$'}("${'$'}bin" -w 2 -t "${'$'}tbl" -S 2>/dev/null | awk '${'$'}1 == "-N" && (${'$'}2 == "sing-box" || ${'$'}2 ~ /^sing-box-/) {print ${'$'}2}')
+                chains=${'$'}(printf '%s\n' "${'$'}rules_dump" | extract_singtun_chains)
                 for ch in ${'$'}chains; do
-                  "${'$'}bin" -w 2 -t "${'$'}tbl" -F "${'$'}ch" >/dev/null 2>&1 || true
+                  "${'$'}bin" -w 2 -t "${'$'}tbl" -F "${'$'}ch" >/dev/null 2>&1
+                  [ "${'$'}?" -eq 4 ] && clean_rc=1
                 done
                 for ch in ${'$'}chains; do
-                  "${'$'}bin" -w 2 -t "${'$'}tbl" -X "${'$'}ch" >/dev/null 2>&1 || true
+                  "${'$'}bin" -w 2 -t "${'$'}tbl" -X "${'$'}ch" >/dev/null 2>&1
+                  [ "${'$'}?" -eq 4 ] && clean_rc=1
                 done
+                if [ -n "${'$'}chains" ] || [ -n "${'$'}del_rules" ]; then
+                  after_dump=${'$'}("${'$'}bin" -w 2 -t "${'$'}tbl" -S 2>/dev/null)
+                  if [ "${'$'}?" -eq 4 ] || [ -n "${'$'}(printf '%s\n' "${'$'}after_dump" | extract_singtun_chains)" ]; then
+                    clean_rc=1
+                  fi
+                fi
               done
             }
 
             cleanup_rules_file() {
               RF="${'$'}1"
               if [ -r "${'$'}RF" ]; then
-                while read -r fam prio tbl dst; do
+                while read -r fam a1 a2 a3 a4; do
                   case "${'$'}fam" in
-                    inet6) ip -6 rule del prio "${'$'}prio" table "${'$'}tbl" to "${'$'}dst" >/dev/null 2>&1 || true ;;
-                    inet) ip rule del prio "${'$'}prio" table "${'$'}tbl" to "${'$'}dst" >/dev/null 2>&1 || true ;;
+                    inet6) ip -6 rule del prio "${'$'}a1" table "${'$'}a2" to "${'$'}a3" >/dev/null 2>&1 || true ;;
+                    inet) ip rule del prio "${'$'}a1" table "${'$'}a2" to "${'$'}a3" >/dev/null 2>&1 || true ;;
+                    inet6_goto) ip -6 rule del prio "${'$'}a1" fwmark "${'$'}a3/${'$'}a3" to "${'$'}a4" goto "${'$'}a2" >/dev/null 2>&1 || ip -6 rule del prio "${'$'}a1" to "${'$'}a4" >/dev/null 2>&1 || true ;;
+                    inet_goto) ip rule del prio "${'$'}a1" fwmark "${'$'}a3/${'$'}a3" to "${'$'}a4" goto "${'$'}a2" >/dev/null 2>&1 || ip rule del prio "${'$'}a1" to "${'$'}a4" >/dev/null 2>&1 || true ;;
                   esac
                 done < "${'$'}RF"
                 rm -f "${'$'}RF"
@@ -818,31 +909,34 @@ object RootDaemonController {
             rm -f $rulesTmpPath $legacyRulesTmpPath $legacyPrioPath
             $sharedCleanScript
             ndc resolver flushdefaultif >/dev/null 2>&1 || true
+            exit "${'$'}clean_rc"
         """.trimIndent()
     }
 
     suspend fun syncBootScript(enabled: Boolean): Result<Unit> = withContext(Dispatchers.IO) {
-        try {
-            if (!enabled) {
-                val res = LibsuConfig.job("rm -f ${shellQuote(BOOT_SCRIPT_PATH)}").exec()
-                if (!res.isSuccess) {
-                    error("Failed to remove boot script: ${res.err.joinToString("\n")}")
+        bootScriptMutex.withLock {
+            try {
+                if (!enabled) {
+                    val res = LibsuConfig.job("rm -f ${shellQuote(BOOT_SCRIPT_PATH)}").exec()
+                    if (!res.isSuccess) {
+                        error("Failed to remove boot script: ${res.err.joinToString("\n")}")
+                    }
+                    return@withLock Result.success(Unit)
                 }
-                return@withContext Result.success(Unit)
+                val script = buildBootScript(Application.application.packageName)
+                val tmpPath = "$BOOT_SCRIPT_PATH.tmp"
+                val res = LibsuConfig.job(
+                    "mkdir -p /data/adb/service.d && printf '%s\\n' ${shellQuote(script)} > ${shellQuote(tmpPath)} && chmod 755 ${shellQuote(tmpPath)} && mv -f ${shellQuote(tmpPath)} ${shellQuote(BOOT_SCRIPT_PATH)}",
+                ).exec()
+                if (!res.isSuccess) {
+                    error("Failed to write boot script: ${res.err.joinToString("\n")}")
+                }
+                Result.success(Unit)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                Result.failure(e)
             }
-            val script = buildBootScript(Application.application.packageName)
-            val tmpPath = "$BOOT_SCRIPT_PATH.tmp"
-            val res = LibsuConfig.job(
-                "mkdir -p /data/adb/service.d && printf '%s\\n' ${shellQuote(script)} > ${shellQuote(tmpPath)} && chmod 755 ${shellQuote(tmpPath)} && mv -f ${shellQuote(tmpPath)} ${shellQuote(BOOT_SCRIPT_PATH)}",
-            ).exec()
-            if (!res.isSuccess) {
-                error("Failed to write boot script: ${res.err.joinToString("\n")}")
-            }
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Throwable) {
-            Result.failure(e)
         }
     }
 
