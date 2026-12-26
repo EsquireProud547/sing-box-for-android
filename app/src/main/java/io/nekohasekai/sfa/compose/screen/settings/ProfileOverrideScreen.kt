@@ -2,7 +2,6 @@ package io.nekohasekai.sfa.compose.screen.settings
 
 import android.content.Intent
 import android.net.Uri
-import android.os.BadParcelableException
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -98,25 +97,35 @@ fun ProfileOverrideScreen(
     val scope = rememberCoroutineScope()
 
     var autoRedirect by remember { mutableStateOf(Settings.autoRedirect) }
+    var isCheckingAutoRedirectRoot by remember { mutableStateOf(false) }
     var perAppProxyEnabled by remember { mutableStateOf(Settings.perAppProxyEnabled) }
     var managedModeEnabled by remember { mutableStateOf(Settings.perAppProxyManagedMode) }
     var isScanning by remember { mutableStateOf(false) }
     val notifyApplyChange = rememberApplyServiceChangeNotifier(serviceStatus)
 
     fun scanAndSaveManagedList(shouldNotify: Boolean = false) {
+        if (isScanning) return
         isScanning = true
-        scope.launch {
+        val appContext = context.applicationContext
+        ServiceTransitions.scope.launch {
             try {
                 val chinaApps = PerAppProxyScanner.scanAllChinaApps()
-                withContext(Dispatchers.IO) {
-                    Settings.perAppProxyManagedList = chinaApps
+                Settings.perAppProxyManagedList = chinaApps
+                if (shouldNotify) {
+                    withContext(Dispatchers.Main) {
+                        notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload)
+                    }
                 }
-            } catch (e: BadParcelableException) {
-                Toast.makeText(context, e.message, Toast.LENGTH_LONG).show()
-            }
-            isScanning = false
-            if (shouldNotify) {
-                notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(appContext, e.message ?: e.toString(), Toast.LENGTH_LONG).show()
+                }
+            } finally {
+                withContext(Dispatchers.Main) {
+                    isScanning = false
+                }
             }
         }
     }
@@ -125,7 +134,9 @@ fun ProfileOverrideScreen(
     var showRootDialog by remember { mutableStateOf(false) }
     var showModeDialog by remember { mutableStateOf(false) }
 
-    val showModeSelector = PackageQueryManager.showModeSelector
+    // ROOT_TUN resolves per-app UIDs via su/RootPackageResolver directly, never via Shizuku.
+    // Disable Shizuku gating in ROOT_TUN so play flavor never auto-disables per-app proxy.
+    val showModeSelector = PackageQueryManager.showModeSelector && Settings.runMode != ServiceMode.ROOT_TUN
     var packageQueryMode by remember { mutableStateOf(Settings.perAppProxyPackageQueryMode) }
     val useRootMode = packageQueryMode == Settings.PACKAGE_QUERY_MODE_ROOT
 
@@ -290,32 +301,41 @@ fun ProfileOverrideScreen(
                     trailingContent = {
                         Switch(
                             checked = autoRedirect,
+                            enabled = !isCheckingAutoRedirectRoot,
                             onCheckedChange = { checked ->
                                 val appContext = context.applicationContext
                                 if (checked && !autoRedirect) {
+                                    if (isCheckingAutoRedirectRoot) return@Switch
+                                    isCheckingAutoRedirectRoot = true
                                     ServiceTransitions.scope.launch {
-                                        val hasRoot = try {
-                                            withTimeoutOrNull(12_000L) {
-                                                RootClient.checkRootAvailable()
-                                            } ?: false
-                                        } catch (e: CancellationException) {
-                                            throw e
-                                        } catch (_: Throwable) {
-                                            false
-                                        }
-                                        if (hasRoot) {
-                                            Settings.autoRedirect = true
-                                            withContext(Dispatchers.Main) {
-                                                autoRedirect = true
-                                                notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload)
+                                        try {
+                                            val hasRoot = try {
+                                                withTimeoutOrNull(12_000L) {
+                                                    RootClient.checkRootAvailable()
+                                                } ?: false
+                                            } catch (e: CancellationException) {
+                                                throw e
+                                            } catch (_: Throwable) {
+                                                false
                                             }
-                                        } else {
+                                            if (hasRoot) {
+                                                Settings.autoRedirect = true
+                                                withContext(Dispatchers.Main) {
+                                                    autoRedirect = true
+                                                    notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload)
+                                                }
+                                            } else {
+                                                withContext(Dispatchers.Main) {
+                                                    Toast.makeText(
+                                                        appContext,
+                                                        appContext.getString(R.string.root_access_required),
+                                                        Toast.LENGTH_LONG,
+                                                    ).show()
+                                                }
+                                            }
+                                        } finally {
                                             withContext(Dispatchers.Main) {
-                                                Toast.makeText(
-                                                    appContext,
-                                                    appContext.getString(R.string.root_access_required),
-                                                    Toast.LENGTH_LONG,
-                                                ).show()
+                                                isCheckingAutoRedirectRoot = false
                                             }
                                         }
                                     }

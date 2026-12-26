@@ -79,7 +79,17 @@ object OverrideManager {
             val oldFile = File(oldPath)
             if (oldFile.exists()) {
                 desiredFile.parentFile?.mkdirs()
-                if (oldFile.renameTo(desiredFile)) {
+                val moved = if (oldFile.renameTo(desiredFile)) {
+                    true
+                } else {
+                    // Fallback across rename failures: write atomically to target then remove old file.
+                    runCatching {
+                        desiredFile.writeTextAtomically(oldFile.readText())
+                        oldFile.delete()
+                        true
+                    }.getOrDefault(false)
+                }
+                if (moved) {
                     item.path = desiredFile.absolutePath
                 }
             }
@@ -116,10 +126,10 @@ object OverrideManager {
     }
 
     suspend fun delete(item: OverrideItem): Int = mutationMutex.withLock {
-        if (item.path.isNotBlank()) {
+        val res = dao().delete(item)
+        if (res > 0 && item.path.isNotBlank()) {
             runCatching { File(item.path).delete() }
         }
-        val res = dao().delete(item)
         notifyChanged()
         res
     }
@@ -132,10 +142,13 @@ object OverrideManager {
         if (scoped.isEmpty()) return@withLock 0
         var removed = 0
         for (item in scoped) {
-            if (item.path.isNotBlank()) {
-                runCatching { File(item.path).delete() }
+            val deleted = dao().delete(item)
+            if (deleted > 0) {
+                removed += deleted
+                if (item.path.isNotBlank()) {
+                    runCatching { File(item.path).delete() }
+                }
             }
-            removed += dao().delete(item)
         }
         if (removed > 0) {
             notifyChanged()

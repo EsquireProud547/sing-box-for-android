@@ -74,6 +74,9 @@ class BoxService(private val service: Service, private val platformInterface: Pl
         private const val PROFILE_UPDATE_INTERVAL = 15L * 60 * 1000 // 15 minutes in milliseconds
         private const val TAG = "BoxService"
 
+        @Volatile
+        var activeNormalHttpProxy: Pair<String, Int>? = null
+
         private val activeServiceStatus = MutableStateFlow(Status.Stopped)
 
         /** Waits until any active BoxService (VPN/NORMAL) finishes stopping and reaches Stopped. */
@@ -315,6 +318,8 @@ class BoxService(private val service: Service, private val platformInterface: Pl
                 }
                 if (service is VPNService) {
                     VPNService.activeHttpProxy = null
+                } else {
+                    activeNormalHttpProxy = null
                 }
                 DefaultNetworkMonitor.stop()
                 closeCommandServer()
@@ -390,6 +395,9 @@ class BoxService(private val service: Service, private val platformInterface: Pl
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            if (status.value == Status.Stopping || status.value == Status.Stopped) {
+                return
+            }
             stopAndAlert(Alert.CreateService, e.message)
             return
         }
@@ -461,6 +469,8 @@ class BoxService(private val service: Service, private val platformInterface: Pl
             }
             if (service is VPNService) {
                 VPNService.activeHttpProxy = null
+            } else {
+                activeNormalHttpProxy = null
             }
             DefaultNetworkMonitor.stop()
             closeCommandServer()
@@ -516,6 +526,8 @@ class BoxService(private val service: Service, private val platformInterface: Pl
         }
         if (service is VPNService) {
             VPNService.activeHttpProxy = null
+        } else {
+            activeNormalHttpProxy = null
         }
         DefaultNetworkMonitor.stop()
         closeCommandServer()
@@ -600,6 +612,9 @@ class BoxService(private val service: Service, private val platformInterface: Pl
         idleModeScope.cancel()
         if (status.value != Status.Stopped) {
             activeServiceStatus.value = Status.Stopped
+        }
+        if (service !is VPNService) {
+            activeNormalHttpProxy = null
         }
         binder.close()
     }
@@ -702,6 +717,9 @@ class BoxService(private val service: Service, private val platformInterface: Pl
                 needsLegacyStackMigration,
             )
         ) {
+            if (effectiveRunMode == ServiceMode.NORMAL) {
+                activeNormalHttpProxy = RuntimeConfigHelper.extractLocalProxyEndpoint(rawContent)
+            }
             return rawContent
         }
         val result = ConfigCompiler.compile(
@@ -714,6 +732,9 @@ class BoxService(private val service: Service, private val platformInterface: Pl
         )
         if (result.error != null) {
             error(result.error)
+        }
+        if (effectiveRunMode == ServiceMode.NORMAL) {
+            activeNormalHttpProxy = RuntimeConfigHelper.extractLocalProxyEndpoint(result.compiledJson)
         }
         return result.compiledJson
     }

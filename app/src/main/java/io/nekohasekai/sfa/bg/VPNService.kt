@@ -140,8 +140,10 @@ class VPNService :
                 for (address in inet4RouteRange) {
                     if (builder.tryAddRouteLegacy(address)) addedInet4Range = true
                 }
-                if (inet4RouteRange.isNotEmpty() && !addedInet4Range && addedInet4) {
-                    Log.w(TAG, "all legacy inet4 route_range entries invalid, falling back to 0.0.0.0/0")
+                if (!addedInet4Range && addedInet4 && (inet4RouteRange.isNotEmpty() || inet4Address.isEmpty())) {
+                    if (inet4RouteRange.isNotEmpty()) {
+                        Log.w(TAG, "all legacy inet4 route_range entries invalid, falling back to 0.0.0.0/0")
+                    }
                     builder.tryAddRouteString("0.0.0.0", 0)
                 }
 
@@ -150,8 +152,10 @@ class VPNService :
                 for (address in inet6RouteRange) {
                     if (builder.tryAddRouteLegacy(address)) addedInet6Range = true
                 }
-                if (inet6RouteRange.isNotEmpty() && !addedInet6Range && addedInet6) {
-                    Log.w(TAG, "all legacy inet6 route_range entries invalid, falling back to ::/0")
+                if (!addedInet6Range && addedInet6 && (inet6RouteRange.isNotEmpty() || inet6Address.isEmpty())) {
+                    if (inet6RouteRange.isNotEmpty()) {
+                        Log.w(TAG, "all legacy inet6 route_range entries invalid, falling back to ::/0")
+                    }
                     builder.tryAddRouteString("::", 0)
                 }
             }

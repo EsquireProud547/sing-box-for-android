@@ -920,4 +920,5 @@
     <string name="tuning_dns_client_subnet">客户端子网（ECS）</string>
     <string name="tuning_dns_client_subnet_hint">如 1.2.3.0/24 或 1.2.3.4</string>
     <string name="tuning_dns_client_subnet_invalid">无效的 IP 或 CIDR：%1$s</string>
+    <string name="tun_rule_set_overlap">接管与绕过规则集存在重叠：%1$s</string>
 </resources>

@@ -13,6 +13,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import java.io.File
 import java.net.NetworkInterface
@@ -32,15 +33,15 @@ object RuntimeConfigHelper {
             runMode = runMode,
             coreLogLevel = Settings.coreLogLevel,
             interfaceName = Settings.tunInterfaceName,
-            tunAddresses = Settings.tunAddresses.toList().sorted(),
+            tunAddresses = Settings.tunAddressesOrdered,
             mtu = Settings.tunMtu,
             ipv6Enabled = Settings.tunIpv6Enabled,
             strictRoute = Settings.tunStrictRoute,
             bypassPrivateNetwork = Settings.tunBypassPrivateNetwork,
             dnsMode = Settings.tunDnsMode,
-            dnsAddresses = Settings.tunDnsAddresses.toList().sorted(),
-            routeAddresses = Settings.tunRouteAddresses.toList().sorted(),
-            routeExcludeAddresses = Settings.tunRouteExcludeAddresses.toList().sorted(),
+            dnsAddresses = Settings.tunDnsAddressesOrdered,
+            routeAddresses = Settings.tunRouteAddressesOrdered,
+            routeExcludeAddresses = Settings.tunRouteExcludeAddressesOrdered,
             autoRedirect = when {
                 isRootTun -> Settings.tunAutoRedirect
                 runMode == ServiceMode.VPN && includeVpnPerAppAndAutoRedirect -> Settings.autoRedirect
@@ -89,6 +90,32 @@ object RuntimeConfigHelper {
             tcpKeepAliveMode = Settings.dialerTcpKeepAliveMode,
             ensureTunInbound = ensureTunInbound,
         )
+    }
+
+    fun extractLocalProxyEndpoint(rawContent: String): Pair<String, Int>? {
+        if (!hasLocalProxyInbound(rawContent)) return null
+        return runCatching {
+            val obj = YamlJsonCodec.parseConfigToJsonObject(rawContent)
+            val inbounds = obj["inbounds"] as? JsonArray ?: return@runCatching null
+            inbounds.firstNotNullOfOrNull { elem ->
+                val inb = elem as? JsonObject ?: return@firstNotNullOfOrNull null
+                val type = (inb["type"] as? JsonPrimitive)?.contentOrNull
+                val listenPort = (inb["listen_port"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull() ?: 0
+                val usersElem = inb["users"]
+                val hasUsers = (usersElem as? JsonArray)?.isNotEmpty() == true || usersElem is JsonObject
+                val tlsEnabled = ((inb["tls"] as? JsonObject)?.get("enabled") as? JsonPrimitive)?.booleanOrNull == true
+                if ((type == "mixed" || type == "http") && listenPort in 1..65535 && !hasUsers && !tlsEnabled) {
+                    val rawListen = (inb["listen"] as? JsonPrimitive)?.contentOrNull.orEmpty().trim()
+                    val host = when (rawListen) {
+                        "", "0.0.0.0", "::", "[::]" -> "127.0.0.1"
+                        else -> rawListen.removeSurrounding("[", "]")
+                    }
+                    host to listenPort
+                } else {
+                    null
+                }
+            }
+        }.getOrNull()
     }
 
     fun hasLocalProxyInbound(rawContent: String): Boolean {
@@ -145,7 +172,7 @@ object RuntimeConfigHelper {
             ConfigCompiler.compile(
                 rawConfig = raw,
                 overrides = overrides,
-                tunParams = RuntimeTunParams(),
+                tunParams = RuntimeTunParams(runMode = Settings.runMode),
                 disableAllOverrides = Settings.disableAllOverrides,
                 prettyPrint = false,
                 validator = null,
@@ -208,9 +235,11 @@ object RuntimeConfigHelper {
                         OverrideEntry(item, OverrideManager.readContent(item))
                     }
                     val runMode = Settings.runMode
-                    val perAppMode = Settings.getEffectivePerAppProxyMode()
                     val resolvedUids = if (runMode == ServiceMode.ROOT_TUN && Settings.perAppProxyEnabled) {
-                        RootPackageResolver.resolveUidsForStart(Settings.getEffectivePerAppProxyList(), perAppMode)
+                        // Use cached/best-effort UID lookup in preview so opening preview never blocks on
+                        // or fails solely due to missing root authorization.
+                        runCatching { RootPackageResolver.resolveUids(Settings.getEffectivePerAppProxyList()) }
+                            .getOrDefault(emptyList())
                     } else {
                         emptyList()
                     }

@@ -110,17 +110,17 @@ class ServiceNotification(private val status: MutableLiveData<Status>, private v
             )
             channelCreated = true
         }
-        val notification = synchronized(notificationBuilderLock) {
+        synchronized(notificationBuilderLock) {
             closed = false
             lastStatusText = null
             lastUplink = -1L
             lastDownlink = -1L
-            notificationBuilder
+            val notification = notificationBuilder
                 .setContentTitle(lastProfileName.takeIf { it.isNotBlank() } ?: "NaraBox")
                 .setContentText(service.getString(contentTextId))
                 .build()
+            service.startForeground(notificationId, notification)
         }
-        service.startForeground(notificationId, notification)
     }
 
     suspend fun start() {

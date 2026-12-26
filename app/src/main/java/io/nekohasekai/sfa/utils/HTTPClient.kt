@@ -3,6 +3,7 @@ package io.nekohasekai.sfa.utils
 import io.nekohasekai.libbox.newHTTPClient
 import io.nekohasekai.libbox.version
 import io.nekohasekai.sfa.Application
+import io.nekohasekai.sfa.bg.BoxService
 import io.nekohasekai.sfa.bg.VPNService
 import io.nekohasekai.sfa.constant.ServiceMode
 import io.nekohasekai.sfa.database.ProfileManager
@@ -115,6 +116,12 @@ class HTTPClient : Closeable {
             }
             if (Settings.serviceMode == ServiceMode.VPN) {
                 VPNService.activeHttpProxy?.let { (host, port) ->
+                    if (host.isNotBlank() && port in 1..65535) {
+                        return host to port
+                    }
+                }
+            } else if (Settings.serviceMode == ServiceMode.NORMAL) {
+                BoxService.activeNormalHttpProxy?.let { (host, port) ->
                     if (host.isNotBlank() && port in 1..65535) {
                         return host to port
                     }

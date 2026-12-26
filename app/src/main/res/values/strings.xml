@@ -945,4 +945,5 @@
     <string name="tuning_dns_client_subnet">Client subnet (ECS)</string>
     <string name="tuning_dns_client_subnet_hint">e.g. 1.2.3.0/24 or 1.2.3.4</string>
     <string name="tuning_dns_client_subnet_invalid">Invalid IP or CIDR: %1$s</string>
+    <string name="tun_rule_set_overlap">Overlapping rule-sets in route and bypass: %1$s</string>
 </resources>

@@ -72,8 +72,7 @@ fun ScriptOptionsSheet(
                 if (version != saveVersion.get()) return@withLock
                 persisted = try {
                     val latest = OverrideManager.get(itemId) ?: return@withLock
-                    OverrideManager.update(latest.copy(scriptOptionsJson = serializedOptions))
-                    true
+                    OverrideManager.update(latest.copy(scriptOptionsJson = serializedOptions)) > 0
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Throwable) {
@@ -88,10 +87,11 @@ fun ScriptOptionsSheet(
 
     LaunchedEffect(item.id) {
         val (meta, savedMap) = withContext(Dispatchers.IO) {
-            val content = OverrideManager.readContent(item)
+            val latest = OverrideManager.get(item.id) ?: item
+            val content = OverrideManager.readContent(latest)
             val extracted = JsOverrideEngine.extractScriptOptions(content)
             val saved = runCatching {
-                Json.parseToJsonElement(item.scriptOptionsJson) as? JsonObject
+                Json.parseToJsonElement(latest.scriptOptionsJson) as? JsonObject
             }.getOrNull()
             val map = mutableMapOf<String, Boolean>()
             for (opt in extracted.options) {

@@ -87,7 +87,7 @@ object ProfileMerger {
                 val originalTag = (ob["tag"] as? JsonPrimitive)?.contentOrNull ?: continue
                 if (type in builtInTypes || type in groupTypes) continue
 
-                val fp = if (deduplicate) fingerprint(ob, profileProxyByTag) else null
+                val fp = if (deduplicate) fingerprint(ob, profileProxyByTag, profileBuiltInByTag) else null
                 if (fp != null) {
                     val existingKeptTag = seenFingerprints[fp]
                     if (existingKeptTag != null) {
@@ -126,8 +126,17 @@ object ProfileMerger {
                         extractOutboundRefTag(((ob["realm"] as? JsonObject)?.get("http_client") as? JsonObject)?.get("detour")),
                     )
                     for (detourTag in referencedTags) {
-                        if (detourTag in profileTagMap || detourTag in builtInTags) continue
+                        if (detourTag in profileTagMap) continue
                         val secondaryBuiltIn = profileBuiltInByTag[detourTag] ?: continue
+                        if (detourTag in builtInTags) {
+                            val existingBuiltIn = (baseBuiltInOutbounds + extraBuiltInOutbounds)
+                                .firstOrNull { (it["tag"] as? JsonPrimitive)?.contentOrNull == detourTag }
+                            if (existingBuiltIn != null &&
+                                canonicalWithoutTag(existingBuiltIn) == canonicalWithoutTag(secondaryBuiltIn)
+                            ) {
+                                continue
+                            }
+                        }
                         var mappedTag = detourTag
                         if (mappedTag in usedTags) {
                             var idx = 2
@@ -858,28 +867,51 @@ object ProfileMerger {
         else -> element
     }
 
+    private fun canonicalWithoutTag(obj: JsonObject): String {
+        val normalized = LinkedHashMap<String, JsonElement>(obj)
+        normalized.remove("tag")
+        return canonicalizeJson(JsonObject(normalized)).toString()
+    }
+
     private fun fingerprint(
         outbound: JsonObject,
         profileProxyByTag: Map<String, JsonObject> = emptyMap(),
+        profileBuiltInByTag: Map<String, JsonObject> = emptyMap(),
         visited: Set<String> = emptySet(),
     ): String {
         val normalized = LinkedHashMap<String, JsonElement>(outbound)
         normalized.remove("tag")
-        val detourElem = normalized["detour"]
-        val detourTag = extractOutboundRefTag(detourElem)
-        if (detourTag != null && detourTag !in visited) {
-            val upstream = profileProxyByTag[detourTag]
-            if (upstream != null) {
-                val upstreamFp = fingerprint(upstream, profileProxyByTag, visited + detourTag)
-                normalized["detour"] = when (detourElem) {
-                    is JsonObject -> {
-                        val updated = LinkedHashMap<String, JsonElement>(detourElem)
-                        updated["tag"] = JsonPrimitive("__detour_fp__:$upstreamFp")
-                        JsonObject(updated)
-                    }
-                    else -> JsonPrimitive("__detour_fp__:$upstreamFp")
+        fun resolveDetourElem(detourElem: JsonElement?): JsonElement? {
+            val detourTag = extractOutboundRefTag(detourElem) ?: return detourElem
+            if (detourTag in visited) return detourElem
+            val upstream = profileProxyByTag[detourTag] ?: profileBuiltInByTag[detourTag] ?: return detourElem
+            val upstreamFp = fingerprint(upstream, profileProxyByTag, profileBuiltInByTag, visited + detourTag)
+            return when (detourElem) {
+                is JsonObject -> {
+                    val updated = LinkedHashMap<String, JsonElement>(detourElem)
+                    updated["tag"] = JsonPrimitive("__detour_fp__:$upstreamFp")
+                    JsonObject(updated)
                 }
+                else -> JsonPrimitive("__detour_fp__:$upstreamFp")
             }
+        }
+        if (normalized.containsKey("detour")) {
+            resolveDetourElem(normalized["detour"])?.let { normalized["detour"] = it }
+        }
+        val httpClientObj = normalized["http_client"] as? JsonObject
+        if (httpClientObj != null && httpClientObj.containsKey("detour")) {
+            val hcMap = LinkedHashMap<String, JsonElement>(httpClientObj)
+            resolveDetourElem(httpClientObj["detour"])?.let { hcMap["detour"] = it }
+            normalized["http_client"] = JsonObject(hcMap)
+        }
+        val realmObj = normalized["realm"] as? JsonObject
+        val realmHcObj = realmObj?.get("http_client") as? JsonObject
+        if (realmObj != null && realmHcObj != null && realmHcObj.containsKey("detour")) {
+            val hcMap = LinkedHashMap<String, JsonElement>(realmHcObj)
+            resolveDetourElem(realmHcObj["detour"])?.let { hcMap["detour"] = it }
+            val realmMap = LinkedHashMap<String, JsonElement>(realmObj)
+            realmMap["http_client"] = JsonObject(hcMap)
+            normalized["realm"] = JsonObject(realmMap)
         }
         val canonical = canonicalizeJson(JsonObject(normalized)).toString()
         val digest = MessageDigest.getInstance("SHA-256").digest(canonical.toByteArray())

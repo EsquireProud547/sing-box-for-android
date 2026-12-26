@@ -122,6 +122,34 @@ object Settings {
     var tunDnsAddresses by dataStore.stringSet(SettingsKey.TUN_DNS_ADDRESSES) { emptySet() }
     var tunRouteAddresses by dataStore.stringSet(SettingsKey.TUN_ROUTE_ADDRESSES) { emptySet() }
     var tunRouteExcludeAddresses by dataStore.stringSet(SettingsKey.TUN_ROUTE_EXCLUDE_ADDRESSES) { emptySet() }
+
+    private fun readOrderedTokens(orderedKey: String, legacyFallback: Set<String>): List<String> {
+        val raw = dataStore.getString(orderedKey)
+            ?: return legacyFallback.toList().sorted()
+        return raw.split('\n').map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+    }
+
+    private fun writeOrderedTokens(orderedKey: String, items: List<String>, writeLegacy: (Set<String>) -> Unit) {
+        val cleaned = items.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        dataStore.putString(orderedKey, cleaned.joinToString("\n"))
+        writeLegacy(cleaned.toSet())
+    }
+
+    var tunAddressesOrdered: List<String>
+        get() = readOrderedTokens(SettingsKey.TUN_ADDRESSES_ORDERED, tunAddresses)
+        set(value) = writeOrderedTokens(SettingsKey.TUN_ADDRESSES_ORDERED, value) { tunAddresses = it }
+
+    var tunDnsAddressesOrdered: List<String>
+        get() = readOrderedTokens(SettingsKey.TUN_DNS_ADDRESSES_ORDERED, tunDnsAddresses)
+        set(value) = writeOrderedTokens(SettingsKey.TUN_DNS_ADDRESSES_ORDERED, value) { tunDnsAddresses = it }
+
+    var tunRouteAddressesOrdered: List<String>
+        get() = readOrderedTokens(SettingsKey.TUN_ROUTE_ADDRESSES_ORDERED, tunRouteAddresses)
+        set(value) = writeOrderedTokens(SettingsKey.TUN_ROUTE_ADDRESSES_ORDERED, value) { tunRouteAddresses = it }
+
+    var tunRouteExcludeAddressesOrdered: List<String>
+        get() = readOrderedTokens(SettingsKey.TUN_ROUTE_EXCLUDE_ADDRESSES_ORDERED, tunRouteExcludeAddresses)
+        set(value) = writeOrderedTokens(SettingsKey.TUN_ROUTE_EXCLUDE_ADDRESSES_ORDERED, value) { tunRouteExcludeAddresses = it }
     var tunAutoRedirect by dataStore.boolean(SettingsKey.TUN_AUTO_REDIRECT) { true }
     var tunRootBypassDirect by dataStore.boolean(SettingsKey.TUN_ROOT_BYPASS_DIRECT) { false }
     var tunMultiQueue by dataStore.boolean(SettingsKey.TUN_MULTI_QUEUE) { false }

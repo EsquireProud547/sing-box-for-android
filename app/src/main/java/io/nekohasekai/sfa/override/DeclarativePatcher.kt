@@ -192,8 +192,6 @@ object DeclarativePatcher {
                 merged.add(patchElem)
                 continue
             }
-            val tagElem = patchObj["tag"]
-            val tag = (tagElem as? JsonPrimitive)?.contentOrNull
             val isDelete = (patchObj["_delete"] as? JsonPrimitive)?.booleanOrNull == true
             val isReplace = (patchObj["_replace"] as? JsonPrimitive)?.booleanOrNull == true
             val cleanedPatch = if (patchObj.containsKey("_delete") || patchObj.containsKey("_replace")) {
@@ -201,13 +199,12 @@ object DeclarativePatcher {
             } else {
                 patchObj
             }
-            val idx = if (tag != null) {
-                merged.indexOfFirst {
-                    ((it as? JsonObject)?.get("tag") as? JsonPrimitive)?.contentOrNull == tag
-                }
-            } else if (tagElem is JsonArray) {
-                merged.indexOfFirst {
-                    (it as? JsonObject)?.get("tag") == tagElem
+            val patchTags = extractTagKeys(patchObj)
+            val idx = if (patchTags.isNotEmpty()) {
+                merged.indexOfFirst { elem ->
+                    val existingObj = elem as? JsonObject ?: return@indexOfFirst false
+                    val existingTags = extractTagKeys(existingObj)
+                    existingTags.isNotEmpty() && existingTags.any { it in patchTags }
                 }
             } else {
                 -1

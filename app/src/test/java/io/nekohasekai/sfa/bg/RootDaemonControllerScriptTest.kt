@@ -367,4 +367,20 @@ class RootDaemonControllerScriptTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun `buildResidualCleanupScript avoids subshell lock loss, rechecks jumps, and loops persisted rules`() {
+        val script = RootDaemonController.buildResidualCleanupScript(
+            rulesFilePath = "/data/user/0/io.narabox.android/files/root-tun/root-tun-dns.rules",
+            legacyRulesFilePath = "/data/user/0/io.narabox.android/files/root-tun-dns.rules",
+            legacyPrioFilePath = "/data/user/0/io.narabox.android/files/root-tun-dns.prio",
+            includeSharedSingTun = true,
+        )
+        assertTrue(script.contains("done <<EOF"))
+        assertTrue(script.contains("""[ "${'$'}rc" -eq 4 ] && clean_rc=1"""))
+        assertTrue(script.contains("""extract_singtun_del_rules)" ]"""))
+        assertTrue(script.contains("del_persisted_rule()"))
+        assertTrue(script.contains("""[ "${'$'}rf_clean" -eq 1 ] && [ "${'$'}clean_rc" -eq 0 ] && rm -f "${'$'}RF""""))
+        assertTrue(ServiceTransitions.STOP_EVERYTHING_TIMEOUT_MS >= 30_000L)
+    }
 }

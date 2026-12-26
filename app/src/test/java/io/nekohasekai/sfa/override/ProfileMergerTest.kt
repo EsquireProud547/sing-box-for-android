@@ -806,4 +806,49 @@ class ProfileMergerTest {
         )
         assertTrue(outbounds.any { it.jsonObject["tag"]!!.jsonPrimitive.content == "direct-hc" })
     }
+
+    @Test
+    fun `deduplicate distinguishes nested http_client detours and preserves differing secondary direct outbound`() {
+        val p1 = """
+            {
+              "outbounds": [
+                { "type": "direct", "tag": "direct", "bind_interface": "wlan0" },
+                { "type": "socks", "tag": "relay1", "server": "10.0.0.1", "server_port": 1080 },
+                {
+                  "type": "vless",
+                  "tag": "node",
+                  "server": "edge.test",
+                  "server_port": 443,
+                  "http_client": { "detour": "relay1" }
+                }
+              ]
+            }
+        """.trimIndent()
+        val p2 = """
+            {
+              "outbounds": [
+                { "type": "direct", "tag": "direct", "bind_interface": "rmnet0" },
+                { "type": "socks", "tag": "relay2", "server": "10.0.0.2", "server_port": 1080 },
+                {
+                  "type": "vless",
+                  "tag": "node",
+                  "server": "edge.test",
+                  "server_port": 443,
+                  "http_client": { "detour": "relay2" }
+                },
+                { "type": "socks", "tag": "viaDirect", "server": "2.2.2.2", "server_port": 1080, "detour": "direct" }
+              ]
+            }
+        """.trimIndent()
+        val merged = YamlJsonCodec.parseConfigToJsonObject(
+            ProfileMerger.merge(listOf("S1" to p1, "S2" to p2), addPrefix = true, deduplicate = true),
+        )
+        val outbounds = merged["outbounds"]!!.jsonArray.associateBy { it.jsonObject["tag"]!!.jsonPrimitive.content }
+        assertTrue(outbounds.containsKey("[S1] node"))
+        assertTrue(outbounds.containsKey("[S2] node"))
+        assertEquals("wlan0", outbounds["direct"]!!.jsonObject["bind_interface"]!!.jsonPrimitive.content)
+        val viaDirectDetour = outbounds["[S2] viaDirect"]!!.jsonObject["detour"]!!.jsonPrimitive.content
+        assertEquals("direct (2)", viaDirectDetour)
+        assertEquals("rmnet0", outbounds["direct (2)"]!!.jsonObject["bind_interface"]!!.jsonPrimitive.content)
+    }
 }

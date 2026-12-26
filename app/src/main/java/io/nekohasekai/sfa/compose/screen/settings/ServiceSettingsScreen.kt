@@ -96,6 +96,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.atomic.AtomicLong
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -110,7 +111,7 @@ fun ServiceSettingsScreen(
     var runMode by remember { mutableStateOf(Settings.runMode) }
     var coreLogLevel by remember { mutableStateOf(Settings.coreLogLevel) }
     var tunInterfaceName by remember { mutableStateOf(Settings.tunInterfaceName) }
-    var tunAddresses by remember { mutableStateOf(Settings.tunAddresses.sorted().joinToString(", ")) }
+    var tunAddresses by remember { mutableStateOf(Settings.tunAddressesOrdered.joinToString(", ")) }
     var tunStack by remember {
         mutableStateOf(
             when (val saved = Settings.tunStack) {
@@ -124,9 +125,9 @@ fun ServiceSettingsScreen(
     var tunStrictRoute by remember { mutableStateOf(Settings.tunStrictRoute) }
     var tunBypassPrivate by remember { mutableStateOf(Settings.tunBypassPrivateNetwork) }
     var tunDnsMode by remember { mutableStateOf(Settings.tunDnsMode) }
-    var tunDnsAddresses by remember { mutableStateOf(Settings.tunDnsAddresses.sorted().joinToString(", ")) }
-    var tunRouteExcludeAddresses by remember { mutableStateOf(Settings.tunRouteExcludeAddresses.sorted().joinToString(", ")) }
-    var tunRouteAddresses by remember { mutableStateOf(Settings.tunRouteAddresses.sorted().joinToString(", ")) }
+    var tunDnsAddresses by remember { mutableStateOf(Settings.tunDnsAddressesOrdered.joinToString(", ")) }
+    var tunRouteExcludeAddresses by remember { mutableStateOf(Settings.tunRouteExcludeAddressesOrdered.joinToString(", ")) }
+    var tunRouteAddresses by remember { mutableStateOf(Settings.tunRouteAddressesOrdered.joinToString(", ")) }
     var tunAutoRedirect by remember { mutableStateOf(Settings.tunAutoRedirect) }
     var tunRootBypassDirect by remember { mutableStateOf(Settings.tunRootBypassDirect) }
     var tunMultiQueue by remember { mutableStateOf(Settings.tunMultiQueue) }
@@ -170,12 +171,14 @@ fun ServiceSettingsScreen(
     var showEffectiveConfigDialog by remember { mutableStateOf(false) }
     var effectiveConfigLoading by remember { mutableStateOf(false) }
     var effectivePreview by remember { mutableStateOf<EffectivePreviewResult?>(null) }
+    val previewRequestSeq = remember { AtomicLong(0L) }
 
     var detectedInterfaces by remember { mutableStateOf<List<String>>(emptyList()) }
     var detectedRuleSets by remember { mutableStateOf<List<String>>(emptyList()) }
     val isSwitchingMode by ServiceTransitions.isSwitchingMode.collectAsState()
 
     fun openEffectiveConfigPreview() {
+        val reqId = previewRequestSeq.incrementAndGet()
         showEffectiveConfigDialog = true
         effectiveConfigLoading = true
         effectivePreview = null
@@ -184,8 +187,10 @@ fun ServiceSettingsScreen(
             val result = withContext(Dispatchers.IO) {
                 RuntimeConfigHelper.compileEffectivePreview(appContext)
             }
-            effectivePreview = result
-            effectiveConfigLoading = false
+            if (previewRequestSeq.get() == reqId) {
+                effectivePreview = result
+                effectiveConfigLoading = false
+            }
         }
     }
 
@@ -273,7 +278,17 @@ fun ServiceSettingsScreen(
                 }
                 // Synchronously stop the old mode (root daemon + iptables cleanup + libbox CommandServer)
                 // and await its completion before starting the target mode.
-                ServiceTransitions.prepareForSwitch(wasRunning)
+                val stoppedCleanly = ServiceTransitions.prepareForSwitch(wasRunning)
+                if (!stoppedCleanly) {
+                    withContext(Dispatchers.Main) {
+                        Toast.makeText(
+                            appContext,
+                            R.string.status_stopping,
+                            Toast.LENGTH_LONG,
+                        ).show()
+                    }
+                    return@launch
+                }
                 // When leaving ROOT_TUN, remove the Magisk boot script so the next reboot does not
                 // force-launch RootTunService and overwrite the user's selected VPN mode.
                 var bootScriptRemoved = true
@@ -1139,11 +1154,10 @@ fun ServiceSettingsScreen(
                             ).show()
                             return@TextButton
                         }
-                        val set = items.toSet()
-                        tunAddresses = set.sorted().joinToString(", ")
+                        tunAddresses = items.joinToString(", ")
                         showTunAddressesDialog = false
                         ServiceTransitions.scope.launch {
-                            Settings.tunAddresses = set
+                            Settings.tunAddressesOrdered = items
                             withContext(Dispatchers.Main) { notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload) }
                         }
                     },
@@ -1215,7 +1229,7 @@ fun ServiceSettingsScreen(
                 TextButton(
                     onClick = {
                         val items = parseCommaOrLineTokens(input)
-                        val invalid = items.firstOrNull { !RuntimeTunInjector.isValidIpAddress(it) }
+                        val invalid = items.firstOrNull { !RuntimeTunInjector.isValidDnsAddress(it) }
                         if (invalid != null) {
                             Toast.makeText(
                                 context,
@@ -1224,11 +1238,10 @@ fun ServiceSettingsScreen(
                             ).show()
                             return@TextButton
                         }
-                        val set = items.toSet()
-                        tunDnsAddresses = set.sorted().joinToString(", ")
+                        tunDnsAddresses = items.joinToString(", ")
                         showDnsAddressesDialog = false
                         ServiceTransitions.scope.launch {
-                            Settings.tunDnsAddresses = set
+                            Settings.tunDnsAddressesOrdered = items
                             withContext(Dispatchers.Main) { notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload) }
                         }
                     },
@@ -1263,7 +1276,7 @@ fun ServiceSettingsScreen(
                 TextButton(
                     onClick = {
                         val items = parseCommaOrLineTokens(input)
-                        val invalid = items.firstOrNull { !RuntimeTunInjector.isValidCidr(it) }
+                        val invalid = items.firstOrNull { !RuntimeTunInjector.isValidRouteExcludeAddress(it) }
                         if (invalid != null) {
                             Toast.makeText(
                                 context,
@@ -1272,11 +1285,10 @@ fun ServiceSettingsScreen(
                             ).show()
                             return@TextButton
                         }
-                        val set = items.toSet()
-                        tunRouteExcludeAddresses = set.sorted().joinToString(", ")
+                        tunRouteExcludeAddresses = items.joinToString(", ")
                         showRouteExcludeDialog = false
                         ServiceTransitions.scope.launch {
-                            Settings.tunRouteExcludeAddresses = set
+                            Settings.tunRouteExcludeAddressesOrdered = items
                             withContext(Dispatchers.Main) { notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload) }
                         }
                     },
@@ -1311,7 +1323,7 @@ fun ServiceSettingsScreen(
                 TextButton(
                     onClick = {
                         val items = parseCommaOrLineTokens(input)
-                        val invalid = items.firstOrNull { !RuntimeTunInjector.isValidCidr(it) }
+                        val invalid = items.firstOrNull { !RuntimeTunInjector.isValidRouteAddress(it) }
                         if (invalid != null) {
                             Toast.makeText(
                                 context,
@@ -1320,11 +1332,10 @@ fun ServiceSettingsScreen(
                             ).show()
                             return@TextButton
                         }
-                        val set = items.toSet()
-                        tunRouteAddresses = set.sorted().joinToString(", ")
+                        tunRouteAddresses = items.joinToString(", ")
                         showRouteIncludeDialog = false
                         ServiceTransitions.scope.launch {
-                            Settings.tunRouteAddresses = set
+                            Settings.tunRouteAddressesOrdered = items
                             withContext(Dispatchers.Main) { notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload) }
                         }
                     },
@@ -1463,12 +1474,19 @@ fun ServiceSettingsScreen(
                     onClick = {
                         val incSet = parseCommaOrLineTokens(includeInput).toSet()
                         val excSet = parseCommaOrLineTokens(excludeInput).toSet()
-                        tunInterfaceFilterMode = selectedMode
+                        val effectiveMode = when {
+                            selectedMode == RuntimeTunParams.IFACE_FILTER_INCLUDE && incSet.isEmpty() ->
+                                RuntimeTunParams.IFACE_FILTER_ALL
+                            selectedMode == RuntimeTunParams.IFACE_FILTER_EXCLUDE && excSet.isEmpty() ->
+                                RuntimeTunParams.IFACE_FILTER_ALL
+                            else -> selectedMode
+                        }
+                        tunInterfaceFilterMode = effectiveMode
                         tunSharedInterfaces = incSet.sorted().joinToString(", ")
                         tunExcludeInterfaces = excSet.sorted().joinToString(", ")
                         showInterfaceFilterDialog = false
                         ServiceTransitions.scope.launch {
-                            Settings.tunInterfaceFilterMode = selectedMode
+                            Settings.tunInterfaceFilterMode = effectiveMode
                             Settings.tunSharedInterfaces = incSet
                             Settings.tunExcludeInterfaces = excSet
                             withContext(Dispatchers.Main) { notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload) }
@@ -1494,6 +1512,14 @@ fun ServiceSettingsScreen(
             detectedRuleSets = detectedRuleSets,
             onDismiss = { showBypassRuleSetsDialog = false },
             onConfirm = { set ->
+                val conflict = set.intersect(parseCommaOrLineTokens(tunRouteRuleSets).toSet())
+                if (conflict.isNotEmpty()) {
+                    Toast.makeText(
+                        context,
+                        context.getString(R.string.tun_rule_set_overlap, conflict.sorted().joinToString(", ")),
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
                 tunBypassRuleSets = set.sorted().joinToString(", ")
                 showBypassRuleSetsDialog = false
                 ServiceTransitions.scope.launch {
@@ -1512,6 +1538,14 @@ fun ServiceSettingsScreen(
             detectedRuleSets = detectedRuleSets,
             onDismiss = { showRouteRuleSetsDialog = false },
             onConfirm = { set ->
+                val conflict = set.intersect(parseCommaOrLineTokens(tunBypassRuleSets).toSet())
+                if (conflict.isNotEmpty()) {
+                    Toast.makeText(
+                        context,
+                        context.getString(R.string.tun_rule_set_overlap, conflict.sorted().joinToString(", ")),
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
                 tunRouteRuleSets = set.sorted().joinToString(", ")
                 showRouteRuleSetsDialog = false
                 ServiceTransitions.scope.launch {

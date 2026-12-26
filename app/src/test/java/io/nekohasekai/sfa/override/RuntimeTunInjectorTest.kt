@@ -1794,4 +1794,55 @@ class RuntimeTunInjectorTest {
         assertTrue(RuntimeTunInjector.isValidClientSubnet("1.2.3.0/24"))
         assertFalse(RuntimeTunInjector.isValidClientSubnet("not-valid"))
     }
+
+    @Test
+    fun `strict IP and CIDR validators reject leading zeros, expanded loopback, and preserve order`() {
+        assertFalse(RuntimeTunInjector.isValidIpAddress("010.0.0.1"))
+        assertFalse(RuntimeTunInjector.isValidIpAddress("999.999.999.999"))
+        assertFalse(RuntimeTunInjector.isValidIpAddress("1::2::3"))
+        assertFalse(RuntimeTunInjector.isValidDnsAddress("127.0.0.1"))
+        assertFalse(RuntimeTunInjector.isValidDnsAddress("0.0.0.0"))
+        assertFalse(RuntimeTunInjector.isValidDnsAddress("::1"))
+        assertFalse(RuntimeTunInjector.isValidDnsAddress("0000:0000:0000:0000:0000:0000:0000:0001"))
+        assertFalse(RuntimeTunInjector.isValidDnsAddress("::0001"))
+        assertFalse(RuntimeTunInjector.isValidDnsAddress("::ffff:7f00:1"))
+        assertFalse(RuntimeTunInjector.isValidDnsAddress("0:0:0:0:0:0:0:0"))
+        assertTrue(RuntimeTunInjector.isValidDnsAddress("1.1.1.1"))
+        assertTrue(RuntimeTunInjector.isValidDnsAddress("2606:4700:4700::1111"))
+
+        assertFalse(RuntimeTunInjector.isValidRouteAddress("0000:0000:0000:0000:0000:0000:0000:0001/128"))
+        assertFalse(RuntimeTunInjector.isValidRouteAddress("0:0:0:0:0:0:0:0/128"))
+        assertTrue(RuntimeTunInjector.isValidRouteAddress("0.0.0.0/0"))
+        assertTrue(RuntimeTunInjector.isValidRouteAddress("::/0"))
+        assertFalse(RuntimeTunInjector.isValidRouteExcludeAddress("0.0.0.0/0"))
+        assertFalse(RuntimeTunInjector.isValidRouteExcludeAddress("::/0"))
+        assertFalse(RuntimeTunInjector.isValidRouteExcludeAddress("::ffff:7f00:1/128"))
+        assertTrue(RuntimeTunInjector.isValidRouteExcludeAddress("0.0.0.0/8"))
+
+        val orderedOut = RuntimeTunInjector.inject(
+            baseConfig,
+            RuntimeTunParams(
+                runMode = ServiceMode.ROOT_TUN,
+                tunAddresses = listOf("172.19.0.1/30", "10.0.0.1/30"),
+                dnsAddresses = listOf("8.8.8.8", "1.1.1.1", "127.0.0.1"),
+                routeAddresses = listOf("10.0.0.0/8", "1.0.0.0/8", "127.0.0.0/8"),
+                routeExcludeAddresses = listOf("192.168.0.0/16", "10.0.0.0/8", "0.0.0.0/0"),
+            ),
+        )
+        val tun = orderedOut["inbounds"]!!.jsonArray[0].jsonObject
+        assertEquals(listOf("172.19.0.1/30", "10.0.0.1/30"), tun["address"]!!.jsonArray.map { it.jsonPrimitive.content })
+        assertEquals(listOf("8.8.8.8", "1.1.1.1"), tun["dns_address"]!!.jsonArray.map { it.jsonPrimitive.content })
+        assertEquals(listOf("10.0.0.0/8", "1.0.0.0/8"), tun["route_address"]!!.jsonArray.map { it.jsonPrimitive.content })
+        assertEquals(listOf("192.168.0.0/16", "10.0.0.0/8"), tun["route_exclude_address"]!!.jsonArray.map { it.jsonPrimitive.content })
+
+        val proxyJson = """
+            {
+              "inbounds": [
+                { "type": "mixed", "listen": "0.0.0.0", "listen_port": 2080, "users": [{"username":"u","password":"p"}] },
+                { "type": "http", "listen": "0.0.0.0", "listen_port": 2081 }
+              ]
+            }
+        """.trimIndent()
+        assertEquals("127.0.0.1" to 2081, RuntimeConfigHelper.extractLocalProxyEndpoint(proxyJson))
+    }
 }

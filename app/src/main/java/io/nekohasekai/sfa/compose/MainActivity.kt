@@ -1502,7 +1502,7 @@ class MainActivity :
 
         if (Settings.serviceMode == ServiceMode.ROOT_TUN) {
             withContext(Dispatchers.IO) {
-                ServiceTransitions.stopEverything(15_000L)
+                ServiceTransitions.stopEverything()
             }
         } else {
             BoxService.stop()

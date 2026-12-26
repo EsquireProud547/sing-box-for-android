@@ -85,6 +85,7 @@ import io.nekohasekai.sfa.database.Profile
 import io.nekohasekai.sfa.database.ProfileManager
 import io.nekohasekai.sfa.database.Settings
 import io.nekohasekai.sfa.ktx.clipboardText
+import io.nekohasekai.sfa.override.YamlJsonCodec
 import io.nekohasekai.sfa.utils.HTTPClient
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -126,6 +127,7 @@ fun OverrideListScreen(
     var showImportSheet by remember { mutableStateOf(false) }
     var showUrlImportDialog by remember { mutableStateOf(false) }
     var optionsSheetItem by remember { mutableStateOf<OverrideItem?>(null) }
+    var refreshingIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
 
     val filePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
@@ -386,14 +388,21 @@ fun OverrideListScreen(
                                         }
                                     }
                                     if (item.remoteUrl.isNotBlank()) {
+                                        val isRefreshing = item.id in refreshingIds
                                         IconButton(
+                                            enabled = !isRefreshing,
                                             onClick = {
+                                                val itemId = item.id
+                                                val itemType = item.type
+                                                val remoteUrl = item.remoteUrl
+                                                if (itemId in refreshingIds) return@IconButton
+                                                refreshingIds = refreshingIds + itemId
                                                 val appContext = context.applicationContext
                                                 ServiceTransitions.scope.launch {
                                                     try {
                                                         val body = HTTPClient().use {
                                                             it.getWithHeaders(
-                                                                item.remoteUrl,
+                                                                remoteUrl,
                                                                 maxBytes = MAX_OVERRIDE_IMPORT_BYTES,
                                                             ).body
                                                         }
@@ -403,7 +412,14 @@ fun OverrideListScreen(
                                                         require(body.toByteArray(StandardCharsets.UTF_8).size <= MAX_OVERRIDE_IMPORT_BYTES) {
                                                             appContext.getString(R.string.override_import_too_large)
                                                         }
-                                                        val latest = OverrideManager.get(item.id) ?: return@launch
+                                                        val trimmedStart = body.trimStart().lowercase()
+                                                        require(!trimmedStart.startsWith("<!doctype html") && !trimmedStart.startsWith("<html")) {
+                                                            appContext.getString(R.string.override_fetch_failed)
+                                                        }
+                                                        if (itemType == OverrideItem.TYPE_YAML || itemType == OverrideItem.TYPE_JSON) {
+                                                            YamlJsonCodec.parseConfigToJsonObject(body)
+                                                        }
+                                                        val latest = OverrideManager.get(itemId) ?: return@launch
                                                         val updated = latest.copy(
                                                             lastUpdated = System.currentTimeMillis(),
                                                         )
@@ -422,11 +438,22 @@ fun OverrideListScreen(
                                                                 Toast.LENGTH_LONG,
                                                             ).show()
                                                         }
+                                                    } finally {
+                                                        withContext(Dispatchers.Main) {
+                                                            refreshingIds = refreshingIds - itemId
+                                                        }
                                                     }
                                                 }
                                             },
                                         ) {
-                                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(20.dp))
+                                            if (isRefreshing) {
+                                                CircularProgressIndicator(
+                                                    modifier = Modifier.size(18.dp),
+                                                    strokeWidth = 2.dp,
+                                                )
+                                            } else {
+                                                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(20.dp))
+                                            }
                                         }
                                     }
                                     if (index > 0) {

@@ -288,9 +288,9 @@ fun EditOverrideScreen(
                     enabled = true,
                     scriptOptionsJson = testScriptOptions,
                 )
-                val perAppMode = Settings.getEffectivePerAppProxyMode()
                 val resolvedUids = if (Settings.runMode == ServiceMode.ROOT_TUN && Settings.perAppProxyEnabled) {
-                    RootPackageResolver.resolveUidsForStart(Settings.getEffectivePerAppProxyList(), perAppMode)
+                    runCatching { RootPackageResolver.resolveUids(Settings.getEffectivePerAppProxyList()) }
+                        .getOrDefault(emptyList())
                 } else {
                     emptyList()
                 }

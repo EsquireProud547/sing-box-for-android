@@ -23,6 +23,7 @@ import kotlin.coroutines.resumeWithException
  * iptables routes, and command sockets are fully cleaned up before a new service starts.
  */
 object ServiceTransitions {
+    internal const val STOP_EVERYTHING_TIMEOUT_MS = 40_000L
     private val transitionMutex = Mutex()
     private val probeExecutor = Executors.newCachedThreadPool()
     private val _isSwitchingMode = MutableStateFlow(false)
@@ -55,26 +56,27 @@ object ServiceTransitions {
         }
     }
 
-    /** Used by explicit UI mode switches. */
-    suspend fun prepareForSwitch(wasRunning: Boolean) {
-        transitionMutex.withLock {
-            if (wasRunning || RootDaemonController.hasLeftoverState()) {
-                withTimeoutOrNull(15_000L) {
-                    stopEverythingLocked()
-                }
-            } else {
-                prepareNonRootStartLocked()
-            }
+    /**
+     * Used by explicit UI mode switches. Returns true when prior services/daemons finished
+     * tearing down cleanly before returning, or false if cleanup timed out.
+     */
+    suspend fun prepareForSwitch(wasRunning: Boolean): Boolean = transitionMutex.withLock {
+        if (wasRunning || RootDaemonController.hasLeftoverState()) {
+            withTimeoutOrNull(STOP_EVERYTHING_TIMEOUT_MS) {
+                stopEverythingLocked()
+                true
+            } ?: false
+        } else {
+            prepareNonRootStartLocked()
         }
     }
 
     /** Stops all foreground services and root daemon and awaits completion. */
-    suspend fun stopEverything(timeoutMs: Long = 15_000L) {
-        transitionMutex.withLock {
-            withTimeoutOrNull(timeoutMs) {
-                stopEverythingLocked()
-            }
-        }
+    suspend fun stopEverything(timeoutMs: Long = STOP_EVERYTHING_TIMEOUT_MS): Boolean = transitionMutex.withLock {
+        withTimeoutOrNull(timeoutMs) {
+            stopEverythingLocked()
+            true
+        } ?: false
     }
 
     /** Awaits BoxService (VPN/NORMAL) teardown and libbox CommandServer control plane closure. */
@@ -83,14 +85,14 @@ object ServiceTransitions {
         awaitLibboxStoppedInternal(timeoutMs)
     }
 
-    private suspend fun prepareNonRootStartLocked() {
-        if (RootDaemonController.hasLeftoverState()) {
-            withTimeoutOrNull(15_000L) {
-                stopEverythingLocked()
-            }
-        } else {
-            RootDaemonController.clearCommandSocketPathOverride()
-        }
+    private suspend fun prepareNonRootStartLocked(): Boolean = if (RootDaemonController.hasLeftoverState()) {
+        withTimeoutOrNull(STOP_EVERYTHING_TIMEOUT_MS) {
+            stopEverythingLocked()
+            true
+        } ?: false
+    } else {
+        RootDaemonController.clearCommandSocketPathOverride()
+        true
     }
 
     private suspend fun stopEverythingLocked() {

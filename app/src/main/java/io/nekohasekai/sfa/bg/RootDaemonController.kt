@@ -947,12 +947,17 @@ object RootDaemonController {
                 del_rules=${'$'}(printf '%s\n' "${'$'}rules_dump" | extract_singtun_del_rules)
                 if [ -n "${'$'}del_rules" ]; then
                   if ! command -v "${'$'}restore_bin" >/dev/null 2>&1 || ! printf '*%s\n%s\nCOMMIT\n' "${'$'}tbl" "${'$'}del_rules" | "${'$'}restore_bin" --noflush -w 2 >/dev/null 2>&1; then
-                    printf '%s\n' "${'$'}del_rules" | while IFS= read -r line; do
+                    while IFS= read -r line; do
+                      [ -z "${'$'}line" ] && continue
                       set -f
                       set -- ${'$'}line
                       set +f
-                      "${'$'}bin" -w 2 -t "${'$'}tbl" "${'$'}@" >/dev/null 2>&1 || true
-                    done
+                      "${'$'}bin" -w 2 -t "${'$'}tbl" "${'$'}@" >/dev/null 2>&1
+                      rc=${'$'}?
+                      [ "${'$'}rc" -eq 4 ] && clean_rc=1
+                    done <<EOF
+${'$'}del_rules
+EOF
                   fi
                 fi
                 chains=${'$'}(printf '%s\n' "${'$'}rules_dump" | extract_singtun_chains)
@@ -966,33 +971,74 @@ object RootDaemonController {
                 done
                 if [ -n "${'$'}chains" ] || [ -n "${'$'}del_rules" ]; then
                   after_dump=${'$'}("${'$'}bin" -w 2 -t "${'$'}tbl" -S 2>/dev/null)
-                  if [ "${'$'}?" -eq 4 ] || [ -n "${'$'}(printf '%s\n' "${'$'}after_dump" | extract_singtun_chains)" ]; then
+                  if [ "${'$'}?" -eq 4 ] || [ -n "${'$'}(printf '%s\n' "${'$'}after_dump" | extract_singtun_chains)" ] || [ -n "${'$'}(printf '%s\n' "${'$'}after_dump" | extract_singtun_del_rules)" ]; then
                     clean_rc=1
                   fi
                 fi
               done
             }
 
+            del_persisted_rule() {
+              fam_flag="${'$'}1"; shift
+              i=0
+              while [ "${'$'}i" -lt 32 ]; do
+                if [ -n "${'$'}fam_flag" ]; then
+                  err_out=${'$'}(ip "${'$'}fam_flag" rule del "${'$'}@" 2>&1)
+                else
+                  err_out=${'$'}(ip rule del "${'$'}@" 2>&1)
+                fi
+                rc=${'$'}?
+                if [ "${'$'}rc" -eq 0 ]; then
+                  i=${'$'}((i + 1))
+                else
+                  case "${'$'}err_out" in
+                    *"Operation not permitted"*|*"Permission denied"*|*"Device or resource busy"*)
+                      rf_clean=0
+                      clean_rc=1
+                      ;;
+                  esac
+                  break
+                fi
+              done
+              if [ "${'$'}i" -ge 32 ]; then
+                rf_clean=0
+                clean_rc=1
+              fi
+            }
+
             cleanup_rules_file() {
               RF="${'$'}1"
               if [ -r "${'$'}RF" ]; then
+                rf_clean=1
                 while read -r fam a1 a2 a3 a4; do
                   case "${'$'}fam" in
-                    inet6) ip -6 rule del prio "${'$'}a1" table "${'$'}a2" to "${'$'}a3" >/dev/null 2>&1 || true ;;
-                    inet) ip rule del prio "${'$'}a1" table "${'$'}a2" to "${'$'}a3" >/dev/null 2>&1 || true ;;
-                    inet6_goto) ip -6 rule del prio "${'$'}a1" fwmark "${'$'}a3/${'$'}a3" to "${'$'}a4" goto "${'$'}a2" >/dev/null 2>&1 || ip -6 rule del prio "${'$'}a1" to "${'$'}a4" >/dev/null 2>&1 || true ;;
-                    inet_goto) ip rule del prio "${'$'}a1" fwmark "${'$'}a3/${'$'}a3" to "${'$'}a4" goto "${'$'}a2" >/dev/null 2>&1 || ip rule del prio "${'$'}a1" to "${'$'}a4" >/dev/null 2>&1 || true ;;
-                    inet6_nop) ip -6 rule del prio "${'$'}a1" nop >/dev/null 2>&1 || ip -6 rule del prio "${'$'}a1" >/dev/null 2>&1 || true ;;
-                    inet_nop) ip rule del prio "${'$'}a1" nop >/dev/null 2>&1 || ip rule del prio "${'$'}a1" >/dev/null 2>&1 || true ;;
+                    inet6) del_persisted_rule -6 prio "${'$'}a1" table "${'$'}a2" to "${'$'}a3" ;;
+                    inet) del_persisted_rule "" prio "${'$'}a1" table "${'$'}a2" to "${'$'}a3" ;;
+                    inet6_goto)
+                      del_persisted_rule -6 prio "${'$'}a1" fwmark "${'$'}a3/${'$'}a3" to "${'$'}a4" goto "${'$'}a2"
+                      del_persisted_rule -6 prio "${'$'}a1" to "${'$'}a4"
+                      ;;
+                    inet_goto)
+                      del_persisted_rule "" prio "${'$'}a1" fwmark "${'$'}a3/${'$'}a3" to "${'$'}a4" goto "${'$'}a2"
+                      del_persisted_rule "" prio "${'$'}a1" to "${'$'}a4"
+                      ;;
+                    inet6_nop)
+                      del_persisted_rule -6 prio "${'$'}a1" nop
+                      del_persisted_rule -6 prio "${'$'}a1"
+                      ;;
+                    inet_nop)
+                      del_persisted_rule "" prio "${'$'}a1" nop
+                      del_persisted_rule "" prio "${'$'}a1"
+                      ;;
                   esac
                 done < "${'$'}RF"
-                rm -f "${'$'}RF"
+                [ "${'$'}rf_clean" -eq 1 ] && [ "${'$'}clean_rc" -eq 0 ] && rm -f "${'$'}RF"
               fi
             }
+            $sharedCleanScript
             cleanup_rules_file $rulesPath
             cleanup_rules_file $legacyRulesPath
-            rm -f $rulesTmpPath $legacyRulesTmpPath $legacyPrioPath
-            $sharedCleanScript
+            [ "${'$'}clean_rc" -eq 0 ] && rm -f $rulesTmpPath $legacyRulesTmpPath $legacyPrioPath
             ndc resolver flushdefaultif >/dev/null 2>&1 || true
             exit "${'$'}clean_rc"
         """.trimIndent()

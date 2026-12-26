@@ -377,4 +377,41 @@ class DeclarativePatcherTest {
         assertEquals("https://new.test/{tag}.srs", ruleSets[0].jsonObject["url"]!!.jsonPrimitive.content)
         assertEquals("geosite-ads", ruleSets[1].jsonObject["tag"]!!.jsonPrimitive.content)
     }
+
+    @Test
+    fun `merge matches multi-tag arrays regardless of element order or single-tag overlap`() {
+        val base = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            {
+              "route": {
+                "rule_set": [
+                  { "tag": ["geoip-cn", "geoip-priv"], "type": "remote", "url": "https://old.test/{tag}.srs" }
+                ]
+              }
+            }
+            """.trimIndent(),
+        )
+        val reorderPatch = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            route:
+              rule_set:
+                - tag: ["geoip-priv", "geoip-cn"]
+                  download_detour: direct
+            """.trimIndent(),
+        )
+        val updated = DeclarativePatcher.applyPatch(base, reorderPatch)["route"]!!.jsonObject["rule_set"]!!.jsonArray
+        assertEquals(1, updated.size)
+        assertEquals("direct", updated[0].jsonObject["download_detour"]!!.jsonPrimitive.content)
+
+        val deletePatch = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            route:
+              rule_set:
+                - tag: geoip-cn
+                  _delete: true
+            """.trimIndent(),
+        )
+        val afterDelete = DeclarativePatcher.applyPatch(base, deletePatch)["route"]!!.jsonObject["rule_set"]!!.jsonArray
+        assertEquals(0, afterDelete.size)
+    }
 }

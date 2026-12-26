@@ -9,9 +9,6 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import java.net.Inet4Address
-import java.net.Inet6Address
-import java.net.InetAddress
 
 data class RuntimeTunParams(
     val runMode: String = ServiceMode.VPN,
@@ -280,7 +277,7 @@ object RuntimeTunInjector {
 
             val cleanedDnsAddresses = params.dnsAddresses
                 .map { it.trim() }
-                .filter { it.isNotEmpty() && isValidIpAddress(it) }
+                .filter { it.isNotEmpty() && isValidDnsAddress(it) }
                 .distinct()
             if (cleanedDnsAddresses.isNotEmpty()) {
                 tunMap["dns_address"] = JsonArray(cleanedDnsAddresses.map { JsonPrimitive(it) })
@@ -288,7 +285,8 @@ object RuntimeTunInjector {
 
             val cleanedRouteAddresses = params.routeAddresses
                 .map { it.trim() }
-                .filter { it.isNotEmpty() && isValidCidr(it) }
+                .filter { it.isNotEmpty() && isValidRouteAddress(it) }
+                .distinct()
             if (cleanedRouteAddresses.isNotEmpty()) {
                 val mergedRoutes = (asStringList(tunMap["route_address"]) + cleanedRouteAddresses).distinct()
                 tunMap["route_address"] = JsonArray(mergedRoutes.map { JsonPrimitive(it) })
@@ -296,7 +294,8 @@ object RuntimeTunInjector {
 
             val cleanedRouteExcludes = params.routeExcludeAddresses
                 .map { it.trim() }
-                .filter { it.isNotEmpty() && isValidCidr(it) }
+                .filter { it.isNotEmpty() && isValidRouteExcludeAddress(it) }
+                .distinct()
             if (cleanedRouteExcludes.isNotEmpty()) {
                 val mergedExcludes = (asStringList(tunMap["route_exclude_address"]) + cleanedRouteExcludes).distinct()
                 tunMap["route_exclude_address"] = JsonArray(mergedExcludes.map { JsonPrimitive(it) })
@@ -719,16 +718,113 @@ object RuntimeTunInjector {
         }
     }
 
-    fun isValidIpAddress(raw: String): Boolean {
+    /**
+     * Strictly parses numeric IPv4/IPv6 literals into 4- or 16-byte arrays without ever invoking
+     * DNS resolution (safe on Android Main thread) and rejects leading zeros in IPv4 octets.
+     */
+    private fun parseIpv4Bytes(raw: String): ByteArray? {
+        val parts = raw.split('.')
+        if (parts.size != 4) return null
+        val out = ByteArray(4)
+        for (i in 0..3) {
+            val part = parts[i]
+            if (part.isEmpty() || part.length > 3 || !part.all { it in '0'..'9' }) return null
+            if (part.length > 1 && part[0] == '0') return null
+            val num = part.toIntOrNull() ?: return null
+            if (num !in 0..255) return null
+            out[i] = num.toByte()
+        }
+        return out
+    }
+
+    private fun parseIpv6Bytes(raw: String): ByteArray? {
+        if (raw.isEmpty() || !raw.contains(':')) return null
+        val doubleColonIdx = raw.indexOf("::")
+        if (doubleColonIdx >= 0 && raw.indexOf("::", doubleColonIdx + 2) >= 0) return null
+
+        val headStr = if (doubleColonIdx >= 0) raw.substring(0, doubleColonIdx) else raw
+        val tailStr = if (doubleColonIdx >= 0) raw.substring(doubleColonIdx + 2) else ""
+        val headParts = if (headStr.isEmpty()) emptyList() else headStr.split(':')
+        val tailParts = if (tailStr.isEmpty()) emptyList() else tailStr.split(':')
+
+        fun parseGroupList(parts: List<String>, allowTrailingIpv4: Boolean): List<Int>? {
+            val groups = ArrayList<Int>(parts.size + 1)
+            for (i in parts.indices) {
+                val part = parts[i]
+                if (part.contains('.')) {
+                    if (!allowTrailingIpv4 || i != parts.lastIndex) return null
+                    val v4 = parseIpv4Bytes(part) ?: return null
+                    groups.add(((v4[0].toInt() and 0xFF) shl 8) or (v4[1].toInt() and 0xFF))
+                    groups.add(((v4[2].toInt() and 0xFF) shl 8) or (v4[3].toInt() and 0xFF))
+                } else {
+                    if (part.isEmpty() || part.length > 4) return null
+                    if (!part.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) return null
+                    groups.add(part.toInt(16))
+                }
+            }
+            return groups
+        }
+
+        val headGroups = parseGroupList(headParts, allowTrailingIpv4 = doubleColonIdx < 0) ?: return null
+        val tailGroups = if (doubleColonIdx >= 0) {
+            parseGroupList(tailParts, allowTrailingIpv4 = true) ?: return null
+        } else {
+            emptyList()
+        }
+        val missing = 8 - headGroups.size - tailGroups.size
+        if (doubleColonIdx >= 0) {
+            if (missing < 1) return null
+        } else {
+            if (missing != 0) return null
+        }
+        val allGroups = IntArray(8)
+        var pos = 0
+        for (g in headGroups) allGroups[pos++] = g
+        if (doubleColonIdx >= 0) pos += missing
+        for (g in tailGroups) allGroups[pos++] = g
+        val out = ByteArray(16)
+        for (i in 0..7) {
+            out[i * 2] = ((allGroups[i] ushr 8) and 0xFF).toByte()
+            out[i * 2 + 1] = (allGroups[i] and 0xFF).toByte()
+        }
+        return out
+    }
+
+    private fun parseNumericIpBytes(raw: String): ByteArray? {
         val text = raw.trim()
-        if (text.isEmpty() || text.contains('/') || text.any { it.isWhitespace() }) return false
-        val isV4Syntax = text.all { it.isDigit() || it == '.' } && text.count { it == '.' } == 3
-        val isV6Syntax = text.contains(':') && text.all { it.isDigit() || it in 'a'..'f' || it in 'A'..'F' || it == ':' || it == '.' }
-        if (!isV4Syntax && !isV6Syntax) return false
-        return runCatching {
-            val addr = InetAddress.getByName(text)
-            (isV4Syntax && addr is Inet4Address) || (isV6Syntax && addr is Inet6Address)
-        }.getOrDefault(false)
+        if (text.isEmpty() || text.contains('/') || text.any { it.isWhitespace() }) return null
+        return if (text.contains(':')) parseIpv6Bytes(text) else parseIpv4Bytes(text)
+    }
+
+    private fun isMappedIpv4(bytes: ByteArray): Boolean {
+        if (bytes.size != 16) return false
+        for (i in 0..9) {
+            if (bytes[i] != 0.toByte()) return false
+        }
+        return bytes[10] == 0xFF.toByte() && bytes[11] == 0xFF.toByte()
+    }
+
+    private fun isLoopbackBytes(bytes: ByteArray): Boolean = when {
+        bytes.size == 4 -> (bytes[0].toInt() and 0xFF) == 127
+        bytes.size == 16 && isMappedIpv4(bytes) -> (bytes[12].toInt() and 0xFF) == 127
+        bytes.size == 16 -> {
+            (0..14).all { bytes[it] == 0.toByte() } && bytes[15] == 1.toByte()
+        }
+        else -> false
+    }
+
+    private fun isUnspecifiedBytes(bytes: ByteArray): Boolean = when {
+        bytes.size == 4 -> bytes.all { it == 0.toByte() }
+        bytes.size == 16 && isMappedIpv4(bytes) -> (12..15).all { bytes[it] == 0.toByte() }
+        bytes.size == 16 -> bytes.all { it == 0.toByte() }
+        else -> false
+    }
+
+    fun isValidIpAddress(raw: String): Boolean = parseNumericIpBytes(raw) != null
+
+    fun isValidDnsAddress(raw: String): Boolean {
+        val bytes = parseNumericIpBytes(raw) ?: return false
+        return !isLoopbackBytes(bytes) && !isUnspecifiedBytes(bytes)
     }
 
     fun isValidCidr(raw: String): Boolean {
@@ -737,10 +833,14 @@ object RuntimeTunInjector {
         if (slash <= 0 || slash == text.length - 1 || text.indexOf('/', slash + 1) >= 0) return false
         val ipPart = text.substring(0, slash)
         val prefix = text.substring(slash + 1).toIntOrNull() ?: return false
-        if (!isValidIpAddress(ipPart)) return false
-        val maxPrefix = if (ipPart.contains(':')) 128 else 32
+        val bytes = parseNumericIpBytes(ipPart) ?: return false
+        val maxPrefix = if (bytes.size == 16) 128 else 32
         return prefix in 0..maxPrefix
     }
+
+    fun isValidRouteAddress(raw: String): Boolean = isValidCidr(raw) && !isInvalidRouteAddress(raw)
+
+    fun isValidRouteExcludeAddress(raw: String): Boolean = isValidCidr(raw) && !isInvalidRouteExcludeAddress(raw)
 
     private fun injectVpnHttpProxy(
         tunMap: LinkedHashMap<String, JsonElement>,
@@ -1384,39 +1484,36 @@ object RuntimeTunInjector {
         }
     }
 
-    private fun isLoopbackAddress(rawAddr: String): Boolean = rawAddr.startsWith("127.") ||
-        rawAddr == "::1" ||
-        rawAddr == "0:0:0:0:0:0:0:1" ||
-        rawAddr.startsWith("::ffff:127.")
-
-    private fun isUnspecifiedIpv4(rawAddr: String): Boolean = rawAddr == "0.0.0.0"
-
-    private fun isUnspecifiedIpv6(rawAddr: String): Boolean = rawAddr == "::" || rawAddr == "::0" || rawAddr == "0:0:0:0:0:0:0:0"
-
     private fun isInvalidInterfaceOrDnsAddress(cidr: String): Boolean {
-        val raw = cidr.substringBefore('/').trim().lowercase()
-        return isLoopbackAddress(raw) || isUnspecifiedIpv4(raw) || isUnspecifiedIpv6(raw)
+        val bytes = parseNumericIpBytes(cidr.substringBefore('/')) ?: return false
+        return isLoopbackBytes(bytes) || isUnspecifiedBytes(bytes)
     }
 
     private fun isInvalidRouteAddress(cidr: String): Boolean {
-        val trimmed = cidr.trim().lowercase()
+        val trimmed = cidr.trim()
         val slash = trimmed.indexOf('/')
-        val raw = if (slash >= 0) trimmed.substring(0, slash).trim() else trimmed
-        if (isLoopbackAddress(raw)) return true
+        val ipPart = if (slash >= 0) trimmed.substring(0, slash) else trimmed
+        val bytes = parseNumericIpBytes(ipPart) ?: return false
+        if (isLoopbackBytes(bytes)) return true
         val prefix = if (slash >= 0) trimmed.substring(slash + 1).trim().toIntOrNull() else null
-        if (isUnspecifiedIpv4(raw)) return prefix == null || prefix == 32
-        if (isUnspecifiedIpv6(raw)) return prefix == null || prefix == 128
+        if (isUnspecifiedBytes(bytes)) {
+            val maxPrefix = if (bytes.size == 16 && !isMappedIpv4(bytes)) 128 else 32
+            return prefix == null || prefix == maxPrefix
+        }
         return false
     }
 
     private fun isInvalidRouteExcludeAddress(cidr: String): Boolean {
-        val trimmed = cidr.trim().lowercase()
+        val trimmed = cidr.trim()
         val slash = trimmed.indexOf('/')
-        val raw = if (slash >= 0) trimmed.substring(0, slash).trim() else trimmed
-        if (isLoopbackAddress(raw)) return true
+        val ipPart = if (slash >= 0) trimmed.substring(0, slash) else trimmed
+        val bytes = parseNumericIpBytes(ipPart) ?: return false
+        if (isLoopbackBytes(bytes)) return true
         val prefix = if (slash >= 0) trimmed.substring(slash + 1).trim().toIntOrNull() else null
-        if (isUnspecifiedIpv4(raw)) return prefix == null || prefix == 0 || prefix == 32
-        if (isUnspecifiedIpv6(raw)) return prefix == null || prefix == 0 || prefix == 128
+        if (isUnspecifiedBytes(bytes)) {
+            val maxPrefix = if (bytes.size == 16 && !isMappedIpv4(bytes)) 128 else 32
+            return prefix == null || prefix == 0 || prefix == maxPrefix
+        }
         return false
     }
 }
