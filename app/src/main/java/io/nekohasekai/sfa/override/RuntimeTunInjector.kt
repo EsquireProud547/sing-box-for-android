@@ -1,5 +1,6 @@
 package io.nekohasekai.sfa.override
 
+import io.nekohasekai.sfa.bg.VpnPackagePolicy
 import io.nekohasekai.sfa.constant.ServiceMode
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -105,7 +106,7 @@ data class RuntimeTunParams(
             strictRoute ||
             bypassPrivateNetwork ||
             dnsMode.isNotBlank() ||
-            dnsAddresses.any { it.isNotBlank() } ||
+            (dnsMode != "disabled" && dnsAddresses.any { it.isNotBlank() }) ||
             routeAddresses.any { it.isNotBlank() } ||
             routeExcludeAddresses.any { it.isNotBlank() } ||
             stack.isNotBlank() ||
@@ -172,7 +173,6 @@ object RuntimeTunInjector {
         "bind_address_no_port",
         "netns",
         "protect_path",
-        "routing_mark",
         "network_strategy",
         "network_type",
         "fallback_network_type",
@@ -275,12 +275,14 @@ object RuntimeTunInjector {
                 tunMap["dns_mode"] = JsonPrimitive(params.dnsMode)
             }
 
-            val cleanedDnsAddresses = params.dnsAddresses
-                .map { it.trim() }
-                .filter { it.isNotEmpty() && isValidDnsAddress(it) }
-                .distinct()
-            if (cleanedDnsAddresses.isNotEmpty()) {
-                tunMap["dns_address"] = JsonArray(cleanedDnsAddresses.map { JsonPrimitive(it) })
+            if (params.dnsMode != "disabled") {
+                val cleanedDnsAddresses = params.dnsAddresses
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() && isValidDnsAddress(it) }
+                    .distinct()
+                if (cleanedDnsAddresses.isNotEmpty()) {
+                    tunMap["dns_address"] = JsonArray(cleanedDnsAddresses.map { JsonPrimitive(it) })
+                }
             }
 
             val cleanedRouteAddresses = params.routeAddresses
@@ -312,6 +314,10 @@ object RuntimeTunInjector {
                     }
                 }
                 else -> tunMap["stack"] = JsonPrimitive(params.stack)
+            }
+            if ((tunMap["stack"] as? JsonPrimitive)?.contentOrNull == "system") {
+                // sing-box protocol/tun rejects multi_queue with stack: "system" in all modes.
+                tunMap.remove("multi_queue")
             }
 
             if (params.udpMapping.isNotBlank()) {
@@ -373,8 +379,7 @@ object RuntimeTunInjector {
                 // upstream libbox only overrides auto_redirect and package lists via OverrideOptions.
                 if (params.perAppEnabled) {
                     val pkgs = params.perAppPackages
-                        .map { it.substringBefore('#') }
-                        .filter { it.isNotBlank() }
+                        .mapNotNull(VpnPackagePolicy::normalize)
                         .toSet()
                     // Match upstream OverrideOptions append semantics: preserve package lists
                     // already present in the profile instead of replacing them.
@@ -440,7 +445,7 @@ object RuntimeTunInjector {
                     RuntimeTunParams.IFACE_FILTER_INCLUDE -> {
                         val cleanedSharedIfaces = params.sharedInterfaces
                             .map { it.trim() }
-                            .filter { it.isNotEmpty() }
+                            .filter { it.isNotEmpty() && isValidInterfaceName(it) }
                         if (cleanedSharedIfaces.isNotEmpty()) {
                             val existingIfaces = asStringList(tunMap["include_interface"])
                             val ifaces = (listOf("lo") + existingIfaces + cleanedSharedIfaces).distinct()
@@ -451,7 +456,7 @@ object RuntimeTunInjector {
                     RuntimeTunParams.IFACE_FILTER_EXCLUDE -> {
                         val cleanedExcludeIfaces = params.excludeInterfaces
                             .map { it.trim() }
-                            .filter { it.isNotEmpty() }
+                            .filter { it.isNotEmpty() && isValidInterfaceName(it) }
                         if (cleanedExcludeIfaces.isNotEmpty()) {
                             val existingExcludes = asStringList(tunMap["exclude_interface"])
                             val ifaces = (existingExcludes + cleanedExcludeIfaces).distinct()
@@ -492,7 +497,10 @@ object RuntimeTunInjector {
                     // to DEFAULT_ROOT_TUN_MARK (Go parseOptionalMark treats null/0 as unset).
                     val currentMark = (routeObj["default_mark"] as? JsonPrimitive)?.contentOrNull
                     val parsedMark = currentMark?.trim()?.let { raw ->
-                        raw.toLongOrNull() ?: raw.removePrefix("0x").removePrefix("0X").toLongOrNull(16)
+                        when {
+                            raw.startsWith("0x", ignoreCase = true) -> raw.substring(2).toLongOrNull(16)
+                            else -> raw.toLongOrNull()
+                        }
                     }
                     if (!routeObj.containsKey("default_mark") || parsedMark == null || parsedMark == 0L) {
                         routeObj["default_mark"] = JsonPrimitive(DEFAULT_ROOT_TUN_MARK)
@@ -828,7 +836,7 @@ object RuntimeTunInjector {
     }
 
     private fun parsePrefixLength(raw: String): Int? {
-        if (raw.isEmpty() || !raw.all { it in '0'..'9' }) return null
+        if (raw.isEmpty() || (raw.length > 1 && raw[0] == '0') || !raw.all { it in '0'..'9' }) return null
         return raw.toIntOrNull()
     }
 
@@ -1502,7 +1510,7 @@ object RuntimeTunInjector {
         if (isLoopbackBytes(bytes)) return true
         val prefix = if (slash >= 0) parsePrefixLength(trimmed.substring(slash + 1).trim()) else null
         if (isUnspecifiedBytes(bytes)) {
-            val maxPrefix = if (bytes.size == 16 && !isMappedIpv4(bytes)) 128 else 32
+            val maxPrefix = if (bytes.size == 16) 128 else 32
             return prefix == null || prefix == maxPrefix
         }
         return false
@@ -1516,7 +1524,7 @@ object RuntimeTunInjector {
         if (isLoopbackBytes(bytes)) return true
         val prefix = if (slash >= 0) parsePrefixLength(trimmed.substring(slash + 1).trim()) else null
         if (isUnspecifiedBytes(bytes)) {
-            val maxPrefix = if (bytes.size == 16 && !isMappedIpv4(bytes)) 128 else 32
+            val maxPrefix = if (bytes.size == 16) 128 else 32
             return prefix == null || prefix == 0 || prefix == maxPrefix
         }
         return false

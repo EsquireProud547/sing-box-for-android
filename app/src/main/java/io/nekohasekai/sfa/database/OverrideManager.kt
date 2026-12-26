@@ -5,6 +5,7 @@ import io.nekohasekai.sfa.ktx.writeTextAtomically
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.io.File
+import java.io.FileNotFoundException
 
 @Suppress("RedundantSuspendModifier")
 object OverrideManager {
@@ -68,7 +69,7 @@ object OverrideManager {
         // followed by writing an orphan file on disk.
         val existing = dao().get(item.id) ?: return@withLock 0
         val desiredFile = fileFor(item.id, item.type)
-        val oldPath = item.path.ifBlank { existing.path }
+        val oldPath = existing.path.ifBlank { item.path }
         if (content != null) {
             desiredFile.writeTextAtomically(content)
             if (oldPath.isNotBlank() && oldPath != desiredFile.absolutePath) {
@@ -126,9 +127,15 @@ object OverrideManager {
     }
 
     suspend fun delete(item: OverrideItem): Int = mutationMutex.withLock {
+        val existing = dao().get(item.id)
         val res = dao().delete(item)
-        if (res > 0 && item.path.isNotBlank()) {
-            runCatching { File(item.path).delete() }
+        if (res > 0) {
+            val paths = linkedSetOf<String>()
+            if (!existing?.path.isNullOrBlank()) paths.add(existing.path)
+            if (item.path.isNotBlank()) paths.add(item.path)
+            for (path in paths) {
+                runCatching { File(path).delete() }
+            }
         }
         notifyChanged()
         res
@@ -158,8 +165,12 @@ object OverrideManager {
 
     fun readContent(item: OverrideItem): String {
         if (item.path.isBlank()) return ""
-        val file = File(item.path)
-        return if (file.exists()) file.readText() else ""
+        return try {
+            val file = File(item.path)
+            if (file.exists()) file.readText() else ""
+        } catch (_: FileNotFoundException) {
+            ""
+        }
     }
 
     private fun notifyChanged() {

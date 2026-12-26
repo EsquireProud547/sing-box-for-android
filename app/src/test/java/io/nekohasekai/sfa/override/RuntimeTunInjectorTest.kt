@@ -1874,4 +1874,84 @@ class RuntimeTunInjectorTest {
         val httpProxy = out["inbounds"]!!.jsonArray[0].jsonObject["platform"]!!.jsonObject["http_proxy"]!!.jsonObject
         assertEquals(2080, httpProxy["server_port"]!!.jsonPrimitive.int)
     }
+
+    @Test
+    fun `rootBypassDirect upgrades direct outbound with routing_mark and strips mark under auto_redirect`() {
+        val base = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            {
+              "outbounds": [
+                { "type": "direct", "tag": "direct", "routing_mark": 255 }
+              ],
+              "route": {
+                "rules": [
+                  { "rule_set": "geoip-cn", "outbound": "direct" }
+                ]
+              }
+            }
+            """.trimIndent(),
+        )
+        val out = RuntimeTunInjector.inject(
+            base,
+            RuntimeTunParams(
+                runMode = ServiceMode.ROOT_TUN,
+                autoRedirect = true,
+                rootBypassDirect = true,
+            ),
+        )
+        val directOut = out["outbounds"]!!.jsonArray[0].jsonObject
+        assertFalse(directOut.containsKey("routing_mark"))
+        val rule = out["route"]!!.jsonObject["rules"]!!.jsonArray[0].jsonObject
+        assertEquals("bypass", rule["action"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun `dns_address skipped when dnsMode disabled, multi_queue stripped for VPN system stack, and CIDR edge cases validated`() {
+        assertFalse(RuntimeTunInjector.isValidCidr("172.19.0.1/030"))
+        assertFalse(RuntimeTunInjector.isValidRouteAddress("::ffff:0.0.0.0/128"))
+        assertFalse(RuntimeTunInjector.isValidRouteExcludeAddress("::ffff:0.0.0.0/128"))
+
+        val base = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            {
+              "inbounds": [
+                { "type": "tun", "tag": "tun-in", "address": ["172.19.0.1/30"], "multi_queue": true, "auto_route": true }
+              ],
+              "route": {
+                "default_mark": "abc"
+              }
+            }
+            """.trimIndent(),
+        )
+        val vpnOut = RuntimeTunInjector.inject(
+            base,
+            RuntimeTunParams(
+                runMode = ServiceMode.VPN,
+                stack = "system",
+                dnsMode = "disabled",
+                dnsAddresses = listOf("1.1.1.1"),
+            ),
+        )
+        val vpnTun = vpnOut["inbounds"]!!.jsonArray[0].jsonObject
+        assertFalse(vpnTun.containsKey("multi_queue"))
+        assertFalse(vpnTun.containsKey("dns_address"))
+
+        val rootOut = RuntimeTunInjector.inject(
+            base,
+            RuntimeTunParams(
+                runMode = ServiceMode.ROOT_TUN,
+                autoRedirect = false,
+                interfaceFilterMode = RuntimeTunParams.IFACE_FILTER_INCLUDE,
+                sharedInterfaces = listOf("wlan0", "bad iface", "too_long_interface_name"),
+            ),
+        )
+        assertEquals(
+            RuntimeTunInjector.DEFAULT_ROOT_TUN_MARK,
+            rootOut["route"]!!.jsonObject["default_mark"]!!.jsonPrimitive.int,
+        )
+        val includeIfaces = rootOut["inbounds"]!!.jsonArray[0].jsonObject["include_interface"]!!.jsonArray.map {
+            it.jsonPrimitive.content
+        }
+        assertEquals(listOf("lo", "wlan0"), includeIfaces)
+    }
 }

@@ -74,7 +74,9 @@ object RootClient {
                         service = svc
                         connection = this
                         _serviceConnected.value = true
-                        continuation.resume(svc)
+                        if (continuation.isActive) {
+                            continuation.resume(svc)
+                        }
                     }
 
                     override fun onServiceDisconnected(name: ComponentName?) {
@@ -99,13 +101,15 @@ object RootClient {
                             val shell = Shell.getShell()
                             if (shell.isRoot) {
                                 shell.execTask(task)
-                            } else {
+                            } else if (continuation.isActive) {
                                 continuation.resumeWithException(
                                     IOException("permission denied"),
                                 )
                             }
                         } catch (e: Exception) {
-                            continuation.resumeWithException(e)
+                            if (continuation.isActive) {
+                                continuation.resumeWithException(e)
+                            }
                         }
                     }
                 }

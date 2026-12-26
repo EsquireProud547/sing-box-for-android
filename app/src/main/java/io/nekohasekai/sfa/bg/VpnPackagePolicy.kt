@@ -40,5 +40,15 @@ object VpnPackagePolicy {
         return VpnPackagePlan(allowed = emptyList(), disallowed = exclude, droppedDisallowed = emptyList())
     }
 
-    private fun normalize(raw: String): String? = raw.substringBefore('#').trim().takeIf { it.isNotEmpty() }
+    internal fun normalize(raw: String): String? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return null
+        val hashIdx = trimmed.indexOf('#')
+        if (hashIdx < 0) return trimmed
+        // VpnService.Builder only targets the current user (user 0); ignore secondary-user
+        // "#userId" entries shared from ROOT_TUN multi-user settings so they are not misapplied to user 0.
+        val userId = trimmed.substring(hashIdx + 1).trim().toIntOrNull()
+        if (userId != null && userId != 0) return null
+        return trimmed.substring(0, hashIdx).trim().takeIf { it.isNotEmpty() }
+    }
 }

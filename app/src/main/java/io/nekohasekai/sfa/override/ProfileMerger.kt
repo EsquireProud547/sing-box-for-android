@@ -138,8 +138,9 @@ object ProfileMerger {
                         if (detourTag in builtInTags) {
                             val existingBuiltIn = (baseBuiltInOutbounds + extraBuiltInOutbounds)
                                 .firstOrNull { (it["tag"] as? JsonPrimitive)?.contentOrNull == detourTag }
+                            val (remappedSecondary, _) = remapDetourInObject(secondaryBuiltIn, profileTagMap, listOf("http_client"))
                             if (existingBuiltIn != null &&
-                                canonicalWithoutTag(existingBuiltIn) == canonicalWithoutTag(secondaryBuiltIn)
+                                canonicalWithoutTag(existingBuiltIn) == canonicalWithoutTag(remappedSecondary)
                             ) {
                                 continue
                             }
@@ -248,13 +249,18 @@ object ProfileMerger {
                 }
                 collectedProxyOutbounds.add(JsonObject(updatedMap))
             }
+
+            if (profileIdx == 0) {
+                // Remap detours on base built-in outbounds immediately so secondary-profile
+                // deduplication compares against the final remapped base built-ins.
+                for (i in baseBuiltInOutbounds.indices) {
+                    val (updated, _) = remapDetourInObject(baseBuiltInOutbounds[i], baseTagRenameMap, listOf("http_client"))
+                    baseBuiltInOutbounds[i] = updated
+                }
+            }
         }
 
-        // Remap detours on base built-in outbounds in case they target a renamed base proxy node.
-        for (ob in baseBuiltInOutbounds) {
-            val (updated, _) = remapDetourInObject(ob, baseTagRenameMap, listOf("http_client"))
-            mergedOutbounds.add(updated)
-        }
+        mergedOutbounds.addAll(baseBuiltInOutbounds)
         mergedOutbounds.addAll(extraBuiltInOutbounds)
         mergedOutbounds.addAll(collectedProxyOutbounds)
 
@@ -573,7 +579,6 @@ object ProfileMerger {
             "endpoints" to listOf("derp_dialer", "wireguard_dialer"),
             "http_clients" to emptyList(),
             "certificate_providers" to listOf("http_client"),
-            "services" to listOf("control_dialer", "tunnel_dialer"),
         )
         for ((section, nestedKeys) in sectionNestedDialers) {
             val array = base[section] as? JsonArray ?: continue
@@ -588,6 +593,24 @@ object ProfileMerger {
             val updatedServices = servicesArray.map { elem ->
                 val obj = elem as? JsonObject ?: return@map elem
                 var map: LinkedHashMap<String, JsonElement>? = null
+                // Only usbip-client embeds DialerOptions.detour (outbound ref); other services
+                // embed ListenOptions.detour which references an inbound tag and must not be remapped.
+                val svcType = (obj["type"] as? JsonPrimitive)?.contentOrNull
+                if (svcType == "usbip-client") {
+                    val remappedTop = remapOutboundRef(obj["detour"], renameMap)
+                    if (remappedTop != null) {
+                        map = LinkedHashMap(obj)
+                        map["detour"] = remappedTop
+                    }
+                }
+                for (nestedKey in listOf("control_dialer", "tunnel_dialer")) {
+                    val nestedObj = (map ?: obj)[nestedKey] as? JsonObject ?: continue
+                    val (updatedNested, nestedChanged) = remapDetourInObject(nestedObj, renameMap)
+                    if (nestedChanged) {
+                        if (map == null) map = LinkedHashMap(obj)
+                        map[nestedKey] = updatedNested
+                    }
+                }
                 val meshWith = obj["mesh_with"] as? JsonArray
                 if (meshWith != null) {
                     val (updatedMesh, meshChanged) = remapDetourInArray(meshWith, renameMap)

@@ -2,7 +2,6 @@ package io.nekohasekai.sfa.bg
 
 import com.topjohnwu.superuser.Shell
 import io.nekohasekai.sfa.BuildConfig
-import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Idempotent libsu bootstrap shared by RootClient and direct Shell callers.
@@ -14,17 +13,22 @@ import java.util.concurrent.atomic.AtomicBoolean
  * through here so builder flags (FLAG_MOUNT_MASTER, timeout) are applied before shell creation.
  */
 object LibsuConfig {
-    private val configured = AtomicBoolean(false)
+    @Volatile
+    private var configured = false
 
     fun ensure() {
-        if (!configured.compareAndSet(false, true)) return
-        runCatching {
-            Shell.enableVerboseLogging = BuildConfig.DEBUG
-            Shell.setDefaultBuilder(
-                Shell.Builder.create()
-                    .setFlags(Shell.FLAG_MOUNT_MASTER)
-                    .setTimeout(10),
-            )
+        if (configured) return
+        synchronized(this) {
+            if (configured) return
+            runCatching {
+                Shell.enableVerboseLogging = BuildConfig.DEBUG
+                Shell.setDefaultBuilder(
+                    Shell.Builder.create()
+                        .setFlags(Shell.FLAG_MOUNT_MASTER)
+                        .setTimeout(10),
+                )
+            }
+            configured = true
         }
     }
 

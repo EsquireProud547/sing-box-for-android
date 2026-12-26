@@ -308,7 +308,10 @@ object RootDaemonController {
         }.getOrDefault(emptySet())
     }
 
-    suspend fun start(compiledJson: String): Result<Unit> = withContext(Dispatchers.IO) {
+    suspend fun start(
+        compiledJson: String,
+        onGenerationAssigned: ((Long) -> Unit)? = null,
+    ): Result<Unit> = withContext(Dispatchers.IO) {
         operationMutex.withLock {
             var launchedPid: Int? = null
             try {
@@ -319,7 +322,8 @@ object RootDaemonController {
                     stopInternal()
                 }
                 stopping.set(false)
-                launchGeneration.incrementAndGet()
+                val gen = launchGeneration.incrementAndGet()
+                onGenerationAssigned?.invoke(gen)
 
                 val cfg = configFile()
                 cfg.writeTextAtomically(compiledJson, ownerOnly = true)
@@ -819,26 +823,27 @@ object RootDaemonController {
             val tableLoops = tablesToClean.joinToString("\n") { table ->
                 """
             i=0
-            while [ "${'$'}i" -lt 32 ] && ip rule del table $table >/dev/null 2>&1; do i=${'$'}((i + 1)); done
-            [ "${'$'}i" -ge 32 ] && clean_rc=1
+            while [ "${'$'}i" -lt 1024 ] && ip rule del table $table >/dev/null 2>&1; do i=${'$'}((i + 1)); done
+            [ "${'$'}i" -ge 1024 ] && clean_rc=1
             i=0
-            while [ "${'$'}i" -lt 32 ] && ip -6 rule del table $table >/dev/null 2>&1; do i=${'$'}((i + 1)); done
-            [ "${'$'}i" -ge 32 ] && clean_rc=1
+            while [ "${'$'}i" -lt 1024 ] && ip -6 rule del table $table >/dev/null 2>&1; do i=${'$'}((i + 1)); done
+            [ "${'$'}i" -ge 1024 ] && clean_rc=1
                 """.trimIndent()
             }
             // Mirror sing-tun unsetRules(): remove all rules in [ruleStart, ruleStart + 10] so
             // non-table rules (strict_route unreachable, UID/iif goto, nop) cannot survive a crash.
+            // Use 1024 cap because sing-tun places all per-UID exclude/include rules at the same prio.
             val ruleIndexLoops = ruleIndexesToClean.joinToString("\n") { ruleStart ->
                 val ruleEnd = ruleStart + 10
                 """
             p=$ruleStart
             while [ "${'$'}p" -le $ruleEnd ]; do
               i=0
-              while [ "${'$'}i" -lt 32 ] && ip rule del prio "${'$'}p" >/dev/null 2>&1; do i=${'$'}((i + 1)); done
-              [ "${'$'}i" -ge 32 ] && clean_rc=1
+              while [ "${'$'}i" -lt 1024 ] && ip rule del prio "${'$'}p" >/dev/null 2>&1; do i=${'$'}((i + 1)); done
+              [ "${'$'}i" -ge 1024 ] && clean_rc=1
               i=0
-              while [ "${'$'}i" -lt 32 ] && ip -6 rule del prio "${'$'}p" >/dev/null 2>&1; do i=${'$'}((i + 1)); done
-              [ "${'$'}i" -ge 32 ] && clean_rc=1
+              while [ "${'$'}i" -lt 1024 ] && ip -6 rule del prio "${'$'}p" >/dev/null 2>&1; do i=${'$'}((i + 1)); done
+              [ "${'$'}i" -ge 1024 ] && clean_rc=1
               p=${'$'}((p + 1))
             done
                 """.trimIndent()
@@ -911,10 +916,26 @@ object RootDaemonController {
                 fi
               done
               [ "${'$'}i" -ge 32 ] && clean_rc=1
-              "${'$'}bin" -w 2 -t "${'$'}tbl" -F "${'$'}ch" >/dev/null 2>&1
-              [ "${'$'}?" -eq 4 ] && clean_rc=1
-              "${'$'}bin" -w 2 -t "${'$'}tbl" -X "${'$'}ch" >/dev/null 2>&1
-              [ "${'$'}?" -eq 4 ] && clean_rc=1
+              flush_out=${'$'}("${'$'}bin" -w 2 -t "${'$'}tbl" -F "${'$'}ch" 2>&1)
+              flush_rc=${'$'}?
+              if [ "${'$'}flush_rc" -eq 4 ]; then
+                clean_rc=1
+              elif [ "${'$'}flush_rc" -ne 0 ]; then
+                case "${'$'}flush_out" in
+                  *"No chain/target/match"*|*"does not exist"*) ;;
+                  *) clean_rc=1 ;;
+                esac
+              fi
+              del_out=${'$'}("${'$'}bin" -w 2 -t "${'$'}tbl" -X "${'$'}ch" 2>&1)
+              del_rc=${'$'}?
+              if [ "${'$'}del_rc" -eq 4 ]; then
+                clean_rc=1
+              elif [ "${'$'}del_rc" -ne 0 ]; then
+                case "${'$'}del_out" in
+                  *"No chain/target/match"*|*"does not exist"*) ;;
+                  *) clean_rc=1 ;;
+                esac
+              fi
             }
 
             clean_chain "${'$'}IPT" nat OUTPUT narabox-dns-out

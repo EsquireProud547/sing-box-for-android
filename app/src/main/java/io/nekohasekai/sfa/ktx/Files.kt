@@ -46,10 +46,18 @@ fun File.writeTextAtomically(content: String, ownerOnly: Boolean = false) {
             }
             FileOutputStream(tmp)
         }
-        fos.use { stream ->
-            stream.write(bytes)
-            stream.flush()
-            runCatching { stream.fd.sync() }
+        try {
+            fos.use { stream ->
+                stream.write(bytes)
+                stream.flush()
+                runCatching { stream.fd.sync() }
+            }
+        } finally {
+            // FileOutputStream(FileDescriptor) does not take ownership of ownerFd on Android libcore,
+            // so close the raw descriptor explicitly to avoid leaking an OS FD on every atomic write.
+            if (ownerFd != null) {
+                runCatching { Os.close(ownerFd) }
+            }
         }
         if (!tmp.renameTo(this)) {
             error("Failed to atomically replace $name")

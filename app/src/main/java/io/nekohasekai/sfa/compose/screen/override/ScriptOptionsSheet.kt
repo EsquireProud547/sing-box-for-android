@@ -1,5 +1,6 @@
 package io.nekohasekai.sfa.compose.screen.override
 
+import android.widget.Toast
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -26,6 +27,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import io.nekohasekai.sfa.R
@@ -44,7 +46,11 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
+
+private val scriptOptionsSaveMutexes = ConcurrentHashMap<Long, Mutex>()
+private val scriptOptionsSaveVersions = ConcurrentHashMap<Long, AtomicLong>()
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -53,8 +59,9 @@ fun ScriptOptionsSheet(
     onDismiss: () -> Unit,
     onOptionsUpdated: () -> Unit,
 ) {
-    val saveMutex = remember { Mutex() }
-    val saveVersion = remember { AtomicLong(0L) }
+    val context = LocalContext.current
+    val saveMutex = remember(item.id) { scriptOptionsSaveMutexes.computeIfAbsent(item.id) { Mutex() } }
+    val saveVersion = remember(item.id) { scriptOptionsSaveVersions.computeIfAbsent(item.id) { AtomicLong(0L) } }
     var metadata by remember { mutableStateOf<ScriptMetadata?>(null) }
     val optionValues = remember { mutableStateMapOf<String, Boolean>() }
 
@@ -63,10 +70,12 @@ fun ScriptOptionsSheet(
         val snapshot = optionValues.toMap()
         val serializedOptions = JsonObject(snapshot.mapValues { JsonPrimitive(it.value) }).toString()
         val itemId = item.id
+        val appContext = context.applicationContext
         // Persist on ServiceTransitions.scope so immediately dismissing the sheet after toggling
         // never cancels the database write.
         ServiceTransitions.scope.launch {
             var persisted = false
+            var saveError: Throwable? = null
             saveMutex.withLock {
                 // Skip superseded snapshots if concurrent coroutines enter the mutex out of order.
                 if (version != saveVersion.get()) return@withLock
@@ -75,30 +84,41 @@ fun ScriptOptionsSheet(
                     OverrideManager.update(latest.copy(scriptOptionsJson = serializedOptions)) > 0
                 } catch (e: CancellationException) {
                     throw e
-                } catch (_: Throwable) {
+                } catch (t: Throwable) {
+                    saveError = t
                     false
                 }
             }
             if (persisted) {
                 withContext(Dispatchers.Main) { onOptionsUpdated() }
+            } else if (saveError != null) {
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(
+                        appContext,
+                        saveError?.message ?: saveError.toString(),
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
             }
         }
     }
 
     LaunchedEffect(item.id) {
         val (meta, savedMap) = withContext(Dispatchers.IO) {
-            val latest = OverrideManager.get(item.id) ?: item
-            val content = OverrideManager.readContent(latest)
-            val extracted = JsOverrideEngine.extractScriptOptions(content)
-            val saved = runCatching {
-                Json.parseToJsonElement(latest.scriptOptionsJson) as? JsonObject
-            }.getOrNull()
-            val map = mutableMapOf<String, Boolean>()
-            for (opt in extracted.options) {
-                val savedVal = (saved?.get(opt.key) as? JsonPrimitive)?.booleanOrNull
-                map[opt.key] = savedVal ?: opt.defaultValue
+            saveMutex.withLock {
+                val latest = OverrideManager.get(item.id) ?: item
+                val content = OverrideManager.readContent(latest)
+                val extracted = JsOverrideEngine.extractScriptOptions(content)
+                val saved = runCatching {
+                    Json.parseToJsonElement(latest.scriptOptionsJson) as? JsonObject
+                }.getOrNull()
+                val map = mutableMapOf<String, Boolean>()
+                for (opt in extracted.options) {
+                    val savedVal = (saved?.get(opt.key) as? JsonPrimitive)?.booleanOrNull
+                    map[opt.key] = savedVal ?: opt.defaultValue
+                }
+                extracted to map
             }
-            extracted to map
         }
         optionValues.clear()
         optionValues.putAll(savedMap)

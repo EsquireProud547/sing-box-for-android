@@ -194,13 +194,13 @@ fun ProfileOverrideScreen(
         if (showModeSelector && isShizukuAvailable && showShizukuDialog) {
             showShizukuDialog = false
             perAppProxyEnabled = true
-            withContext(Dispatchers.IO) {
+            ServiceTransitions.scope.launch {
                 Settings.perAppProxyEnabled = true
-            }
-            if (managedModeEnabled) {
-                scanAndSaveManagedList(shouldNotify = true)
-            } else {
-                notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload)
+                if (managedModeEnabled) {
+                    withContext(Dispatchers.Main) { scanAndSaveManagedList(shouldNotify = true) }
+                } else {
+                    withContext(Dispatchers.Main) { notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload) }
+                }
             }
         }
     }
@@ -473,14 +473,15 @@ fun ProfileOverrideScreen(
                                         perAppProxyEnabled = checked
                                         ServiceTransitions.scope.launch {
                                             Settings.perAppProxyEnabled = checked
-                                            if (!checked || !managedModeEnabled) {
+                                            if (checked && managedModeEnabled) {
+                                                withContext(Dispatchers.Main) {
+                                                    scanAndSaveManagedList(shouldNotify = true)
+                                                }
+                                            } else {
                                                 withContext(Dispatchers.Main) {
                                                     notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload)
                                                 }
                                             }
-                                        }
-                                        if (checked && managedModeEnabled) {
-                                            scanAndSaveManagedList(shouldNotify = true)
                                         }
                                     }
                                 },
@@ -588,8 +589,10 @@ fun ProfileOverrideScreen(
                                                 managedModeEnabled = true
                                                 ServiceTransitions.scope.launch {
                                                     Settings.perAppProxyManagedMode = true
+                                                    withContext(Dispatchers.Main) {
+                                                        scanAndSaveManagedList(shouldNotify = true)
+                                                    }
                                                 }
-                                                scanAndSaveManagedList(shouldNotify = true)
                                             } else {
                                                 managedModeEnabled = false
                                                 ServiceTransitions.scope.launch {
@@ -774,20 +777,22 @@ fun ProfileOverrideScreen(
                             modifier = Modifier.clickable {
                                 packageQueryMode = Settings.PACKAGE_QUERY_MODE_SHIZUKU
                                 PackageQueryManager.setQueryMode(Settings.PACKAGE_QUERY_MODE_SHIZUKU)
+                                val shouldDisable =
+                                    perAppProxyEnabled &&
+                                        isShizukuStateInitialized &&
+                                        !PackageQueryManager.isShizukuAvailable()
+                                if (shouldDisable) {
+                                    perAppProxyEnabled = false
+                                }
                                 ServiceTransitions.scope.launch {
                                     Settings.perAppProxyPackageQueryMode = Settings.PACKAGE_QUERY_MODE_SHIZUKU
-                                }
-                                if (
-                                    perAppProxyEnabled &&
-                                    isShizukuStateInitialized &&
-                                    !PackageQueryManager.isShizukuAvailable()
-                                ) {
-                                    perAppProxyEnabled = false
-                                    ServiceTransitions.scope.launch {
+                                    if (shouldDisable) {
                                         Settings.perAppProxyEnabled = false
                                     }
+                                    withContext(Dispatchers.Main) {
+                                        notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload)
+                                    }
                                 }
-                                notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload)
                                 showModeDialog = false
                             },
                             colors = ListItemDefaults.colors(
@@ -815,8 +820,10 @@ fun ProfileOverrideScreen(
                                         throw e
                                     } catch (_: Throwable) {
                                     }
+                                    withContext(Dispatchers.Main) {
+                                        notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload)
+                                    }
                                 }
-                                notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload)
                                 showModeDialog = false
                             },
                             colors = ListItemDefaults.colors(

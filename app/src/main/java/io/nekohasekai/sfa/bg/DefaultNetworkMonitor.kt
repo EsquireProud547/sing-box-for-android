@@ -12,6 +12,7 @@ object DefaultNetworkMonitor {
     @Volatile
     var defaultNetwork: Network? = null
     private val lock = Any()
+    private val deliveryLock = Any()
 
     @Volatile
     private var listener: CloseableLease<InterfaceUpdateListenerRef>? = null
@@ -104,30 +105,42 @@ object DefaultNetworkMonitor {
                     Thread.sleep(100)
                     continue
                 }
-                synchronized(lock) {
-                    if (this.listener !== listener || listener.isClosed) return
-                    lastNetwork = newNetwork
-                    lastInterfaceName = name
-                    lastInterfaceIndex = interfaceIndex
+                synchronized(deliveryLock) {
+                    val shouldNotify = synchronized(lock) {
+                        if (this.listener !== listener || listener.isClosed) {
+                            false
+                        } else if (lastNetwork == newNetwork && lastInterfaceName == name && lastInterfaceIndex == interfaceIndex) {
+                            false
+                        } else {
+                            lastNetwork = newNetwork
+                            lastInterfaceName = name
+                            lastInterfaceIndex = interfaceIndex
+                            true
+                        }
+                    }
+                    if (shouldNotify) {
+                        listener.use { it.updateDefaultInterface(name, interfaceIndex, false, false) }
+                    }
                 }
-                listener.use { it.updateDefaultInterface(name, interfaceIndex, false, false) }
                 return
             }
         } else {
-            val alreadyCleared = synchronized(lock) {
-                if (this.listener !== listener) {
-                    true
-                } else if (lastNetwork == null && lastInterfaceName == "" && lastInterfaceIndex == -1) {
-                    true
-                } else {
-                    lastNetwork = null
-                    lastInterfaceName = ""
-                    lastInterfaceIndex = -1
-                    false
+            synchronized(deliveryLock) {
+                val alreadyCleared = synchronized(lock) {
+                    if (this.listener !== listener || listener.isClosed) {
+                        true
+                    } else if (lastNetwork == null && lastInterfaceName == "" && lastInterfaceIndex == -1) {
+                        true
+                    } else {
+                        lastNetwork = null
+                        lastInterfaceName = ""
+                        lastInterfaceIndex = -1
+                        false
+                    }
                 }
-            }
-            if (!alreadyCleared) {
-                listener.use { it.updateDefaultInterface("", -1, false, false) }
+                if (!alreadyCleared) {
+                    listener.use { it.updateDefaultInterface("", -1, false, false) }
+                }
             }
         }
     }

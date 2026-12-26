@@ -414,4 +414,71 @@ class DeclarativePatcherTest {
         val afterDelete = DeclarativePatcher.applyPatch(base, deletePatch)["route"]!!.jsonObject["rule_set"]!!.jsonArray
         assertEquals(0, afterDelete.size)
     }
+
+    @Test
+    fun `multi-tag delete and replace remove all colliding base entries`() {
+        val base = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            {
+              "route": {
+                "rule_set": [
+                  { "tag": "geosite-cn", "type": "remote", "url": "https://a.test/1.srs" },
+                  { "tag": "geoip-cn", "type": "remote", "url": "https://a.test/2.srs" },
+                  { "tag": "keep-me", "type": "remote", "url": "https://a.test/3.srs" }
+                ]
+              }
+            }
+            """.trimIndent(),
+        )
+        val deletePatch = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            route:
+              rule_set:
+                - tag: ["geosite-cn", "geoip-cn"]
+                  _delete: true
+            """.trimIndent(),
+        )
+        val afterDelete = DeclarativePatcher.applyPatch(base, deletePatch)["route"]!!.jsonObject["rule_set"]!!.jsonArray
+        assertEquals(1, afterDelete.size)
+        assertEquals("keep-me", afterDelete[0].jsonObject["tag"]!!.jsonPrimitive.content)
+
+        val replacePatch = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            route:
+              rule_set:
+                - tag: ["geosite-cn", "geoip-cn"]
+                  _replace: true
+                  type: local
+                  path: /data/cn.srs
+            """.trimIndent(),
+        )
+        val afterReplace = DeclarativePatcher.applyPatch(base, replacePatch)["route"]!!.jsonObject["rule_set"]!!.jsonArray
+        assertEquals(2, afterReplace.size)
+        assertEquals("/data/cn.srs", afterReplace[0].jsonObject["path"]!!.jsonPrimitive.content)
+        assertEquals("keep-me", afterReplace[1].jsonObject["tag"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun `array prepend and append ignore null YAML blocks without injecting JsonNull`() {
+        val base = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            {
+              "route": {
+                "rules": [{ "domain": "example.com", "outbound": "direct" }]
+              }
+            }
+            """.trimIndent(),
+        )
+        val emptyBlockPatch = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            route:
+              +rules:
+                # commented out
+              rules+:
+            """.trimIndent(),
+        )
+        val rules = DeclarativePatcher.applyPatch(base, emptyBlockPatch)["route"]!!.jsonObject["rules"]!!.jsonArray
+        assertEquals(1, rules.size)
+        assertEquals("example.com", rules[0].jsonObject["domain"]!!.jsonPrimitive.content)
+    }
 }

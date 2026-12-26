@@ -53,4 +53,14 @@ class VpnPackagePolicyTest {
         assertTrue(plan.disallowed.isEmpty())
         assertTrue(plan.droppedDisallowed.isEmpty())
     }
+
+    @Test
+    fun `secondary user specs are ignored in VPN mode while user 0 specs are retained`() {
+        val plan = VpnPackagePolicy.resolve(
+            includePackage = emptyList(),
+            excludePackage = listOf("com.example.work#10", "com.example.dual#999", "com.example.main#0", "com.example.plain"),
+        )
+        assertTrue(plan.allowed.isEmpty())
+        assertEquals(listOf("com.example.main", "com.example.plain"), plan.disallowed)
+    }
 }

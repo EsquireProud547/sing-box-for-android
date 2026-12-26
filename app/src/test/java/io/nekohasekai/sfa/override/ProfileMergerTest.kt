@@ -878,4 +878,64 @@ class ProfileMergerTest {
         assertEquals("direct-hop2", outbounds["direct-hop1"]!!.jsonObject["detour"]!!.jsonPrimitive.content)
         assertEquals("eth0", outbounds["direct-hop2"]!!.jsonObject["bind_interface"]!!.jsonPrimitive.content)
     }
+
+    @Test
+    fun `merge does not remap non-usbip-client services ListenOptions detour`() {
+        val p1 = """
+            {
+              "inbounds": [
+                { "type": "direct", "tag": "edge-in" }
+              ],
+              "outbounds": [
+                { "type": "socks", "tag": "edge-in", "server": "1.1.1.1", "server_port": 1080 },
+                { "type": "direct", "tag": "direct" }
+              ],
+              "services": [
+                { "type": "api", "tag": "api-svc", "detour": "edge-in" },
+                { "type": "usbip-client", "tag": "usb-svc", "detour": "edge-in" }
+              ]
+            }
+        """.trimIndent()
+        val p2 = """
+            {
+              "outbounds": [
+                { "type": "socks", "tag": "other", "server": "2.2.2.2", "server_port": 1080 }
+              ]
+            }
+        """.trimIndent()
+        val merged = YamlJsonCodec.parseConfigToJsonObject(
+            ProfileMerger.merge(listOf("Base" to p1, "Sub" to p2), addPrefix = true, deduplicate = false),
+        )
+        val services = merged["services"]!!.jsonArray.associateBy { it.jsonObject["tag"]!!.jsonPrimitive.content }
+        assertEquals("edge-in", services["api-svc"]!!.jsonObject["detour"]!!.jsonPrimitive.content)
+        assertEquals("[Base] edge-in", services["usb-svc"]!!.jsonObject["detour"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun `merge distinguishes secondary built-ins detouring to same-named but different proxy nodes`() {
+        val p1 = """
+            {
+              "outbounds": [
+                { "type": "socks", "tag": "relay", "server": "1.1.1.1", "server_port": 1080 },
+                { "type": "direct", "tag": "direct-relay", "detour": "relay" }
+              ]
+            }
+        """.trimIndent()
+        val p2 = """
+            {
+              "outbounds": [
+                { "type": "socks", "tag": "relay", "server": "2.2.2.2", "server_port": 1080 },
+                { "type": "direct", "tag": "direct-relay", "detour": "relay" },
+                { "type": "socks", "tag": "exit", "server": "3.3.3.3", "server_port": 1080, "detour": "direct-relay" }
+              ]
+            }
+        """.trimIndent()
+        val merged = YamlJsonCodec.parseConfigToJsonObject(
+            ProfileMerger.merge(listOf("Base" to p1, "Sub2" to p2), addPrefix = true, deduplicate = true),
+        )
+        val outbounds = merged["outbounds"]!!.jsonArray.associateBy { it.jsonObject["tag"]!!.jsonPrimitive.content }
+        assertEquals("[Base] relay", outbounds["direct-relay"]!!.jsonObject["detour"]!!.jsonPrimitive.content)
+        assertEquals("direct-relay (2)", outbounds["[Sub2] exit"]!!.jsonObject["detour"]!!.jsonPrimitive.content)
+        assertEquals("[Sub2] relay", outbounds["direct-relay (2)"]!!.jsonObject["detour"]!!.jsonPrimitive.content)
+    }
 }

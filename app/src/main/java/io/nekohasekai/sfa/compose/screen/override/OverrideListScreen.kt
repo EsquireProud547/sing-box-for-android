@@ -89,6 +89,7 @@ import io.nekohasekai.sfa.override.YamlJsonCodec
 import io.nekohasekai.sfa.utils.HTTPClient
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -188,8 +189,11 @@ fun OverrideListScreen(
         }
     }
 
+    var reloadJob by remember { mutableStateOf<Job?>(null) }
+
     fun reloadList() {
-        scope.launch(Dispatchers.IO) {
+        reloadJob?.cancel()
+        reloadJob = scope.launch(Dispatchers.IO) {
             val list = OverrideManager.list()
             val profs = ProfileManager.list().associateBy { it.id }
             withContext(Dispatchers.Main) {

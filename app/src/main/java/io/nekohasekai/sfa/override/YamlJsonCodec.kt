@@ -214,6 +214,7 @@ object YamlJsonCodec {
             } else {
                 element.booleanOrNull
                     ?: element.longOrNull
+                    ?: element.content.toBigIntegerOrNull()
                     ?: element.doubleOrNull
                     ?: element.contentOrNull
             }

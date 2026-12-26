@@ -111,6 +111,8 @@ import java.io.File
 class EditOverrideEditorViewModel : ViewModel() {
     var codeText: String = ""
     var initialized: Boolean = false
+    var savedOverrideId: Long? = null
+    var savedSuccessfully: Boolean = false
     internal var pendingDraft: OverrideDraft? = null
 }
 
@@ -147,14 +149,19 @@ fun EditOverrideScreen(
     var isActiveComposition by remember { mutableStateOf(true) }
 
     LaunchedEffect(overrideId) {
-        if (!editorState.initialized && overrideId <= 0 && editorState.pendingDraft == null) {
+        if (editorState.savedSuccessfully) {
+            navController.navigateUp()
+            return@LaunchedEffect
+        }
+        val effectiveOverrideId = editorState.savedOverrideId ?: overrideId
+        if (!editorState.initialized && effectiveOverrideId <= 0 && editorState.pendingDraft == null) {
             editorState.pendingDraft = OverrideDraftStore.consume()
         }
-        val draft = if (!editorState.initialized && overrideId <= 0) editorState.pendingDraft else null
+        val draft = if (!editorState.initialized && effectiveOverrideId <= 0) editorState.pendingDraft else null
         val (loadedItem, loadedContent, loadedProfiles) = withContext(Dispatchers.IO) {
             val profs = ProfileManager.list()
-            if (overrideId > 0) {
-                val item = OverrideManager.get(overrideId)
+            if (effectiveOverrideId > 0) {
+                val item = OverrideManager.get(effectiveOverrideId)
                 val content = if (!editorState.initialized) item?.let { OverrideManager.readContent(it) } ?: "" else editorState.codeText
                 Triple(item, content, profs)
             } else {
@@ -213,13 +220,14 @@ fun EditOverrideScreen(
         if (isSaving || !initialized || (overrideId > 0 && existingItem == null)) return
         isSaving = true
         val code = currentCodeText()
-        val existingId = existingItem?.id
+        val existingId = existingItem?.id ?: editorState.savedOverrideId
         val resolvedName = name.ifBlank { "Override (${type.uppercase()})" }
         val targetType = type
         val targetScopeId = scopeProfileId
         val targetRemoteUrl = remoteUrl.trim()
         val appContext = context.applicationContext
         ServiceTransitions.scope.launch {
+            var createdId: Long? = null
             val saveError = try {
                 if (existingId == null) {
                     val newItem = OverrideItem(
@@ -228,7 +236,7 @@ fun EditOverrideScreen(
                         scopeProfileId = targetScopeId,
                         remoteUrl = targetRemoteUrl,
                     )
-                    OverrideManager.create(newItem, code)
+                    createdId = OverrideManager.create(newItem, code).id
                 } else {
                     // Reload the latest DB row to avoid clobbering concurrent enabled/userOrder/scriptOptionsJson updates.
                     val latest = OverrideManager.get(existingId)
@@ -251,6 +259,10 @@ fun EditOverrideScreen(
             withContext(Dispatchers.Main) {
                 isSaving = false
                 if (saveError == null) {
+                    if (createdId != null) {
+                        editorState.savedOverrideId = createdId
+                    }
+                    editorState.savedSuccessfully = true
                     Toast.makeText(appContext, R.string.override_saved, Toast.LENGTH_SHORT).show()
                     notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload)
                     if (isActiveComposition) {

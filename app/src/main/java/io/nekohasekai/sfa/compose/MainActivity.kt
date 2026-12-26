@@ -152,6 +152,7 @@ import io.nekohasekai.sfa.update.UpdateState
 import io.nekohasekai.sfa.utils.AppLanguage
 import io.nekohasekai.sfa.utils.RemoteControlManager
 import io.nekohasekai.sfa.vendor.Vendor
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -347,6 +348,9 @@ class MainActivity :
 
     private fun startService0() {
         lifecycleScope.launch(Dispatchers.IO) {
+            if (ServiceTransitions.isSwitchingMode.value) {
+                return@launch
+            }
             Settings.rebuildServiceMode()
             if (Settings.serviceMode != ServiceMode.ROOT_TUN) {
                 ServiceTransitions.prepareNonRootStart()
@@ -356,9 +360,15 @@ class MainActivity :
                     return@launch
                 }
             } else if (Settings.serviceMode == ServiceMode.ROOT_TUN) {
-                val hasRoot = withTimeoutOrNull(12_000L) {
-                    RootClient.checkRootAvailable()
-                } ?: false
+                val hasRoot = try {
+                    withTimeoutOrNull(12_000L) {
+                        RootClient.checkRootAvailable()
+                    } ?: false
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    false
+                }
                 if (!hasRoot) {
                     withContext(Dispatchers.Main) {
                         onServiceAlert(Alert.StartService, getString(R.string.root_access_required))

@@ -68,6 +68,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 
 class BoxService(private val service: Service, private val platformInterface: PlatformInterface) : CommandServerHandler {
     companion object {
@@ -190,6 +191,7 @@ class BoxService(private val service: Service, private val platformInterface: Pl
     private val notification = ServiceNotification(status, service)
     private val commandServerLock = Any()
     private var commandServer: CommandServer? = null
+    private val stopInProgress = AtomicBoolean(false)
     private val idleModeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     @Volatile
@@ -349,7 +351,7 @@ class BoxService(private val service: Service, private val platformInterface: Pl
         activeServiceStatus.value = Status.Starting
         status.postValue(Status.Starting)
         closeFileDescriptor()
-        commandServer?.let(::closeService)
+        synchronized(commandServerLock) { commandServer }?.let(::closeService)
     }
 
     override fun serviceReload() {
@@ -435,9 +437,9 @@ class BoxService(private val service: Service, private val platformInterface: Pl
         var includePackage = emptyList<String>()
         var excludePackage = emptyList<String>()
         if (Vendor.isPerAppProxyAvailable() && Settings.perAppProxyEnabled) {
-            // Strip any "#userId" multi-user suffix left in shared settings from ROOT_TUN mode;
-            // VpnService per-app package APIs only accept plain package names on Android.
-            val appList = Settings.getEffectivePerAppProxyList().map { it.substringBefore('#') }.distinct()
+            // Filter out secondary-user "#userId" entries shared from ROOT_TUN mode;
+            // VpnService per-app package APIs only target user 0 on Android.
+            val appList = Settings.getEffectivePerAppProxyList().mapNotNull(VpnPackagePolicy::normalize).distinct()
             if (Settings.getEffectivePerAppProxyMode() == Settings.PER_APP_PROXY_INCLUDE) {
                 includePackage = (appList + Application.application.packageName).toList()
             } else {
@@ -471,23 +473,31 @@ class BoxService(private val service: Service, private val platformInterface: Pl
             receiverRegistered = false
         }
         notification.close()
+        stopInProgress.set(true)
         GlobalScope.launch(Dispatchers.IO) {
-            closeFileDescriptor()
-            if (service is VPNService) {
-                VPNService.activeHttpProxy = null
-            } else {
-                activeNormalHttpProxy = null
-            }
-            DefaultNetworkMonitor.stop()
-            closeCommandServer()
-            discardPowerReportDraft()
-            PowerReportManager.refresh()
-            Settings.startedByUser = false
-            Settings.dataStore.flush()
-            withContext(Dispatchers.Main) {
-                notification.close()
-                service.stopSelf()
-                setServiceStatus(Status.Stopped)
+            try {
+                closeFileDescriptor()
+                if (service is VPNService) {
+                    VPNService.activeHttpProxy = null
+                } else {
+                    activeNormalHttpProxy = null
+                }
+                DefaultNetworkMonitor.stop()
+                closeCommandServer()
+                discardPowerReportDraft()
+                PowerReportManager.refresh()
+                Settings.startedByUser = false
+                Settings.dataStore.flush()
+                withContext(Dispatchers.Main) {
+                    notification.close()
+                    service.stopSelf()
+                    setServiceStatus(Status.Stopped)
+                }
+            } finally {
+                stopInProgress.set(false)
+                if (activeServiceStatus.value == Status.Stopping) {
+                    activeServiceStatus.value = Status.Stopped
+                }
             }
         }
     }
@@ -612,7 +622,7 @@ class BoxService(private val service: Service, private val platformInterface: Pl
         }
         updates?.cancel()
         idleModeScope.cancel()
-        if (status.value != Status.Stopped) {
+        if (status.value != Status.Stopped && !stopInProgress.get()) {
             activeServiceStatus.value = Status.Stopped
         }
         if (service !is VPNService) {

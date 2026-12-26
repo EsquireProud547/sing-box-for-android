@@ -2,7 +2,6 @@ package io.nekohasekai.sfa.compose.screen.settings
 
 import android.content.Intent
 import android.net.Uri
-import android.net.VpnService
 import android.os.Build
 import android.os.PowerManager
 import android.widget.Toast
@@ -332,9 +331,9 @@ fun ServiceSettingsScreen(
                     }
                     runMode = targetMode
                     if (wasRunning) {
-                        if (targetMode == ServiceMode.VPN && VpnService.prepare(appContext) != null) {
-                            // Route VPN permission consent through Activity-level GlobalEventBus so
-                            // navigating away from Settings mid-switch never drops the consent prompt.
+                        if (targetMode == ServiceMode.VPN) {
+                            // Always route VPN restarts through Activity-level GlobalEventBus so
+                            // MainActivity.prepare() handles consent prompts and prepare() exceptions safely.
                             GlobalEventBus.tryEmit(UiEvent.RequestStartService)
                         } else {
                             BoxService.start()
@@ -476,7 +475,7 @@ fun ServiceSettingsScreen(
                             onClick = null,
                         )
                     },
-                    modifier = Modifier.clickable(enabled = !isSwitchingMode) { switchRunMode(ServiceMode.VPN) },
+                    modifier = Modifier.clickable(enabled = !isSwitchingMode && !isSyncingBootScript) { switchRunMode(ServiceMode.VPN) },
                     colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                 )
                 ListItem(
@@ -488,7 +487,7 @@ fun ServiceSettingsScreen(
                             onClick = null,
                         )
                     },
-                    modifier = Modifier.clickable(enabled = !isSwitchingMode) { switchRunMode(ServiceMode.ROOT_TUN) },
+                    modifier = Modifier.clickable(enabled = !isSwitchingMode && !isSyncingBootScript) { switchRunMode(ServiceMode.ROOT_TUN) },
                     colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                 )
                 ListItem(
@@ -500,7 +499,7 @@ fun ServiceSettingsScreen(
                             onClick = null,
                         )
                     },
-                    modifier = Modifier.clickable(enabled = !isSwitchingMode) { switchRunMode(ServiceMode.NORMAL) },
+                    modifier = Modifier.clickable(enabled = !isSwitchingMode && !isSyncingBootScript) { switchRunMode(ServiceMode.NORMAL) },
                     colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                 )
             }
@@ -835,9 +834,16 @@ fun ServiceSettingsScreen(
                                     ServiceTransitions.scope.launch {
                                         val res = RootDaemonController.syncBootScript(checked)
                                         if (res.isSuccess) {
-                                            Settings.rootBootScriptEnabled = checked
-                                            withContext(Dispatchers.Main) {
-                                                rootBootScript = checked
+                                            if (checked && Settings.runMode != ServiceMode.ROOT_TUN) {
+                                                // Mode changed away from ROOT_TUN while sync was in flight; clean up.
+                                                RootDaemonController.syncBootScript(false)
+                                                Settings.rootBootScriptEnabled = false
+                                                withContext(Dispatchers.Main) { rootBootScript = false }
+                                            } else {
+                                                Settings.rootBootScriptEnabled = checked
+                                                withContext(Dispatchers.Main) {
+                                                    rootBootScript = checked
+                                                }
                                             }
                                         } else {
                                             withContext(Dispatchers.Main) {
@@ -1041,7 +1047,7 @@ fun ServiceSettingsScreen(
                         } else {
                             val custom = mtuInput.toIntOrNull()
                             if (custom == null || custom !in 1280..65535) {
-                                Toast.makeText(context, "MTU must be between 1280 and 65535", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(context, R.string.tun_mtu_invalid, Toast.LENGTH_SHORT).show()
                                 return@TextButton
                             }
                             custom
@@ -1494,6 +1500,11 @@ fun ServiceSettingsScreen(
                     onClick = {
                         val incSet = parseCommaOrLineTokens(includeInput).toSet()
                         val excSet = parseCommaOrLineTokens(excludeInput).toSet()
+                        val invalidIfaces = (incSet + excSet).filterNot { RuntimeTunInjector.isValidInterfaceName(it) }
+                        if (invalidIfaces.isNotEmpty()) {
+                            Toast.makeText(context, R.string.tun_interface_name_invalid, Toast.LENGTH_SHORT).show()
+                            return@TextButton
+                        }
                         val effectiveMode = when {
                             selectedMode == RuntimeTunParams.IFACE_FILTER_INCLUDE && incSet.isEmpty() ->
                                 RuntimeTunParams.IFACE_FILTER_ALL

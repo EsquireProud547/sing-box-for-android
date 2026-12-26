@@ -9,8 +9,10 @@ import io.nekohasekai.libbox.newStandaloneCommandClient
 import io.nekohasekai.sfa.Application
 import io.nekohasekai.sfa.R
 import io.nekohasekai.sfa.bg.BoxService
+import io.nekohasekai.sfa.bg.ServiceTransitions
 import io.nekohasekai.sfa.compose.base.BaseViewModel
 import io.nekohasekai.sfa.compose.base.UiEvent
+import io.nekohasekai.sfa.constant.ServiceMode
 import io.nekohasekai.sfa.constant.Status
 import io.nekohasekai.sfa.database.Profile
 import io.nekohasekai.sfa.database.ProfileManager
@@ -300,14 +302,21 @@ class DashboardViewModel :
             BoxService.reload()
             return
         }
-        BoxService.stop()
-        for (i in 0 until 120) {
-            if (_serviceStatus.value == Status.Stopped) {
-                break
+        val stoppedCleanly = if (Settings.serviceMode == ServiceMode.ROOT_TUN) {
+            ServiceTransitions.stopEverything()
+        } else {
+            BoxService.stop()
+            for (i in 0 until 120) {
+                if (_serviceStatus.value == Status.Stopped) {
+                    break
+                }
+                delay(100L)
             }
-            delay(100L)
+            _serviceStatus.value == Status.Stopped
         }
-        sendGlobalEvent(UiEvent.RequestStartService)
+        if (stoppedCleanly) {
+            sendGlobalEvent(UiEvent.RequestStartService)
+        }
     }
 
     fun editProfile(profile: Profile) {

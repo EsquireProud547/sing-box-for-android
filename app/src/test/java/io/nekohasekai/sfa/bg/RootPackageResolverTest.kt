@@ -108,4 +108,22 @@ class RootPackageResolverTest {
             assertTrue(e.message!!.contains("com.gone1"))
         }
     }
+
+    @Test
+    fun `parsePackageListOutput ignores negative UIDs such as uid -1`() {
+        val entries = RootPackageResolver.parsePackageListOutput(
+            listOf(
+                "package:com.apex.module uid:-1",
+                "package:com.example.dual uid:-1,1010123",
+                "package:com.example.dual uid:10123",
+            ),
+        )
+        assertEquals(
+            listOf(
+                MultiUserPackageEntry("com.example.dual", 10, 1010123),
+                MultiUserPackageEntry("com.example.dual", 0, 10123),
+            ),
+            entries,
+        )
+    }
 }

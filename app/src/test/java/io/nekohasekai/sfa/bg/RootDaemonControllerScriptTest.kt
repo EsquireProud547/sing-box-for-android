@@ -425,4 +425,55 @@ class RootDaemonControllerScriptTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun `buildResidualCleanupScript uses 1024 rule cap and fails on non-missing -X errors`() {
+        val script = RootDaemonController.buildResidualCleanupScript(
+            rulesFilePath = "/data/user/0/io.narabox.android/files/root-tun/root-tun-dns.rules",
+            legacyRulesFilePath = "/data/user/0/io.narabox.android/files/root-tun-dns.rules",
+            legacyPrioFilePath = "/data/user/0/io.narabox.android/files/root-tun-dns.prio",
+            includeSharedSingTun = true,
+        )
+        assertTrue(script.contains("-lt 1024"))
+
+        val shBin = File("/bin/sh")
+        if (!shBin.exists()) return
+        val tempDir = Files.createTempDirectory("narabox-cleanup-xerr-").toFile()
+        try {
+            val ipt = File(tempDir, "iptables").apply {
+                writeText(
+                    """
+                    #!/bin/sh
+                    for a in "$@"; do
+                      if [ "${'$'}a" = "-D" ]; then exit 1; fi
+                      if [ "${'$'}a" = "-X" ]; then
+                        echo "iptables: Too many links." >&2
+                        exit 1
+                      fi
+                    done
+                    exit 0
+                    """.trimIndent() + "\n",
+                )
+                setExecutable(true)
+            }
+            val ip6t = File(tempDir, "ip6tables").apply {
+                writeText(ipt.readText())
+                setExecutable(true)
+            }
+            val execScript = RootDaemonController.buildResidualCleanupScript(
+                rulesFilePath = File(tempDir, "missing.rules").absolutePath,
+                legacyRulesFilePath = File(tempDir, "missing-legacy.rules").absolutePath,
+                legacyPrioFilePath = File(tempDir, "missing.prio").absolutePath,
+                includeSharedSingTun = false,
+            )
+                .replace("IPT=/system/bin/iptables", "IPT=${ipt.absolutePath}")
+                .replace("IP6T=/system/bin/ip6tables", "IP6T=${ip6t.absolutePath}")
+            val pb = ProcessBuilder("/bin/sh", "-c", execScript).apply {
+                environment()["PATH"] = "${tempDir.absolutePath}:${System.getenv("PATH")}"
+            }.start()
+            assertEquals(1, pb.waitFor())
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
 }

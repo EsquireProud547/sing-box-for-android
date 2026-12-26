@@ -104,9 +104,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import java.util.zip.ZipFile
 
 private data class LoadResult(
@@ -191,16 +194,27 @@ fun PerAppProxyScreen(
         updateCurrentPackages(searchQuery)
     }
 
+    val perAppSaveMutex = remember { Mutex() }
+    val perAppSaveVersion = remember { AtomicLong(0L) }
+
     fun saveSelectedApplications(newUids: Set<Int>, clearMissing: Boolean = false) {
+        val version = perAppSaveVersion.incrementAndGet()
         val retainedMissing = if (clearMissing) emptyList() else missingSelectedSpecs
         val packageList = buildPackageList(newUids) + preservedSecondarySpecs + retainedMissing
         if (clearMissing) {
             missingSelectedSpecs = emptyList()
         }
         ServiceTransitions.scope.launch {
-            Settings.perAppProxyList = packageList
-            withContext(Dispatchers.Main) {
-                notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload)
+            var persisted = false
+            perAppSaveMutex.withLock {
+                if (version != perAppSaveVersion.get()) return@withLock
+                Settings.perAppProxyList = packageList
+                persisted = true
+            }
+            if (persisted) {
+                withContext(Dispatchers.Main) {
+                    notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload)
+                }
             }
         }
     }

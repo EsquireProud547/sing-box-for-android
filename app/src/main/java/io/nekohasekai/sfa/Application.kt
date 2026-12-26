@@ -107,16 +107,15 @@ class Application : Application() {
     }
 
     suspend fun setupLibbox() {
-        val justCompleted = setupAccess.withLock {
-            if (setupCompleted) return@withLock false
+        setupAccess.withLock {
+            if (setupCompleted) return@withLock
             val dir = installWorkingDir() ?: error("android: external storage unavailable")
             setup(createSetupOptions(filesDir, dir, cacheDir))
+            if (Settings.runMode == ServiceMode.ROOT_TUN) {
+                runCatching { RootDaemonController.syncCommandSocketPathFromState() }
+                    .onFailure { Log.w("Application", "sync root command socket path: ${it.message}") }
+            }
             setupCompleted = true
-            true
-        }
-        if (justCompleted && Settings.runMode == ServiceMode.ROOT_TUN) {
-            runCatching { RootDaemonController.syncCommandSocketPathFromState() }
-                .onFailure { Log.w("Application", "sync root command socket path: ${it.message}") }
         }
     }
 

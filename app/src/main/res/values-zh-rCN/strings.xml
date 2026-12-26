@@ -810,6 +810,7 @@
     <string name="tun_stack_system">System（低开销）</string>
     <string name="tun_stack_gvisor">gVisor（高兼容）</string>
     <string name="tun_mtu_custom">自定义</string>
+    <string name="tun_mtu_invalid">MTU 必须在 1280 到 65535 之间</string>
     <string name="network_tuning">网络性能调优</string>
     <string name="network_tuning_desc">DNS、NAT、多网与拨号</string>
     <string name="tuning_reset">重置</string>

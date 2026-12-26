@@ -835,6 +835,7 @@
     <string name="tun_stack_system">System (low CPU)</string>
     <string name="tun_stack_gvisor">gVisor (high compat)</string>
     <string name="tun_mtu_custom">Custom</string>
+    <string name="tun_mtu_invalid">MTU must be between 1280 and 65535</string>
     <string name="network_tuning">Network tuning</string>
     <string name="network_tuning_desc">DNS, NAT, multi-net &amp; dialer</string>
     <string name="tuning_reset">Reset</string>

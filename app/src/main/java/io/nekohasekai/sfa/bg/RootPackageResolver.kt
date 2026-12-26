@@ -26,8 +26,11 @@ object RootPackageResolver {
     @Volatile
     private var cachedAtMs: Long = 0L
 
+    private var cacheGeneration: Long = 0L
+
     fun invalidateCache() {
         synchronized(this) {
+            cacheGeneration++
             cachedEntries = emptyList()
             cachedAtMs = 0L
         }
@@ -52,10 +55,11 @@ object RootPackageResolver {
      */
     suspend fun listAllUserPackagesResult(forceRefresh: Boolean = false): Result<List<MultiUserPackageEntry>> = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
-        synchronized(this@RootPackageResolver) {
+        val startGen = synchronized(this@RootPackageResolver) {
             if (!forceRefresh && cachedEntries.isNotEmpty() && now - cachedAtMs < CACHE_TTL_MS) {
                 return@withContext Result.success(cachedEntries)
             }
+            cacheGeneration
         }
         val result = try {
             LibsuConfig.job(PACKAGE_LIST_CMD).exec()
@@ -71,8 +75,10 @@ object RootPackageResolver {
         }
         val parsed = parsePackageListOutput(result.out)
         synchronized(this@RootPackageResolver) {
-            cachedEntries = parsed
-            cachedAtMs = System.currentTimeMillis()
+            if (cacheGeneration == startGen) {
+                cachedEntries = parsed
+                cachedAtMs = System.currentTimeMillis()
+            }
         }
         Result.success(parsed)
     }
@@ -135,6 +141,7 @@ object RootPackageResolver {
     }
 
     private suspend fun queryFreshPackages(): List<MultiUserPackageEntry> {
+        val startGen = synchronized(this) { cacheGeneration }
         val result = withContext(Dispatchers.IO) {
             LibsuConfig.job(PACKAGE_LIST_CMD).exec()
         }
@@ -144,8 +151,10 @@ object RootPackageResolver {
         val parsed = parsePackageListOutput(result.out)
         check(parsed.isNotEmpty()) { "Package query returned no packages for per-app UID resolution" }
         synchronized(this) {
-            cachedEntries = parsed
-            cachedAtMs = System.currentTimeMillis()
+            if (cacheGeneration == startGen) {
+                cachedEntries = parsed
+                cachedAtMs = System.currentTimeMillis()
+            }
         }
         return parsed
     }
@@ -184,7 +193,7 @@ object RootPackageResolver {
             if (pkg.isEmpty()) continue
             val uidListToken = line.substring(uidIdx + 5).trim().substringBefore(' ')
             for (uidPart in uidListToken.split(',')) {
-                val uid = uidPart.trim().toIntOrNull() ?: continue
+                val uid = uidPart.trim().toIntOrNull()?.takeIf { it >= 0 } ?: continue
                 val userId = uid / 100_000
                 if (seen.add(pkg to userId)) {
                     out.add(MultiUserPackageEntry(pkg, userId, uid))

@@ -92,4 +92,11 @@ class YamlJsonCodecTest {
         }
         assertTrue(unterminated.isFailure)
     }
+
+    @Test
+    fun `jsonElementToAny preserves BigInteger above Long MAX_VALUE`() {
+        val obj = YamlJsonCodec.parseConfigToJsonObject("big: 922337203685477580712345\n")
+        val value = YamlJsonCodec.jsonElementToAny(obj["big"]!!)
+        assertEquals(BigInteger("922337203685477580712345"), value)
+    }
 }

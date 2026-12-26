@@ -235,6 +235,7 @@ class RootTunService : Service() {
             receiverRegistered = false
         }
         val expectedGen = activeLaunchGeneration.takeIf { it > 0L }
+            ?: RootDaemonController.currentGeneration().takeIf { it > 0L }
         if (startedBySelf && !stoppedIntentionally) {
             // Service is being torn down by the system without stopService(): do not leak
             // the root TUN daemon and its global DNS rules. Run the blocking stop off the main
@@ -342,7 +343,14 @@ class RootTunService : Service() {
         BoxService.stopBoxOnly()
         ServiceTransitions.awaitLibboxStopped(4_000L)
 
-        val startRes = RootDaemonController.start(compiledJson = compiledJson)
+        val startRes = RootDaemonController.start(
+            compiledJson = compiledJson,
+            onGenerationAssigned = { gen ->
+                if (serviceSessionSeq.get() == sessionId) {
+                    activeLaunchGeneration = gen
+                }
+            },
+        )
         if (startRes.isFailure) {
             if (!currentCoroutineContext().isActive || status.value != Status.Starting || serviceSessionSeq.get() != sessionId) return
             stopAndAlert(Alert.StartService, startRes.exceptionOrNull()?.message, sessionId)
@@ -453,6 +461,7 @@ class RootTunService : Service() {
                     // Guard against a newer start session overtaking this stale stop coroutine.
                     if (serviceSessionSeq.get() != targetSession || status.value != Status.Stopping) return@withLock
                     val expectedGen = activeLaunchGeneration.takeIf { it > 0L }
+                        ?: RootDaemonController.currentGeneration().takeIf { it > 0L }
                     RootDaemonController.stop(expectedGeneration = expectedGen)
                     Settings.startedByUser = false
                     Settings.dataStore.flush()
@@ -478,6 +487,7 @@ class RootTunService : Service() {
         stoppedIntentionally = true
         withContext(NonCancellable) {
             val expectedGen = activeLaunchGeneration.takeIf { it > 0L }
+                ?: RootDaemonController.currentGeneration().takeIf { it > 0L }
             Settings.startedByUser = false
             Settings.dataStore.flush()
             RootDaemonController.stop(expectedGeneration = expectedGen)

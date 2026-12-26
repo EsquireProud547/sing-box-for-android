@@ -58,6 +58,7 @@ class UpdateProfileWork {
 
     class UpdateTask(appContext: Context, params: WorkerParameters) : CoroutineWorker(appContext, params) {
         override suspend fun doWork(): Result {
+            Application.application.setupLibbox()
             var selectedProfileUpdated = false
             val remoteProfiles =
                 ProfileManager.list()
@@ -81,21 +82,24 @@ class UpdateProfileWork {
                     }
                     val content = fetchRes.body
                     checkConfig(content)
-                    val file = File(profile.typed.path)
+                    // Re-read the latest profile row so we never recreate a deleted profile's
+                    // file or clobber concurrent user edits made while the download was in flight.
+                    val latest = ProfileManager.get(profile.id) ?: continue
+                    val file = File(latest.typed.path)
                     if (!file.exists() || file.readText() != content) {
                         file.writeTextAtomically(content)
-                        if (profile.id == selectedProfile) {
+                        if (latest.id == selectedProfile) {
                             selectedProfileUpdated = true
                         }
                     }
                     fetchRes.userInfo?.let { info ->
-                        profile.typed.subscriptionUpload = info.upload
-                        profile.typed.subscriptionDownload = info.download
-                        profile.typed.subscriptionTotal = info.total
-                        profile.typed.subscriptionExpire = info.expire
+                        latest.typed.subscriptionUpload = info.upload
+                        latest.typed.subscriptionDownload = info.download
+                        latest.typed.subscriptionTotal = info.total
+                        latest.typed.subscriptionExpire = info.expire
                     }
-                    profile.typed.lastUpdated = Date()
-                    ProfileManager.update(profile)
+                    latest.typed.lastUpdated = Date()
+                    ProfileManager.update(latest)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {

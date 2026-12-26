@@ -248,14 +248,16 @@ class EditProfileViewModel(application: Application) : AndroidViewModel(applicat
                 ProfileManager.update(profile)
 
                 // Update UI state with new original values
+                val trimmedUa = state.customUserAgent.trim()
                 _uiState.update {
                     it.copy(
+                        customUserAgent = trimmedUa,
                         originalName = state.name,
                         originalIcon = state.icon,
                         originalRemoteUrl = state.remoteUrl,
                         originalAutoUpdate = state.autoUpdate,
                         originalAutoUpdateInterval = state.autoUpdateInterval,
-                        originalCustomUserAgent = state.customUserAgent.trim(),
+                        originalCustomUserAgent = trimmedUa,
                         originalUpdateViaProxy = state.updateViaProxy,
                         hasChanges = false,
                         isSaving = false,

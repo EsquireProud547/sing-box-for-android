@@ -56,25 +56,25 @@ object DeclarativePatcher {
                 rawKey.startsWith("+") && rawKey.length > 1 -> {
                     val targetKey = rawKey.substring(1)
                     val existing = asJsonArray(result[targetKey])
-                    val toPrepend = patchValue as? JsonArray ?: JsonArray(listOf(patchValue))
+                    val toPrepend = asJsonArray(patchValue)
                     result[targetKey] = combineArray(targetKey, existing, toPrepend, prepend = true)
                 }
                 rawKey.endsWith("-start") && rawKey.length > 6 -> {
                     val targetKey = rawKey.removeSuffix("-start")
                     val existing = asJsonArray(result[targetKey])
-                    val toPrepend = patchValue as? JsonArray ?: JsonArray(listOf(patchValue))
+                    val toPrepend = asJsonArray(patchValue)
                     result[targetKey] = combineArray(targetKey, existing, toPrepend, prepend = true)
                 }
                 rawKey.endsWith("+") && rawKey.length > 1 -> {
                     val targetKey = rawKey.dropLast(1)
                     val existing = asJsonArray(result[targetKey])
-                    val toAppend = patchValue as? JsonArray ?: JsonArray(listOf(patchValue))
+                    val toAppend = asJsonArray(patchValue)
                     result[targetKey] = combineArray(targetKey, existing, toAppend, prepend = false)
                 }
                 rawKey.endsWith("-end") && rawKey.length > 4 -> {
                     val targetKey = rawKey.removeSuffix("-end")
                     val existing = asJsonArray(result[targetKey])
-                    val toAppend = patchValue as? JsonArray ?: JsonArray(listOf(patchValue))
+                    val toAppend = asJsonArray(patchValue)
                     result[targetKey] = combineArray(targetKey, existing, toAppend, prepend = false)
                 }
                 else -> {
@@ -200,26 +200,39 @@ object DeclarativePatcher {
                 patchObj
             }
             val patchTags = extractTagKeys(patchObj)
-            val idx = if (patchTags.isNotEmpty()) {
-                merged.indexOfFirst { elem ->
-                    val existingObj = elem as? JsonObject ?: return@indexOfFirst false
+            val matchingIndices = if (patchTags.isNotEmpty()) {
+                merged.indices.filter { i ->
+                    val existingObj = merged[i] as? JsonObject ?: return@filter false
                     val existingTags = extractTagKeys(existingObj)
                     existingTags.isNotEmpty() && existingTags.any { it in patchTags }
                 }
             } else {
-                -1
+                emptyList()
             }
             when {
                 isDelete -> {
-                    if (idx >= 0) merged.removeAt(idx)
+                    for (i in matchingIndices.asReversed()) {
+                        merged.removeAt(i)
+                    }
                 }
                 isReplace -> {
                     val normalized = applyPatch(JsonObject(emptyMap()), cleanedPatch)
-                    if (idx >= 0) merged[idx] = normalized else merged.add(normalized)
+                    if (matchingIndices.isNotEmpty()) {
+                        merged[matchingIndices.first()] = normalized
+                        for (i in matchingIndices.drop(1).asReversed()) {
+                            merged.removeAt(i)
+                        }
+                    } else {
+                        merged.add(normalized)
+                    }
                 }
-                idx >= 0 -> {
-                    val baseObj = merged[idx] as? JsonObject
-                    merged[idx] = applyPatch(baseObj ?: JsonObject(emptyMap()), cleanedPatch)
+                matchingIndices.isNotEmpty() -> {
+                    val firstIdx = matchingIndices.first()
+                    val baseObj = merged[firstIdx] as? JsonObject
+                    merged[firstIdx] = applyPatch(baseObj ?: JsonObject(emptyMap()), cleanedPatch)
+                    for (i in matchingIndices.drop(1).asReversed()) {
+                        merged.removeAt(i)
+                    }
                 }
                 else -> merged.add(applyPatch(JsonObject(emptyMap()), cleanedPatch))
             }
