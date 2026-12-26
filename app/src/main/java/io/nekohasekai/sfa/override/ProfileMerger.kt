@@ -117,16 +117,23 @@ object ProfileMerger {
                 baseTagRenameMap.putAll(profileTagMap)
             } else {
                 // Preserve any secondary profile custom built-in outbound (e.g. "direct-v4")
-                // referenced via detour, http_client.detour, or realm.http_client.detour by a kept
-                // secondary proxy node so detours never dangle.
+                // transitively referenced via detour, http_client.detour, or realm.http_client.detour
+                // by a kept secondary proxy node (or another preserved built-in) so detours never dangle.
+                val pendingRefs = ArrayDeque<JsonObject>(profilePendingNodes.size)
                 for ((_, ob) in profilePendingNodes) {
+                    pendingRefs.addLast(ob)
+                }
+                val copiedBuiltIns = mutableListOf<Pair<JsonObject, LinkedHashMap<String, JsonElement>>>()
+                val visitedBuiltIns = HashSet<String>()
+                while (pendingRefs.isNotEmpty()) {
+                    val ob = pendingRefs.removeFirst()
                     val referencedTags = listOfNotNull(
                         extractOutboundRefTag(ob["detour"]),
                         extractOutboundRefTag((ob["http_client"] as? JsonObject)?.get("detour")),
                         extractOutboundRefTag(((ob["realm"] as? JsonObject)?.get("http_client") as? JsonObject)?.get("detour")),
                     )
                     for (detourTag in referencedTags) {
-                        if (detourTag in profileTagMap) continue
+                        if (detourTag in profileTagMap || !visitedBuiltIns.add(detourTag)) continue
                         val secondaryBuiltIn = profileBuiltInByTag[detourTag] ?: continue
                         if (detourTag in builtInTags) {
                             val existingBuiltIn = (baseBuiltInOutbounds + extraBuiltInOutbounds)
@@ -148,21 +155,26 @@ object ProfileMerger {
                         profileTagMap[detourTag] = mappedTag
                         val updatedBuiltIn = LinkedHashMap<String, JsonElement>(secondaryBuiltIn)
                         updatedBuiltIn["tag"] = JsonPrimitive(mappedTag)
-                        val builtInDetour = extractOutboundRefTag(secondaryBuiltIn["detour"])
-                        val remappedBuiltInDetour = remapOutboundRef(secondaryBuiltIn["detour"], profileTagMap)
-                        if (remappedBuiltInDetour != null) {
-                            updatedBuiltIn["detour"] = remappedBuiltInDetour
-                        } else if (
-                            builtInDetour != null &&
-                            (
-                                builtInDetour in profileGroupTags ||
-                                    (builtInDetour !in profileTagMap && builtInDetour !in builtInTags && builtInDetour !in endpointTags)
-                                )
-                        ) {
-                            updatedBuiltIn.remove("detour")
-                        }
-                        extraBuiltInOutbounds.add(JsonObject(updatedBuiltIn))
+                        copiedBuiltIns.add(secondaryBuiltIn to updatedBuiltIn)
+                        pendingRefs.addLast(secondaryBuiltIn)
                     }
+                }
+                // Remap built-in detours after the full transitive closure populates profileTagMap.
+                for ((secondaryBuiltIn, updatedBuiltIn) in copiedBuiltIns) {
+                    val builtInDetour = extractOutboundRefTag(secondaryBuiltIn["detour"])
+                    val remappedBuiltInDetour = remapOutboundRef(secondaryBuiltIn["detour"], profileTagMap)
+                    if (remappedBuiltInDetour != null) {
+                        updatedBuiltIn["detour"] = remappedBuiltInDetour
+                    } else if (
+                        builtInDetour != null &&
+                        (
+                            builtInDetour in profileGroupTags ||
+                                (builtInDetour !in profileTagMap && builtInDetour !in builtInTags && builtInDetour !in endpointTags)
+                            )
+                    ) {
+                        updatedBuiltIn.remove("detour")
+                    }
+                    extraBuiltInOutbounds.add(JsonObject(updatedBuiltIn))
                 }
             }
 

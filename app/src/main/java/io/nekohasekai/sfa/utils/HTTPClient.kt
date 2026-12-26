@@ -8,12 +8,7 @@ import io.nekohasekai.sfa.bg.VPNService
 import io.nekohasekai.sfa.constant.ServiceMode
 import io.nekohasekai.sfa.database.ProfileManager
 import io.nekohasekai.sfa.database.Settings
-import io.nekohasekai.sfa.override.YamlJsonCodec
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.booleanOrNull
-import kotlinx.serialization.json.contentOrNull
+import io.nekohasekai.sfa.override.RuntimeConfigHelper
 import java.io.ByteArrayOutputStream
 import java.io.Closeable
 import java.io.File
@@ -138,26 +133,7 @@ class HTTPClient : Closeable {
             for (file in candidateFiles) {
                 if (!file.exists()) continue
                 val endpoint = runCatching {
-                    val obj = YamlJsonCodec.parseConfigToJsonObject(file.readText())
-                    val inbounds = obj["inbounds"] as? JsonArray ?: return@runCatching null
-                    inbounds.firstNotNullOfOrNull { elem ->
-                        val inb = elem as? JsonObject ?: return@firstNotNullOfOrNull null
-                        val type = (inb["type"] as? JsonPrimitive)?.contentOrNull
-                        val listenPort = (inb["listen_port"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull() ?: 0
-                        val usersElem = inb["users"]
-                        val hasUsers = (usersElem as? JsonArray)?.isNotEmpty() == true || usersElem is JsonObject
-                        val tlsEnabled = ((inb["tls"] as? JsonObject)?.get("enabled") as? JsonPrimitive)?.booleanOrNull == true
-                        if ((type == "mixed" || type == "http") && listenPort in 1..65535 && !hasUsers && !tlsEnabled) {
-                            val rawListen = (inb["listen"] as? JsonPrimitive)?.contentOrNull.orEmpty().trim()
-                            val host = when (rawListen) {
-                                "", "0.0.0.0", "::", "[::]" -> "127.0.0.1"
-                                else -> rawListen.removeSurrounding("[", "]")
-                            }
-                            host to listenPort
-                        } else {
-                            null
-                        }
-                    }
+                    RuntimeConfigHelper.extractLocalProxyEndpoint(file.readText())
                 }.getOrNull()
                 if (endpoint != null) return endpoint
             }

@@ -851,4 +851,31 @@ class ProfileMergerTest {
         assertEquals("direct (2)", viaDirectDetour)
         assertEquals("rmnet0", outbounds["direct (2)"]!!.jsonObject["bind_interface"]!!.jsonPrimitive.content)
     }
+
+    @Test
+    fun `merge transitively preserves chained secondary custom built-in outbounds`() {
+        val p1 = """
+            {
+              "outbounds": [
+                { "type": "direct", "tag": "direct" }
+              ]
+            }
+        """.trimIndent()
+        val p2 = """
+            {
+              "outbounds": [
+                { "type": "direct", "tag": "direct-hop2", "bind_interface": "eth0" },
+                { "type": "direct", "tag": "direct-hop1", "detour": "direct-hop2" },
+                { "type": "socks", "tag": "edge", "server": "2.2.2.2", "server_port": 1080, "detour": "direct-hop1" }
+              ]
+            }
+        """.trimIndent()
+        val merged = YamlJsonCodec.parseConfigToJsonObject(
+            ProfileMerger.merge(listOf("S1" to p1, "S2" to p2), addPrefix = true, deduplicate = true),
+        )
+        val outbounds = merged["outbounds"]!!.jsonArray.associateBy { it.jsonObject["tag"]!!.jsonPrimitive.content }
+        assertEquals("direct-hop1", outbounds["[S2] edge"]!!.jsonObject["detour"]!!.jsonPrimitive.content)
+        assertEquals("direct-hop2", outbounds["direct-hop1"]!!.jsonObject["detour"]!!.jsonPrimitive.content)
+        assertEquals("eth0", outbounds["direct-hop2"]!!.jsonObject["bind_interface"]!!.jsonPrimitive.content)
+    }
 }

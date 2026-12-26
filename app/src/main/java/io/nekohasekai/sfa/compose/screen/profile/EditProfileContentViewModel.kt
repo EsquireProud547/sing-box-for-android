@@ -12,6 +12,7 @@ import io.nekohasekai.sfa.compat.ProfileEditorColors
 import io.nekohasekai.sfa.database.Profile
 import io.nekohasekai.sfa.database.ProfileManager
 import io.nekohasekai.sfa.ktx.writeTextAtomically
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -138,6 +139,8 @@ class EditProfileContentViewModel(private val profileId: Long, initialIsReadOnly
                         isCheckingConfig = false,
                     )
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 // Configuration has errors, show them
                 _uiState.update {
@@ -174,6 +177,8 @@ class EditProfileContentViewModel(private val profileId: Long, initialIsReadOnly
                         )
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _uiState.update {
                     it.copy(
@@ -212,6 +217,8 @@ class EditProfileContentViewModel(private val profileId: Long, initialIsReadOnly
                 // Hide success message after delay
                 delay(2000)
                 _uiState.update { it.copy(showSaveSuccessMessage = false) }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _uiState.update {
                     it.copy(
@@ -242,6 +249,8 @@ class EditProfileContentViewModel(private val profileId: Long, initialIsReadOnly
                 }
 
                 _uiState.update { it.copy(isLoading = false) }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _uiState.update {
                     it.copy(

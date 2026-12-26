@@ -328,6 +328,8 @@ class DashboardViewModel :
                 }
                 // Then delete from database
                 ProfileManager.delete(profile)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 // Reload profiles if deletion fails
                 loadProfiles()
@@ -387,6 +389,8 @@ class DashboardViewModel :
                 if (contentChanged && profile.id == Settings.selectedProfile) {
                     try {
                         applySelectedProfile()
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         sendError(e)
                     }
@@ -405,6 +409,8 @@ class DashboardViewModel :
                     delay(1500)
                     updateState { copy(updatedProfileId = null) }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 sendErrorMessage(Application.application.getString(R.string.failed_update_profile, e.message))
                 // Clear updating state on error

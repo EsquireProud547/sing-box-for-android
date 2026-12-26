@@ -412,7 +412,7 @@ fun OverrideListScreen(
                                                         require(body.toByteArray(StandardCharsets.UTF_8).size <= MAX_OVERRIDE_IMPORT_BYTES) {
                                                             appContext.getString(R.string.override_import_too_large)
                                                         }
-                                                        val trimmedStart = body.trimStart().lowercase()
+                                                        val trimmedStart = body.removePrefix("\uFEFF").trimStart().lowercase()
                                                         require(!trimmedStart.startsWith("<!doctype html") && !trimmedStart.startsWith("<html")) {
                                                             appContext.getString(R.string.override_fetch_failed)
                                                         }
@@ -671,10 +671,13 @@ fun OverrideListScreen(
                             withContext(Dispatchers.Main) {
                                 isLoading = false
                                 res.onSuccess { body ->
+                                    val trimmedStart = body.removePrefix("\uFEFF").trimStart().lowercase()
                                     if (body.isBlank()) {
                                         errorText = context.getString(R.string.override_import_empty)
                                     } else if (body.toByteArray(StandardCharsets.UTF_8).size > MAX_OVERRIDE_IMPORT_BYTES) {
                                         errorText = context.getString(R.string.override_import_too_large)
+                                    } else if (trimmedStart.startsWith("<!doctype html") || trimmedStart.startsWith("<html")) {
+                                        errorText = context.getString(R.string.override_fetch_failed)
                                     } else {
                                         val name = extractOverrideNameFromUrl(trimmed)
                                         val detectedType = detectOverrideType(trimmed, body)

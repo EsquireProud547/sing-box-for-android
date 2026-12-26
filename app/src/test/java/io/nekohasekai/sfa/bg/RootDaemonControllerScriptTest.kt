@@ -383,4 +383,46 @@ class RootDaemonControllerScriptTest {
         assertTrue(script.contains("""[ "${'$'}rf_clean" -eq 1 ] && [ "${'$'}clean_rc" -eq 0 ] && rm -f "${'$'}RF""""))
         assertTrue(ServiceTransitions.STOP_EVERYTHING_TIMEOUT_MS >= 30_000L)
     }
+
+    @Test
+    fun `buildResidualCleanupScript clean_chain probes -S and skips redundant deletes on missing chain`() {
+        val shBin = File("/bin/sh")
+        if (!shBin.exists()) return
+        val tempDir = Files.createTempDirectory("narabox-cleanup-skip-").toFile()
+        try {
+            val iptLog = File(tempDir, "ipt.log")
+            val ipt = File(tempDir, "iptables").apply {
+                writeText(
+                    """
+                    #!/bin/sh
+                    echo "$*" >> ${iptLog.absolutePath}
+                    echo "iptables: No chain/target/match by that name." >&2
+                    exit 1
+                    """.trimIndent() + "\n",
+                )
+                setExecutable(true)
+            }
+            val ip6t = File(tempDir, "ip6tables").apply {
+                writeText(ipt.readText())
+                setExecutable(true)
+            }
+            val script = RootDaemonController.buildResidualCleanupScript(
+                rulesFilePath = File(tempDir, "missing.rules").absolutePath,
+                legacyRulesFilePath = File(tempDir, "missing-legacy.rules").absolutePath,
+                legacyPrioFilePath = File(tempDir, "missing.prio").absolutePath,
+                includeSharedSingTun = false,
+            )
+                .replace("IPT=/system/bin/iptables", "IPT=${ipt.absolutePath}")
+                .replace("IP6T=/system/bin/ip6tables", "IP6T=${ip6t.absolutePath}")
+            val pb = ProcessBuilder("/bin/sh", "-c", script).apply {
+                environment()["PATH"] = "${tempDir.absolutePath}:${System.getenv("PATH")}"
+            }.start()
+            assertEquals(0, pb.waitFor())
+            val lines = iptLog.readLines().filter { it.isNotBlank() }
+            assertEquals(3, lines.size)
+            assertTrue(lines.all { it.contains(" -S ") })
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
 }

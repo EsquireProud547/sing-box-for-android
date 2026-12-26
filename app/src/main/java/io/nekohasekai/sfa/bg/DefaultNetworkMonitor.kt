@@ -15,6 +15,9 @@ object DefaultNetworkMonitor {
 
     @Volatile
     private var listener: CloseableLease<InterfaceUpdateListenerRef>? = null
+    private var lastNetwork: Network? = null
+    private var lastInterfaceName: String? = null
+    private var lastInterfaceIndex: Int = -1
 
     suspend fun start() {
         defaultNetwork = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
@@ -58,6 +61,9 @@ object DefaultNetworkMonitor {
             }
             current = listener?.let(::CloseableLease)
             this.listener = current
+            lastNetwork = null
+            lastInterfaceName = null
+            lastInterfaceIndex = -1
         }
         previous?.close()
         if (current != null) {
@@ -75,19 +81,54 @@ object DefaultNetworkMonitor {
                     Thread.sleep(100)
                     continue
                 }
-                val name = linkProperties.interfaceName ?: continue
-                var interfaceIndex: Int
-                try {
-                    interfaceIndex = NetworkInterface.getByName(name).index
+                val name = linkProperties.interfaceName
+                if (name == null) {
+                    Thread.sleep(100)
+                    continue
+                }
+                val unchanged = synchronized(lock) {
+                    this.listener === listener &&
+                        lastNetwork == newNetwork &&
+                        lastInterfaceName == name &&
+                        lastInterfaceIndex >= 0
+                }
+                if (unchanged) {
+                    return
+                }
+                val interfaceIndex = try {
+                    NetworkInterface.getByName(name)?.index ?: run {
+                        Thread.sleep(100)
+                        continue
+                    }
                 } catch (e: Exception) {
                     Thread.sleep(100)
                     continue
+                }
+                synchronized(lock) {
+                    if (this.listener !== listener || listener.isClosed) return
+                    lastNetwork = newNetwork
+                    lastInterfaceName = name
+                    lastInterfaceIndex = interfaceIndex
                 }
                 listener.use { it.updateDefaultInterface(name, interfaceIndex, false, false) }
                 return
             }
         } else {
-            listener.use { it.updateDefaultInterface("", -1, false, false) }
+            val alreadyCleared = synchronized(lock) {
+                if (this.listener !== listener) {
+                    true
+                } else if (lastNetwork == null && lastInterfaceName == "" && lastInterfaceIndex == -1) {
+                    true
+                } else {
+                    lastNetwork = null
+                    lastInterfaceName = ""
+                    lastInterfaceIndex = -1
+                    false
+                }
+            }
+            if (!alreadyCleared) {
+                listener.use { it.updateDefaultInterface("", -1, false, false) }
+            }
         }
     }
 }

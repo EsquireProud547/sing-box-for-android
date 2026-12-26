@@ -182,7 +182,9 @@ class ServiceNotification(private val status: MutableLiveData<Status>, private v
             }
 
             Intent.ACTION_SCREEN_OFF -> {
-                commandClient.disconnect()
+                synchronized(notificationBuilderLock) {
+                    commandClient.disconnect()
+                }
             }
         }
     }

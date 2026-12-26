@@ -1845,4 +1845,33 @@ class RuntimeTunInjectorTest {
         """.trimIndent()
         assertEquals("127.0.0.1" to 2081, RuntimeConfigHelper.extractLocalProxyEndpoint(proxyJson))
     }
+
+    @Test
+    fun `isValidCidr rejects signed prefix lengths and injectVpnHttpProxy validates port bounds`() {
+        assertFalse(RuntimeTunInjector.isValidCidr("10.0.0.0/+24"))
+        assertFalse(RuntimeTunInjector.isValidCidr("0.0.0.0/+0"))
+        assertFalse(RuntimeTunInjector.isValidRouteAddress("0.0.0.0/+0"))
+        assertFalse(RuntimeTunInjector.isValidRouteExcludeAddress("10.0.0.0/-8"))
+        assertTrue(RuntimeTunInjector.isValidCidr("10.0.0.0/24"))
+
+        val badPortCfg = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            {
+              "inbounds": [
+                { "type": "tun", "tag": "tun-in", "address": ["172.19.0.1/30"], "auto_route": true },
+                { "type": "mixed", "listen": "127.0.0.1", "listen_port": 70000 }
+              ]
+            }
+            """.trimIndent(),
+        )
+        val out = RuntimeTunInjector.inject(
+            badPortCfg,
+            RuntimeTunParams(
+                runMode = ServiceMode.VPN,
+                appendHttpProxy = true,
+            ),
+        )
+        val httpProxy = out["inbounds"]!!.jsonArray[0].jsonObject["platform"]!!.jsonObject["http_proxy"]!!.jsonObject
+        assertEquals(2080, httpProxy["server_port"]!!.jsonPrimitive.int)
+    }
 }

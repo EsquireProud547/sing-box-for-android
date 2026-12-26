@@ -55,6 +55,7 @@ object RootDaemonController {
     val isSyncingBootScript: StateFlow<Boolean> = _isSyncingBootScript.asStateFlow()
     private val launchGeneration = AtomicLong(0L)
     private val rpcExecutor = Executors.newCachedThreadPool()
+    private val WHITESPACE_REGEX = Regex("\\s+")
 
     fun currentGeneration(): Long = launchGeneration.get()
 
@@ -163,7 +164,7 @@ object RootDaemonController {
         val statLine = res.out.firstOrNull() ?: return null
         val rparen = statLine.lastIndexOf(')')
         if (rparen < 0 || rparen + 2 >= statLine.length) return null
-        val fields = statLine.substring(rparen + 2).trim().split(Regex("\\s+"))
+        val fields = statLine.substring(rparen + 2).trim().split(WHITESPACE_REGEX)
         val stateChar = fields.getOrNull(0)?.firstOrNull() ?: return null
         // Field 22 in /proc/pid/stat is starttime; after comm (2), index 0 is state (3), so index 19 is field 22.
         val ticks = fields.getOrNull(19)?.toLongOrNull() ?: return null
@@ -454,6 +455,9 @@ object RootDaemonController {
                 // operationMutex is deliberately released across the blocking RPC so stop() can
                 // abort the daemon promptly instead of waiting 45s.
                 Application.application.setupLibbox()
+                if (stopping.get() || launchGeneration.get() != generation) {
+                    error("Root TUN daemon stopped or restarted during reload")
+                }
                 withTimeout(45_000L) {
                     callCancellableReload()
                     rpcSucceeded = true
@@ -865,6 +869,18 @@ object RootDaemonController {
             clean_chain() {
               bin="${'$'}1"; tbl="${'$'}2"; hk="${'$'}3"; ch="${'$'}4"
               command -v "${'$'}bin" >/dev/null 2>&1 || return 0
+              check_out=${'$'}("${'$'}bin" -w 2 -t "${'$'}tbl" -S "${'$'}ch" 2>&1)
+              check_rc=${'$'}?
+              if [ "${'$'}check_rc" -eq 4 ]; then
+                clean_rc=1
+                return 0
+              elif [ "${'$'}check_rc" -ne 0 ]; then
+                case "${'$'}check_out" in
+                  *"No chain/target/match"*|*"does not exist"*)
+                    return 0
+                    ;;
+                esac
+              fi
               for proto in udp tcp; do
                 i=0
                 while [ "${'$'}i" -lt 32 ]; do
@@ -1058,7 +1074,7 @@ EOF
                 val script = buildBootScript(Application.application.packageName)
                 val tmpPath = "$BOOT_SCRIPT_PATH.tmp"
                 val res = LibsuConfig.job(
-                    "mkdir -p /data/adb/service.d && printf '%s\\n' ${shellQuote(script)} > ${shellQuote(tmpPath)} && chmod 755 ${shellQuote(tmpPath)} && mv -f ${shellQuote(tmpPath)} ${shellQuote(BOOT_SCRIPT_PATH)}",
+                    "mkdir -p /data/adb/service.d && { printf '%s\\n' ${shellQuote(script)} > ${shellQuote(tmpPath)} && chmod 755 ${shellQuote(tmpPath)} && mv -f ${shellQuote(tmpPath)} ${shellQuote(BOOT_SCRIPT_PATH)}; } || { rm -f ${shellQuote(tmpPath)}; exit 1; }",
                 ).exec()
                 if (!res.isSuccess) {
                     error("Failed to write boot script: ${res.err.joinToString("\n")}")

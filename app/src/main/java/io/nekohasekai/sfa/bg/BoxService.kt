@@ -169,7 +169,16 @@ class BoxService(private val service: Service, private val platformInterface: Pl
         }
     }
 
+    @Volatile
     var fileDescriptor: ParcelFileDescriptor? = null
+
+    private fun closeFileDescriptor() {
+        val pfd = fileDescriptor
+        fileDescriptor = null
+        if (pfd != null) {
+            runCatching { pfd.close() }
+        }
+    }
 
     private val status = MutableLiveData(Status.Stopped)
     private val binder = ServiceBinder(status)
@@ -311,11 +320,7 @@ class BoxService(private val service: Service, private val platformInterface: Pl
             }
             if (!transitioned) {
                 // Stopped/cancelled while startOrReloadService was in flight: close and do not resurrect.
-                val pfd = fileDescriptor
-                if (pfd != null) {
-                    runCatching { pfd.close() }
-                    fileDescriptor = null
-                }
+                closeFileDescriptor()
                 if (service is VPNService) {
                     VPNService.activeHttpProxy = null
                 } else {
@@ -343,11 +348,7 @@ class BoxService(private val service: Service, private val platformInterface: Pl
         notification.close()
         activeServiceStatus.value = Status.Starting
         status.postValue(Status.Starting)
-        val pfd = fileDescriptor
-        if (pfd != null) {
-            pfd.close()
-            fileDescriptor = null
-        }
+        closeFileDescriptor()
         commandServer?.let(::closeService)
     }
 
@@ -373,6 +374,9 @@ class BoxService(private val service: Service, private val platformInterface: Pl
         val rawContent = try {
             File(profile.typed.path).readText()
         } catch (e: Exception) {
+            if (status.value == Status.Stopping || status.value == Status.Stopped) {
+                return
+            }
             stopAndAlert(Alert.EmptyConfiguration, e.message)
             return
         }
@@ -385,11 +389,17 @@ class BoxService(private val service: Service, private val platformInterface: Pl
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            if (status.value == Status.Stopping || status.value == Status.Stopped) {
+                return
+            }
             stopAndAlert(Alert.CreateService, e.message)
             return
         }
+        if (status.value == Status.Stopping || status.value == Status.Stopped) {
+            return
+        }
         lastProfileName = profile.name
-        val server = commandServer ?: return
+        val server = synchronized(commandServerLock) { commandServer } ?: return
         try {
             server.startOrReloadService(content, overrideOptions())
         } catch (e: CancellationException) {
@@ -462,11 +472,7 @@ class BoxService(private val service: Service, private val platformInterface: Pl
         }
         notification.close()
         GlobalScope.launch(Dispatchers.IO) {
-            val pfd = fileDescriptor
-            if (pfd != null) {
-                pfd.close()
-                fileDescriptor = null
-            }
+            closeFileDescriptor()
             if (service is VPNService) {
                 VPNService.activeHttpProxy = null
             } else {
@@ -519,11 +525,7 @@ class BoxService(private val service: Service, private val platformInterface: Pl
     private suspend fun stopAndAlert(type: Alert, message: String? = null) {
         Settings.startedByUser = false
         Settings.dataStore.flush()
-        val pfd = fileDescriptor
-        if (pfd != null) {
-            pfd.close()
-            fileDescriptor = null
-        }
+        closeFileDescriptor()
         if (service is VPNService) {
             VPNService.activeHttpProxy = null
         } else {

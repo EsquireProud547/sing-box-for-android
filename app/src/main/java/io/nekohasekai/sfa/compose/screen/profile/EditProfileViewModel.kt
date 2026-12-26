@@ -334,6 +334,8 @@ class EditProfileViewModel(application: Application) : AndroidViewModel(applicat
                 if (selectedProfileUpdated) {
                     try {
                         BoxService.reload()
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         // Service reload errors are not critical
                     }
@@ -409,6 +411,8 @@ class EditProfileViewModel(application: Application) : AndroidViewModel(applicat
                         Toast.LENGTH_SHORT,
                     ).show()
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 withContext(Dispatchers.Main) {
                     Toast.makeText(

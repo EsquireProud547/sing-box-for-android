@@ -827,12 +827,17 @@ object RuntimeTunInjector {
         return !isLoopbackBytes(bytes) && !isUnspecifiedBytes(bytes)
     }
 
+    private fun parsePrefixLength(raw: String): Int? {
+        if (raw.isEmpty() || !raw.all { it in '0'..'9' }) return null
+        return raw.toIntOrNull()
+    }
+
     fun isValidCidr(raw: String): Boolean {
         val text = raw.trim()
         val slash = text.indexOf('/')
         if (slash <= 0 || slash == text.length - 1 || text.indexOf('/', slash + 1) >= 0) return false
         val ipPart = text.substring(0, slash)
-        val prefix = text.substring(slash + 1).toIntOrNull() ?: return false
+        val prefix = parsePrefixLength(text.substring(slash + 1)) ?: return false
         val bytes = parseNumericIpBytes(ipPart) ?: return false
         val maxPrefix = if (bytes.size == 16) 128 else 32
         return prefix in 0..maxPrefix
@@ -853,7 +858,7 @@ object RuntimeTunInjector {
             val usersElem = obj["users"]
             val hasUsers = (usersElem as? JsonArray)?.isNotEmpty() == true || usersElem is JsonObject
             val tlsEnabled = ((obj["tls"] as? JsonObject)?.get("enabled") as? JsonPrimitive)?.booleanOrNull == true
-            if ((type == "mixed" || type == "http") && port > 0 && !hasUsers && !tlsEnabled) obj else null
+            if ((type == "mixed" || type == "http") && port in 1..65535 && !hasUsers && !tlsEnabled) obj else null
         }
 
         val host: String
@@ -1495,7 +1500,7 @@ object RuntimeTunInjector {
         val ipPart = if (slash >= 0) trimmed.substring(0, slash) else trimmed
         val bytes = parseNumericIpBytes(ipPart) ?: return false
         if (isLoopbackBytes(bytes)) return true
-        val prefix = if (slash >= 0) trimmed.substring(slash + 1).trim().toIntOrNull() else null
+        val prefix = if (slash >= 0) parsePrefixLength(trimmed.substring(slash + 1).trim()) else null
         if (isUnspecifiedBytes(bytes)) {
             val maxPrefix = if (bytes.size == 16 && !isMappedIpv4(bytes)) 128 else 32
             return prefix == null || prefix == maxPrefix
@@ -1509,7 +1514,7 @@ object RuntimeTunInjector {
         val ipPart = if (slash >= 0) trimmed.substring(0, slash) else trimmed
         val bytes = parseNumericIpBytes(ipPart) ?: return false
         if (isLoopbackBytes(bytes)) return true
-        val prefix = if (slash >= 0) trimmed.substring(slash + 1).trim().toIntOrNull() else null
+        val prefix = if (slash >= 0) parsePrefixLength(trimmed.substring(slash + 1).trim()) else null
         if (isUnspecifiedBytes(bytes)) {
             val maxPrefix = if (bytes.size == 16 && !isMappedIpv4(bytes)) 128 else 32
             return prefix == null || prefix == 0 || prefix == maxPrefix
