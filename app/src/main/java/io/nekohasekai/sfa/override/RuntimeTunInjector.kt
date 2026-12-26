@@ -15,6 +15,9 @@ import java.net.InetAddress
 
 data class RuntimeTunParams(
     val runMode: String = ServiceMode.VPN,
+    val coreLogLevel: String = "",
+    val interfaceName: String = "",
+    val tunAddresses: List<String> = emptyList(),
     val mtu: Int = 0,
     val ipv6Enabled: Boolean = true,
     val strictRoute: Boolean = false,
@@ -49,6 +52,10 @@ data class RuntimeTunParams(
     val dnsOptimisticEnabled: Boolean = false,
     val dnsOptimisticTimeout: String = "3d",
     val cacheStoreDns: Boolean = false,
+    val cacheStoreFakeIp: Boolean = false,
+    val dnsReverseMapping: Boolean = false,
+    val dnsClientSubnet: String = "",
+    val dnsDisableCache: Boolean = false,
     val dnsStrategy: String = "",
     val dnsTimeout: String = "",
     val dnsCacheCapacity: Int = 0,
@@ -72,8 +79,13 @@ data class RuntimeTunParams(
      * OverrideOptions applies them natively on the VPN path.
      */
     fun hasNonDefaultTuning(): Boolean {
-        val commonTuning = dnsOptimisticEnabled ||
+        val commonTuning = coreLogLevel.isNotBlank() ||
+            dnsOptimisticEnabled ||
             cacheStoreDns ||
+            cacheStoreFakeIp ||
+            dnsReverseMapping ||
+            dnsClientSubnet.isNotBlank() ||
+            dnsDisableCache ||
             dnsStrategy.isNotBlank() ||
             dnsTimeout.isNotBlank() ||
             dnsCacheCapacity >= 1024 ||
@@ -90,6 +102,7 @@ data class RuntimeTunParams(
         }
         return commonTuning ||
             networkStrategy.isNotBlank() ||
+            tunAddresses.any { it.isNotBlank() } ||
             mtu > 0 ||
             !ipv6Enabled ||
             strictRoute ||
@@ -249,6 +262,14 @@ object RuntimeTunInjector {
             val tunMap = LinkedHashMap<String, JsonElement>(existingTun)
             normalizeLegacyTunFields(tunMap)
 
+            val cleanedAddresses = params.tunAddresses
+                .map { it.trim() }
+                .filter { it.isNotEmpty() && isValidTunAddress(it) }
+                .distinct()
+            if (cleanedAddresses.isNotEmpty()) {
+                tunMap["address"] = JsonArray(cleanedAddresses.map { JsonPrimitive(it) })
+            }
+
             if (params.mtu > 0) {
                 tunMap["mtu"] = JsonPrimitive(params.mtu)
             }
@@ -379,6 +400,10 @@ object RuntimeTunInjector {
                     injectVpnHttpProxy(tunMap, inboundsList)
                 }
             } else if (params.runMode == ServiceMode.ROOT_TUN) {
+                val cleanedIfaceName = params.interfaceName.trim()
+                if (cleanedIfaceName.isNotEmpty() && isValidInterfaceName(cleanedIfaceName)) {
+                    tunMap["interface_name"] = JsonPrimitive(cleanedIfaceName)
+                }
                 tunMap["auto_route"] = JsonPrimitive(true)
                 tunMap["auto_redirect"] = JsonPrimitive(params.autoRedirect)
                 val effectiveStack = (tunMap["stack"] as? JsonPrimitive)?.contentOrNull.orEmpty()
@@ -528,15 +553,23 @@ object RuntimeTunInjector {
             root["route"] = JsonObject(routeObj)
         }
 
+        // Core log level override (applies across VPN, ROOT_TUN, NORMAL)
+        applyLogOptions(root, params.coreLogLevel)
+
         // DNS tuning
         applyDnsOptions(root, params)
 
-        // Experimental cache_file store_dns
-        if (params.cacheStoreDns) {
+        // Experimental cache_file persistence (store_dns / store_fakeip)
+        if (params.cacheStoreDns || params.cacheStoreFakeIp) {
             val expObj = LinkedHashMap<String, JsonElement>((root["experimental"] as? JsonObject) ?: emptyMap())
             val cacheObj = LinkedHashMap<String, JsonElement>((expObj["cache_file"] as? JsonObject) ?: emptyMap())
             cacheObj["enabled"] = JsonPrimitive(true)
-            cacheObj["store_dns"] = JsonPrimitive(true)
+            if (params.cacheStoreDns) {
+                cacheObj["store_dns"] = JsonPrimitive(true)
+            }
+            if (params.cacheStoreFakeIp) {
+                cacheObj["store_fakeip"] = JsonPrimitive(true)
+            }
             expObj["cache_file"] = JsonObject(cacheObj)
             root["experimental"] = JsonObject(expObj)
         }
@@ -849,19 +882,65 @@ object RuntimeTunInjector {
         return false
     }
 
+    fun isValidTunAddress(raw: String): Boolean {
+        val text = raw.trim()
+        return isValidCidr(text) && !isInvalidInterfaceOrDnsAddress(text)
+    }
+
+    fun isValidClientSubnet(raw: String): Boolean {
+        val text = raw.trim()
+        return isValidIpAddress(text) || isValidCidr(text)
+    }
+
+    fun isValidInterfaceName(raw: String): Boolean {
+        val text = raw.trim()
+        if (text.isEmpty() || text.length > 15) return false
+        if (text == "." || text == "..") return false
+        return text.all { ch -> ch.code in 0x21..0x7E && ch != '/' }
+    }
+
+    private fun applyLogOptions(
+        root: LinkedHashMap<String, JsonElement>,
+        coreLogLevel: String,
+    ) {
+        val normalized = coreLogLevel.trim().lowercase()
+        if (normalized.isEmpty()) return
+        val logMap = LinkedHashMap<String, JsonElement>((root["log"] as? JsonObject) ?: emptyMap())
+        when (normalized) {
+            "disabled" -> {
+                logMap["disabled"] = JsonPrimitive(true)
+                logMap.remove("level")
+            }
+            "trace", "debug", "info", "warn", "error" -> {
+                logMap.remove("disabled")
+                logMap["level"] = JsonPrimitive(normalized)
+            }
+            else -> return
+        }
+        root["log"] = JsonObject(logMap)
+    }
+
     private fun applyDnsOptions(
         root: LinkedHashMap<String, JsonElement>,
         params: RuntimeTunParams,
     ) {
         val dnsElem = root["dns"] as? JsonObject ?: return
-        val hasAny = params.dnsOptimisticEnabled ||
+        val cleanedSubnet = params.dnsClientSubnet.trim().takeIf { it.isNotEmpty() && isValidClientSubnet(it) }
+        val hasAny = params.dnsDisableCache ||
+            params.dnsOptimisticEnabled ||
+            params.dnsReverseMapping ||
+            cleanedSubnet != null ||
             params.dnsStrategy.isNotBlank() ||
             params.dnsTimeout.isNotBlank() ||
             params.dnsCacheCapacity >= 1024
         if (!hasAny) return
 
         val dnsMap = LinkedHashMap<String, JsonElement>(dnsElem)
-        if (params.dnsOptimisticEnabled) {
+        if (params.dnsDisableCache) {
+            // sing-box rejects `optimistic` combined with `disable_cache`.
+            dnsMap["disable_cache"] = JsonPrimitive(true)
+            dnsMap.remove("optimistic")
+        } else if (params.dnsOptimisticEnabled) {
             dnsMap.remove("disable_cache")
             dnsMap.remove("disable_expire")
             val timeout = params.dnsOptimisticTimeout.trim()
@@ -875,6 +954,12 @@ object RuntimeTunInjector {
                     ),
                 )
             }
+        }
+        if (params.dnsReverseMapping) {
+            dnsMap["reverse_mapping"] = JsonPrimitive(true)
+        }
+        if (cleanedSubnet != null) {
+            dnsMap["client_subnet"] = JsonPrimitive(cleanedSubnet)
         }
         if (params.dnsStrategy.isNotBlank()) {
             dnsMap["strategy"] = JsonPrimitive(params.dnsStrategy)

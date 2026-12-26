@@ -30,6 +30,9 @@ object RuntimeConfigHelper {
         val effectivePerApp = isRootTun || (runMode == ServiceMode.VPN && includeVpnPerAppAndAutoRedirect)
         return RuntimeTunParams(
             runMode = runMode,
+            coreLogLevel = Settings.coreLogLevel,
+            interfaceName = Settings.tunInterfaceName,
+            tunAddresses = Settings.tunAddresses.toList().sorted(),
             mtu = Settings.tunMtu,
             ipv6Enabled = Settings.tunIpv6Enabled,
             strictRoute = Settings.tunStrictRoute,
@@ -67,6 +70,10 @@ object RuntimeConfigHelper {
             dnsOptimisticEnabled = Settings.dnsOptimisticEnabled,
             dnsOptimisticTimeout = Settings.dnsOptimisticTimeout,
             cacheStoreDns = Settings.cacheStoreDns,
+            cacheStoreFakeIp = Settings.cacheStoreFakeIp,
+            dnsReverseMapping = Settings.dnsReverseMapping,
+            dnsClientSubnet = Settings.dnsClientSubnet,
+            dnsDisableCache = Settings.dnsDisableCache,
             dnsStrategy = Settings.dnsStrategy,
             dnsTimeout = Settings.dnsTimeout,
             dnsCacheCapacity = Settings.dnsCacheCapacity,

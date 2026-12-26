@@ -29,6 +29,9 @@ object SettingsKey {
 
     // NaraBox Run Mode & TUN / Override P0 Settings
     const val RUN_MODE = "run_mode"
+    const val CORE_LOG_LEVEL = "core_log_level"
+    const val TUN_INTERFACE_NAME = "tun_interface_name"
+    const val TUN_ADDRESSES = "tun_addresses"
     const val TUN_MTU = "tun_mtu"
     const val TUN_IPV6_ENABLED = "tun_ipv6_enabled"
     const val TUN_STRICT_ROUTE = "tun_strict_route"
@@ -62,6 +65,10 @@ object SettingsKey {
     const val DNS_OPTIMISTIC_ENABLED = "dns_optimistic_enabled"
     const val DNS_OPTIMISTIC_TIMEOUT = "dns_optimistic_timeout"
     const val CACHE_STORE_DNS = "cache_store_dns"
+    const val CACHE_STORE_FAKEIP = "cache_store_fakeip"
+    const val DNS_REVERSE_MAPPING = "dns_reverse_mapping"
+    const val DNS_CLIENT_SUBNET = "dns_client_subnet"
+    const val DNS_DISABLE_CACHE = "dns_disable_cache"
     const val DNS_STRATEGY = "dns_strategy"
     const val DNS_TIMEOUT = "dns_timeout"
     const val DNS_CACHE_CAPACITY = "dns_cache_capacity"

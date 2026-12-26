@@ -108,6 +108,9 @@ fun ServiceSettingsScreen(
     var isBatteryOptimizationIgnored by remember { mutableStateOf(false) }
     var allowBypass by remember { mutableStateOf(Settings.allowBypass) }
     var runMode by remember { mutableStateOf(Settings.runMode) }
+    var coreLogLevel by remember { mutableStateOf(Settings.coreLogLevel) }
+    var tunInterfaceName by remember { mutableStateOf(Settings.tunInterfaceName) }
+    var tunAddresses by remember { mutableStateOf(Settings.tunAddresses.sorted().joinToString(", ")) }
     var tunStack by remember {
         mutableStateOf(
             when (val saved = Settings.tunStack) {
@@ -153,6 +156,9 @@ fun ServiceSettingsScreen(
 
     var showStackDialog by remember { mutableStateOf(false) }
     var showMtuDialog by remember { mutableStateOf(false) }
+    var showLogLevelDialog by remember { mutableStateOf(false) }
+    var showTunInterfaceNameDialog by remember { mutableStateOf(false) }
+    var showTunAddressesDialog by remember { mutableStateOf(false) }
     var showDnsModeDialog by remember { mutableStateOf(false) }
     var showDnsAddressesDialog by remember { mutableStateOf(false) }
     var showRouteExcludeDialog by remember { mutableStateOf(false) }
@@ -506,6 +512,14 @@ fun ServiceSettingsScreen(
                         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                     )
                     ListItem(
+                        headlineContent = { Text(stringResource(R.string.tun_addresses)) },
+                        supportingContent = {
+                            Text(tunAddresses.ifBlank { stringResource(R.string.tuning_follow_profile) })
+                        },
+                        modifier = Modifier.clickable { showTunAddressesDialog = true },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    )
+                    ListItem(
                         headlineContent = { Text(stringResource(R.string.tun_ipv6)) },
                         supportingContent = { Text(stringResource(R.string.tun_ipv6_desc)) },
                         trailingContent = {
@@ -575,7 +589,7 @@ fun ServiceSettingsScreen(
                         ListItem(
                             headlineContent = { Text(stringResource(R.string.tun_dns_addresses)) },
                             supportingContent = {
-                                Text(tunDnsAddresses.ifBlank { stringResource(R.string.tun_dns_addresses_hint) })
+                                Text(tunDnsAddresses.ifBlank { stringResource(R.string.tuning_follow_profile) })
                             },
                             modifier = Modifier.clickable { showDnsAddressesDialog = true },
                             colors = ListItemDefaults.colors(containerColor = Color.Transparent),
@@ -584,7 +598,7 @@ fun ServiceSettingsScreen(
                     ListItem(
                         headlineContent = { Text(stringResource(R.string.tun_route_exclude_addresses)) },
                         supportingContent = {
-                            Text(tunRouteExcludeAddresses.ifBlank { stringResource(R.string.tun_route_exclude_addresses_hint) })
+                            Text(tunRouteExcludeAddresses.ifBlank { stringResource(R.string.tun_not_set) })
                         },
                         modifier = Modifier.clickable { showRouteExcludeDialog = true },
                         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
@@ -592,12 +606,26 @@ fun ServiceSettingsScreen(
                     ListItem(
                         headlineContent = { Text(stringResource(R.string.tun_route_addresses)) },
                         supportingContent = {
-                            Text(tunRouteAddresses.ifBlank { stringResource(R.string.tun_route_addresses_hint) })
+                            Text(tunRouteAddresses.ifBlank { stringResource(R.string.tuning_follow_profile) })
                         },
                         modifier = Modifier.clickable { showRouteIncludeDialog = true },
                         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                     )
                 }
+                ListItem(
+                    headlineContent = { Text(stringResource(R.string.core_log_level)) },
+                    supportingContent = {
+                        Text(
+                            when (coreLogLevel) {
+                                "disabled" -> stringResource(R.string.tuning_disabled)
+                                "trace", "debug", "info", "warn", "error" -> coreLogLevel
+                                else -> stringResource(R.string.tuning_follow_profile)
+                            },
+                        )
+                    },
+                    modifier = Modifier.clickable { showLogLevelDialog = true },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                )
                 ListItem(
                     headlineContent = { Text(stringResource(R.string.network_tuning)) },
                     supportingContent = { Text(stringResource(R.string.network_tuning_desc)) },
@@ -608,18 +636,6 @@ fun ServiceSettingsScreen(
                         )
                     },
                     modifier = Modifier.clickable { navController.navigate("settings/network_tuning") },
-                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                )
-                ListItem(
-                    headlineContent = { Text(stringResource(R.string.service_effective_config)) },
-                    supportingContent = { Text(stringResource(R.string.service_effective_config_desc)) },
-                    trailingContent = {
-                        Icon(
-                            imageVector = Icons.Outlined.Code,
-                            contentDescription = null,
-                        )
-                    },
-                    modifier = Modifier.clickable { openEffectiveConfigPreview() },
                     colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                 )
             }
@@ -713,6 +729,14 @@ fun ServiceSettingsScreen(
                         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                     )
                     ListItem(
+                        headlineContent = { Text(stringResource(R.string.tun_interface_name)) },
+                        supportingContent = {
+                            Text(tunInterfaceName.ifBlank { stringResource(R.string.tun_interface_name_auto) })
+                        },
+                        modifier = Modifier.clickable { showTunInterfaceNameDialog = true },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    )
+                    ListItem(
                         headlineContent = { Text(stringResource(R.string.tun_root_process_policy)) },
                         supportingContent = {
                             Text(
@@ -731,11 +755,11 @@ fun ServiceSettingsScreen(
                         supportingContent = {
                             val summary = when (tunInterfaceFilterMode) {
                                 RuntimeTunParams.IFACE_FILTER_INCLUDE -> {
-                                    val prefix = stringResource(R.string.tun_interface_filter_include)
+                                    val prefix = stringResource(R.string.tun_interface_filter_include_short)
                                     if (tunSharedInterfaces.isBlank()) prefix else "$prefix: $tunSharedInterfaces"
                                 }
                                 RuntimeTunParams.IFACE_FILTER_EXCLUDE -> {
-                                    val prefix = stringResource(R.string.tun_interface_filter_exclude)
+                                    val prefix = stringResource(R.string.tun_interface_filter_exclude_short)
                                     if (tunExcludeInterfaces.isBlank()) prefix else "$prefix: $tunExcludeInterfaces"
                                 }
                                 else -> stringResource(R.string.tun_interface_filter_all)
@@ -748,7 +772,7 @@ fun ServiceSettingsScreen(
                     ListItem(
                         headlineContent = { Text(stringResource(R.string.tun_bypass_rule_sets)) },
                         supportingContent = {
-                            Text(tunBypassRuleSets.ifBlank { stringResource(R.string.tun_bypass_rule_sets_hint) })
+                            Text(tunBypassRuleSets.ifBlank { stringResource(R.string.tun_not_set) })
                         },
                         modifier = Modifier.clickable { showBypassRuleSetsDialog = true },
                         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
@@ -756,7 +780,7 @@ fun ServiceSettingsScreen(
                     ListItem(
                         headlineContent = { Text(stringResource(R.string.tun_route_rule_sets)) },
                         supportingContent = {
-                            Text(tunRouteRuleSets.ifBlank { stringResource(R.string.tun_route_rule_sets_hint) })
+                            Text(tunRouteRuleSets.ifBlank { stringResource(R.string.tun_not_set) })
                         },
                         modifier = Modifier.clickable { showRouteRuleSetsDialog = true },
                         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
@@ -1000,6 +1024,135 @@ fun ServiceSettingsScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showMtuDialog = false }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            },
+        )
+    }
+
+    if (showLogLevelDialog) {
+        val options = listOf(
+            "" to stringResource(R.string.tuning_follow_profile),
+            "trace" to "trace",
+            "debug" to "debug",
+            "info" to "info",
+            "warn" to "warn",
+            "error" to "error",
+            "disabled" to stringResource(R.string.tuning_disabled),
+        )
+        AlertDialog(
+            onDismissRequest = { showLogLevelDialog = false },
+            title = { Text(stringResource(R.string.core_log_level)) },
+            text = {
+                Column {
+                    options.forEach { (value, label) ->
+                        ListItem(
+                            headlineContent = { Text(label) },
+                            leadingContent = { RadioButton(selected = coreLogLevel == value, onClick = null) },
+                            modifier = Modifier.clickable {
+                                coreLogLevel = value
+                                showLogLevelDialog = false
+                                ServiceTransitions.scope.launch {
+                                    Settings.coreLogLevel = value
+                                    withContext(Dispatchers.Main) { notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload) }
+                                }
+                            },
+                            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showLogLevelDialog = false }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            },
+        )
+    }
+
+    if (showTunInterfaceNameDialog) {
+        var input by remember(showTunInterfaceNameDialog, tunInterfaceName) { mutableStateOf(tunInterfaceName) }
+        AlertDialog(
+            onDismissRequest = { showTunInterfaceNameDialog = false },
+            title = { Text(stringResource(R.string.tun_interface_name)) },
+            text = {
+                OutlinedTextField(
+                    value = input,
+                    onValueChange = { input = it },
+                    placeholder = { Text(stringResource(R.string.tun_interface_name_hint)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val trimmed = input.trim()
+                        if (trimmed.isNotEmpty() && !RuntimeTunInjector.isValidInterfaceName(trimmed)) {
+                            Toast.makeText(context, R.string.tun_interface_name_invalid, Toast.LENGTH_SHORT).show()
+                            return@TextButton
+                        }
+                        tunInterfaceName = trimmed
+                        showTunInterfaceNameDialog = false
+                        ServiceTransitions.scope.launch {
+                            Settings.tunInterfaceName = trimmed
+                            withContext(Dispatchers.Main) { notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload) }
+                        }
+                    },
+                ) {
+                    Text(stringResource(R.string.ok))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showTunInterfaceNameDialog = false }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            },
+        )
+    }
+
+    if (showTunAddressesDialog) {
+        var input by remember(showTunAddressesDialog, tunAddresses) { mutableStateOf(tunAddresses) }
+        AlertDialog(
+            onDismissRequest = { showTunAddressesDialog = false },
+            title = { Text(stringResource(R.string.tun_addresses)) },
+            text = {
+                OutlinedTextField(
+                    value = input,
+                    onValueChange = { input = it },
+                    placeholder = { Text(stringResource(R.string.tun_addresses_hint)) },
+                    singleLine = false,
+                    maxLines = 3,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val items = parseCommaOrLineTokens(input)
+                        val invalid = items.firstOrNull { !RuntimeTunInjector.isValidTunAddress(it) }
+                        if (invalid != null) {
+                            Toast.makeText(
+                                context,
+                                context.getString(R.string.tun_address_invalid, invalid),
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                            return@TextButton
+                        }
+                        val set = items.toSet()
+                        tunAddresses = set.sorted().joinToString(", ")
+                        showTunAddressesDialog = false
+                        ServiceTransitions.scope.launch {
+                            Settings.tunAddresses = set
+                            withContext(Dispatchers.Main) { notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload) }
+                        }
+                    },
+                ) {
+                    Text(stringResource(R.string.ok))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showTunAddressesDialog = false }) {
                     Text(stringResource(R.string.cancel))
                 }
             },

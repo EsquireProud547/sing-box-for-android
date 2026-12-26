@@ -1,6 +1,7 @@
 package io.nekohasekai.sfa.compose.screen.settings
 
 import android.os.Build
+import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -27,6 +28,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -41,6 +43,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
@@ -53,6 +56,7 @@ import io.nekohasekai.sfa.compose.topbar.OverrideTopBar
 import io.nekohasekai.sfa.constant.ServiceMode
 import io.nekohasekai.sfa.constant.Status
 import io.nekohasekai.sfa.database.Settings
+import io.nekohasekai.sfa.override.RuntimeTunInjector
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -63,6 +67,7 @@ fun NetworkTuningScreen(
     navController: NavController,
     serviceStatus: Status = Status.Stopped,
 ) {
+    val context = LocalContext.current
     val notifyApplyChange = rememberApplyServiceChangeNotifier(serviceStatus)
     val isRootTun = Settings.runMode == ServiceMode.ROOT_TUN
     val isNormal = Settings.runMode == ServiceMode.NORMAL
@@ -70,9 +75,15 @@ fun NetworkTuningScreen(
     var dnsOptimistic by remember { mutableStateOf(Settings.dnsOptimisticEnabled) }
     var dnsOptimisticTimeout by remember { mutableStateOf(Settings.dnsOptimisticTimeout) }
     var cacheStoreDns by remember { mutableStateOf(Settings.cacheStoreDns) }
+    var cacheStoreFakeIp by remember { mutableStateOf(Settings.cacheStoreFakeIp) }
+    var dnsReverseMapping by remember { mutableStateOf(Settings.dnsReverseMapping) }
+    var dnsClientSubnet by remember { mutableStateOf(Settings.dnsClientSubnet) }
+    var dnsDisableCache by remember { mutableStateOf(Settings.dnsDisableCache) }
     var dnsStrategy by remember { mutableStateOf(Settings.dnsStrategy) }
     var dnsTimeout by remember { mutableStateOf(Settings.dnsTimeout) }
     var dnsCacheCapacity by remember { mutableIntStateOf(Settings.dnsCacheCapacity) }
+
+    var showClientSubnetDialog by remember { mutableStateOf(false) }
 
     var udpMapping by remember { mutableStateOf(Settings.tunUdpMapping) }
     var udpFiltering by remember { mutableStateOf(Settings.tunUdpFiltering) }
@@ -184,13 +195,21 @@ fun NetworkTuningScreen(
                 SwitchRow(
                     title = stringResource(R.string.tuning_dns_optimistic),
                     subtitle = stringResource(R.string.tuning_dns_optimistic_desc),
-                    checked = dnsOptimistic,
+                    checked = dnsOptimistic && !dnsDisableCache,
                     onCheckedChange = { checked ->
                         dnsOptimistic = checked
-                        saveAndReload { Settings.dnsOptimisticEnabled = checked }
+                        if (checked) {
+                            dnsDisableCache = false
+                        }
+                        saveAndReload {
+                            Settings.dnsOptimisticEnabled = checked
+                            if (checked) {
+                                Settings.dnsDisableCache = false
+                            }
+                        }
                     },
                 )
-                if (dnsOptimistic) {
+                if (dnsOptimistic && !dnsDisableCache) {
                     val opts = listOf("1d" to "1d", "3d" to "3d", "7d" to "7d")
                     val title = stringResource(R.string.tuning_dns_optimistic_timeout)
                     OptionRow(
@@ -205,6 +224,23 @@ fun NetworkTuningScreen(
                     )
                 }
                 SwitchRow(
+                    title = stringResource(R.string.tuning_dns_disable_cache),
+                    subtitle = stringResource(R.string.tuning_dns_disable_cache_desc),
+                    checked = dnsDisableCache,
+                    onCheckedChange = { checked ->
+                        dnsDisableCache = checked
+                        if (checked) {
+                            dnsOptimistic = false
+                        }
+                        saveAndReload {
+                            Settings.dnsDisableCache = checked
+                            if (checked) {
+                                Settings.dnsOptimisticEnabled = false
+                            }
+                        }
+                    },
+                )
+                SwitchRow(
                     title = stringResource(R.string.tuning_cache_store_dns),
                     subtitle = stringResource(R.string.tuning_cache_store_dns_desc),
                     checked = cacheStoreDns,
@@ -212,6 +248,29 @@ fun NetworkTuningScreen(
                         cacheStoreDns = checked
                         saveAndReload { Settings.cacheStoreDns = checked }
                     },
+                )
+                SwitchRow(
+                    title = stringResource(R.string.tuning_cache_store_fakeip),
+                    subtitle = stringResource(R.string.tuning_cache_store_fakeip_desc),
+                    checked = cacheStoreFakeIp,
+                    onCheckedChange = { checked ->
+                        cacheStoreFakeIp = checked
+                        saveAndReload { Settings.cacheStoreFakeIp = checked }
+                    },
+                )
+                SwitchRow(
+                    title = stringResource(R.string.tuning_dns_reverse_mapping),
+                    subtitle = stringResource(R.string.tuning_dns_reverse_mapping_desc),
+                    checked = dnsReverseMapping,
+                    onCheckedChange = { checked ->
+                        dnsReverseMapping = checked
+                        saveAndReload { Settings.dnsReverseMapping = checked }
+                    },
+                )
+                OptionRow(
+                    title = stringResource(R.string.tuning_dns_client_subnet),
+                    valueLabel = dnsClientSubnet.ifBlank { followLabel },
+                    onClick = { showClientSubnetDialog = true },
                 )
                 val strategyTitle = stringResource(R.string.tuning_dns_strategy)
                 OptionRow(
@@ -508,6 +567,48 @@ fun NetworkTuningScreen(
         )
     }
 
+    if (showClientSubnetDialog) {
+        var input by remember(showClientSubnetDialog, dnsClientSubnet) { mutableStateOf(dnsClientSubnet) }
+        AlertDialog(
+            onDismissRequest = { showClientSubnetDialog = false },
+            title = { Text(stringResource(R.string.tuning_dns_client_subnet)) },
+            text = {
+                OutlinedTextField(
+                    value = input,
+                    onValueChange = { input = it },
+                    placeholder = { Text(stringResource(R.string.tuning_dns_client_subnet_hint)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val trimmed = input.trim()
+                        if (trimmed.isNotEmpty() && !RuntimeTunInjector.isValidClientSubnet(trimmed)) {
+                            Toast.makeText(
+                                context,
+                                context.getString(R.string.tuning_dns_client_subnet_invalid, trimmed),
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                            return@TextButton
+                        }
+                        dnsClientSubnet = trimmed
+                        showClientSubnetDialog = false
+                        saveAndReload { Settings.dnsClientSubnet = trimmed }
+                    },
+                ) {
+                    Text(stringResource(R.string.ok))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClientSubnetDialog = false }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            },
+        )
+    }
+
     if (showResetDialog) {
         AlertDialog(
             onDismissRequest = { showResetDialog = false },
@@ -520,6 +621,10 @@ fun NetworkTuningScreen(
                         dnsOptimistic = false
                         dnsOptimisticTimeout = "3d"
                         cacheStoreDns = false
+                        cacheStoreFakeIp = false
+                        dnsReverseMapping = false
+                        dnsClientSubnet = ""
+                        dnsDisableCache = false
                         dnsStrategy = ""
                         dnsTimeout = ""
                         dnsCacheCapacity = 0

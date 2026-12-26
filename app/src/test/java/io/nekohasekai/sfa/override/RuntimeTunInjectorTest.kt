@@ -1719,4 +1719,79 @@ class RuntimeTunInjectorTest {
         assertEquals(listOf("geoip-us"), tun["route_address_set"]!!.jsonArray.map { it.jsonPrimitive.content })
         assertEquals(listOf("geoip-cn"), tun["route_exclude_address_set"]!!.jsonArray.map { it.jsonPrimitive.content })
     }
+
+    @Test
+    fun `TUN interface_name, custom addresses, DNS advanced tuning, and log level override work cleanly`() {
+        val cfg = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            {
+              "log": { "disabled": true, "level": "warn" },
+              "dns": {
+                "servers": [{ "tag": "remote", "type": "udp", "server": "8.8.8.8" }],
+                "optimistic": true
+              },
+              "inbounds": [
+                { "type": "tun", "tag": "tun-in", "address": ["172.19.0.1/30"] }
+              ]
+            }
+            """.trimIndent(),
+        )
+        val rootParams = RuntimeTunParams(
+            runMode = ServiceMode.ROOT_TUN,
+            coreLogLevel = "debug",
+            interfaceName = "narabox0",
+            tunAddresses = listOf("10.19.0.1/30", "fd19::1/126", "127.0.0.1/8"),
+            ipv6Enabled = false,
+            dnsDisableCache = true,
+            dnsOptimisticEnabled = true,
+            dnsReverseMapping = true,
+            dnsClientSubnet = "1.2.3.0/24",
+            cacheStoreFakeIp = true,
+            myUid = 10999,
+        )
+        assertTrue(rootParams.hasNonDefaultTuning())
+        val rootOut = RuntimeTunInjector.inject(cfg, rootParams)
+
+        val log = rootOut["log"]!!.jsonObject
+        assertNull(log["disabled"])
+        assertEquals("debug", log["level"]!!.jsonPrimitive.content)
+
+        val tun = rootOut["inbounds"]!!.jsonArray[0].jsonObject
+        assertEquals("narabox0", tun["interface_name"]!!.jsonPrimitive.content)
+        assertEquals(listOf("10.19.0.1/30"), tun["address"]!!.jsonArray.map { it.jsonPrimitive.content })
+
+        val dns = rootOut["dns"]!!.jsonObject
+        assertTrue(dns["disable_cache"]!!.jsonPrimitive.boolean)
+        assertNull("disable_cache must remove conflicting optimistic", dns["optimistic"])
+        assertTrue(dns["reverse_mapping"]!!.jsonPrimitive.boolean)
+        assertEquals("1.2.3.0/24", dns["client_subnet"]!!.jsonPrimitive.content)
+
+        val cache = rootOut["experimental"]!!.jsonObject["cache_file"]!!.jsonObject
+        assertTrue(cache["enabled"]!!.jsonPrimitive.boolean)
+        assertTrue(cache["store_fakeip"]!!.jsonPrimitive.boolean)
+
+        // Log disabled works in NORMAL mode; VPN mode ignores interface_name.
+        val disabledLog = RuntimeTunInjector.inject(
+            cfg,
+            RuntimeTunParams(
+                runMode = ServiceMode.VPN,
+                coreLogLevel = "disabled",
+                interfaceName = "narabox0",
+            ),
+        )
+        assertTrue(disabledLog["log"]!!.jsonObject["disabled"]!!.jsonPrimitive.boolean)
+        assertNull(disabledLog["log"]!!.jsonObject["level"])
+        assertNull(disabledLog["inbounds"]!!.jsonArray[0].jsonObject["interface_name"])
+
+        assertTrue(RuntimeTunInjector.isValidInterfaceName("narabox0"))
+        assertFalse(RuntimeTunInjector.isValidInterfaceName("too-long-interface-name"))
+        assertFalse(RuntimeTunInjector.isValidInterfaceName("bad/name"))
+        assertFalse(RuntimeTunInjector.isValidInterfaceName(".."))
+        assertTrue(RuntimeTunInjector.isValidTunAddress("10.19.0.1/30"))
+        assertFalse(RuntimeTunInjector.isValidTunAddress("127.0.0.1/8"))
+        assertFalse(RuntimeTunInjector.isValidTunAddress("10.19.0.1"))
+        assertTrue(RuntimeTunInjector.isValidClientSubnet("1.2.3.4"))
+        assertTrue(RuntimeTunInjector.isValidClientSubnet("1.2.3.0/24"))
+        assertFalse(RuntimeTunInjector.isValidClientSubnet("not-valid"))
+    }
 }

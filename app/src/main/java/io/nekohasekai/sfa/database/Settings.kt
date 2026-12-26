@@ -111,6 +111,9 @@ object Settings {
 
     // NaraBox P0 Run Mode & TUN / Override Settings
     var runMode by dataStore.string(SettingsKey.RUN_MODE) { ServiceMode.VPN }
+    var coreLogLevel by dataStore.string(SettingsKey.CORE_LOG_LEVEL) { "" }
+    var tunInterfaceName by dataStore.string(SettingsKey.TUN_INTERFACE_NAME) { "" }
+    var tunAddresses by dataStore.stringSet(SettingsKey.TUN_ADDRESSES) { emptySet() }
     var tunMtu by dataStore.int(SettingsKey.TUN_MTU) { 0 }
     var tunIpv6Enabled by dataStore.boolean(SettingsKey.TUN_IPV6_ENABLED) { true }
     var tunStrictRoute by dataStore.boolean(SettingsKey.TUN_STRICT_ROUTE) { false }
@@ -144,6 +147,10 @@ object Settings {
     var dnsOptimisticEnabled by dataStore.boolean(SettingsKey.DNS_OPTIMISTIC_ENABLED) { false }
     var dnsOptimisticTimeout by dataStore.string(SettingsKey.DNS_OPTIMISTIC_TIMEOUT) { "3d" }
     var cacheStoreDns by dataStore.boolean(SettingsKey.CACHE_STORE_DNS) { false }
+    var cacheStoreFakeIp by dataStore.boolean(SettingsKey.CACHE_STORE_FAKEIP) { false }
+    var dnsReverseMapping by dataStore.boolean(SettingsKey.DNS_REVERSE_MAPPING) { false }
+    var dnsClientSubnet by dataStore.string(SettingsKey.DNS_CLIENT_SUBNET) { "" }
+    var dnsDisableCache by dataStore.boolean(SettingsKey.DNS_DISABLE_CACHE) { false }
     var dnsStrategy by dataStore.string(SettingsKey.DNS_STRATEGY) { "" }
     var dnsTimeout by dataStore.string(SettingsKey.DNS_TIMEOUT) { "" }
     var dnsCacheCapacity by dataStore.int(SettingsKey.DNS_CACHE_CAPACITY) { 0 }
@@ -170,6 +177,10 @@ object Settings {
         dnsOptimisticEnabled = false
         dnsOptimisticTimeout = "3d"
         cacheStoreDns = false
+        cacheStoreFakeIp = false
+        dnsReverseMapping = false
+        dnsClientSubnet = ""
+        dnsDisableCache = false
         dnsStrategy = ""
         dnsTimeout = ""
         dnsCacheCapacity = 0
