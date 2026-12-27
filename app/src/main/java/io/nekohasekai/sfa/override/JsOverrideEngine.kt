@@ -231,7 +231,7 @@ object JsOverrideEngine {
             }
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             ScriptExecutionResult(error = e.message ?: e.toString())
         }
     }

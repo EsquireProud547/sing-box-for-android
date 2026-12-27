@@ -53,14 +53,19 @@ import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.GlobalScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
@@ -69,6 +74,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 class BoxService(private val service: Service, private val platformInterface: PlatformInterface) : CommandServerHandler {
     companion object {
@@ -77,6 +83,9 @@ class BoxService(private val service: Service, private val platformInterface: Pl
 
         @Volatile
         var activeNormalHttpProxy: Pair<String, Int>? = null
+
+        @Volatile
+        var activeVpnLocalHttpProxy: Pair<String, Int>? = null
 
         private val activeServiceStatus = MutableStateFlow(Status.Stopped)
 
@@ -98,6 +107,7 @@ class BoxService(private val service: Service, private val platformInterface: Pl
 
         @OptIn(DelicateCoroutinesApi::class)
         fun start() = GlobalScope.launch(Dispatchers.Main.immediate) {
+            if (ServiceTransitions.isSwitchingMode.value) return@launch
             Settings.dataStore.initialize()
             withContext(Dispatchers.IO) {
                 Settings.rebuildServiceMode()
@@ -106,6 +116,7 @@ class BoxService(private val service: Service, private val platformInterface: Pl
                 }
                 ServiceTransitions.awaitStoppingFinished()
             }
+            if (ServiceTransitions.isSwitchingMode.value) return@launch
             val intent = Intent(Application.application, Settings.serviceClass())
             ContextCompat.startForegroundService(Application.application, intent)
         }
@@ -192,6 +203,12 @@ class BoxService(private val service: Service, private val platformInterface: Pl
     private val commandServerLock = Any()
     private var commandServer: CommandServer? = null
     private val stopInProgress = AtomicBoolean(false)
+    private val lifecycleMutex = Mutex()
+    private val serviceSessionSeq = AtomicLong(0L)
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    @Volatile
+    private var startJob: Job? = null
     private val idleModeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     @Volatile
@@ -246,41 +263,53 @@ class BoxService(private val service: Service, private val platformInterface: Pl
 
     private var lastProfileName = ""
 
-    private suspend fun startService() {
+    private fun clearActiveHttpProxy() {
+        if (service is VPNService) {
+            VPNService.activeHttpProxy = null
+            activeVpnLocalHttpProxy = null
+        } else {
+            activeNormalHttpProxy = null
+        }
+    }
+
+    private suspend fun startService(sessionId: Long) {
         try {
+            if (status.value != Status.Starting || serviceSessionSeq.get() != sessionId) return
             val selectedProfileId = Settings.selectedProfile
             if (selectedProfileId == -1L) {
-                stopAndAlert(Alert.EmptyConfiguration)
+                stopAndAlert(Alert.EmptyConfiguration, sessionId = sessionId)
                 return
             }
 
             val profile = ProfileManager.get(selectedProfileId)
             if (profile == null) {
-                stopAndAlert(Alert.EmptyConfiguration)
+                stopAndAlert(Alert.EmptyConfiguration, sessionId = sessionId)
                 return
             }
 
             val rawContent = try {
                 File(profile.typed.path).readText()
             } catch (e: Exception) {
-                stopAndAlert(Alert.EmptyConfiguration, e.message)
+                if (serviceSessionSeq.get() == sessionId && status.value == Status.Starting) {
+                    stopAndAlert(Alert.EmptyConfiguration, e.message, sessionId = sessionId)
+                }
                 return
             }
             if (rawContent.isBlank()) {
-                stopAndAlert(Alert.EmptyConfiguration)
+                stopAndAlert(Alert.EmptyConfiguration, sessionId = sessionId)
                 return
             }
 
             val content = compileForVpnOrNormal(profile.id, rawContent)
-            if (status.value != Status.Starting) return
+            if (status.value != Status.Starting || serviceSessionSeq.get() != sessionId) return
 
             lastProfileName = profile.name
             withContext(Dispatchers.Main) {
-                if (status.value == Status.Starting) {
+                if (status.value == Status.Starting && serviceSessionSeq.get() == sessionId) {
                     notification.show(lastProfileName, R.string.status_starting)
                 }
             }
-            if (status.value != Status.Starting) return
+            if (status.value != Status.Starting || serviceSessionSeq.get() != sessionId) return
 
             val server = synchronized(commandServerLock) { commandServer } ?: return
             DefaultNetworkMonitor.start()
@@ -290,11 +319,13 @@ class BoxService(private val service: Service, private val platformInterface: Pl
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (status.value == Status.Stopping || status.value == Status.Stopped) {
-                    DefaultNetworkMonitor.stop()
+                if (serviceSessionSeq.get() != sessionId || status.value == Status.Stopping || status.value == Status.Stopped) {
+                    if (serviceSessionSeq.get() == sessionId) {
+                        DefaultNetworkMonitor.stop()
+                    }
                     return
                 }
-                stopAndAlert(Alert.CreateService, e.message)
+                stopAndAlert(Alert.CreateService, e.message, sessionId = sessionId)
                 return
             }
 
@@ -306,13 +337,13 @@ class BoxService(private val service: Service, private val platformInterface: Pl
                         android.Manifest.permission.ACCESS_BACKGROUND_LOCATION
                     }
                 if (!service.hasPermission(wifiPermission)) {
-                    stopAndAlert(Alert.RequestLocationPermission)
+                    stopAndAlert(Alert.RequestLocationPermission, sessionId = sessionId)
                     return
                 }
             }
 
             val transitioned = withContext(Dispatchers.Main) {
-                if (status.value != Status.Starting) {
+                if (status.value != Status.Starting || serviceSessionSeq.get() != sessionId) {
                     false
                 } else {
                     setServiceStatus(Status.Started)
@@ -321,15 +352,14 @@ class BoxService(private val service: Service, private val platformInterface: Pl
                 }
             }
             if (!transitioned) {
-                // Stopped/cancelled while startOrReloadService was in flight: close and do not resurrect.
-                closeFileDescriptor()
-                if (service is VPNService) {
-                    VPNService.activeHttpProxy = null
-                } else {
-                    activeNormalHttpProxy = null
+                // Stopped/cancelled while startOrReloadService was in flight: close only if this
+                // session still owns the resources so a newer session cannot be torn down.
+                if (serviceSessionSeq.get() == sessionId) {
+                    closeFileDescriptor()
+                    clearActiveHttpProxy()
+                    DefaultNetworkMonitor.stop()
+                    closeCommandServer()
                 }
-                DefaultNetworkMonitor.stop()
-                closeCommandServer()
                 return
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && Application.powerManager.isDeviceIdleMode) {
@@ -339,8 +369,8 @@ class BoxService(private val service: Service, private val platformInterface: Pl
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (status.value != Status.Stopping && status.value != Status.Stopped) {
-                stopAndAlert(Alert.StartService, e.message)
+            if (serviceSessionSeq.get() == sessionId && status.value != Status.Stopping && status.value != Status.Stopped) {
+                stopAndAlert(Alert.StartService, e.message, sessionId = sessionId)
             }
             return
         }
@@ -464,38 +494,43 @@ class BoxService(private val service: Service, private val platformInterface: Pl
         idleModeUpdates?.trySend(Application.powerManager.isDeviceIdleMode)
     }
 
-    @OptIn(DelicateCoroutinesApi::class)
     private fun stopService() {
         if (status.value != Status.Started && status.value != Status.Starting) return
+        val targetSession = serviceSessionSeq.get()
         setServiceStatus(Status.Stopping)
         if (receiverRegistered) {
             runCatching { service.unregisterReceiver(receiver) }
             receiverRegistered = false
         }
         notification.close()
+        val pendingStart = startJob
+        startJob = null
         stopInProgress.set(true)
-        GlobalScope.launch(Dispatchers.IO) {
+        // Run teardown on Application-lived ServiceTransitions.scope so Android calling onDestroy()
+        // mid-stop cannot abort commandServer / TUN teardown and leak command.sock into ROOT_TUN.
+        ServiceTransitions.scope.launch {
             try {
-                closeFileDescriptor()
-                if (service is VPNService) {
-                    VPNService.activeHttpProxy = null
-                } else {
-                    activeNormalHttpProxy = null
-                }
-                DefaultNetworkMonitor.stop()
-                closeCommandServer()
-                discardPowerReportDraft()
-                PowerReportManager.refresh()
-                Settings.startedByUser = false
-                Settings.dataStore.flush()
-                withContext(Dispatchers.Main) {
-                    notification.close()
-                    service.stopSelf()
-                    setServiceStatus(Status.Stopped)
+                pendingStart?.cancelAndJoin()
+                lifecycleMutex.withLock {
+                    if (serviceSessionSeq.get() != targetSession || status.value != Status.Stopping) return@withLock
+                    closeFileDescriptor()
+                    clearActiveHttpProxy()
+                    DefaultNetworkMonitor.stop()
+                    closeCommandServer()
+                    discardPowerReportDraft()
+                    PowerReportManager.refresh()
+                    Settings.startedByUser = false
+                    Settings.dataStore.flush()
+                    withContext(Dispatchers.Main) {
+                        if (serviceSessionSeq.get() != targetSession) return@withContext
+                        notification.close()
+                        service.stopSelf()
+                        setServiceStatus(Status.Stopped)
+                    }
                 }
             } finally {
                 stopInProgress.set(false)
-                if (activeServiceStatus.value == Status.Stopping) {
+                if (serviceSessionSeq.get() == targetSession && activeServiceStatus.value == Status.Stopping) {
                     activeServiceStatus.value = Status.Stopped
                 }
             }
@@ -532,35 +567,35 @@ class BoxService(private val service: Service, private val platformInterface: Pl
         }
     }
 
-    private suspend fun stopAndAlert(type: Alert, message: String? = null) {
-        Settings.startedByUser = false
-        Settings.dataStore.flush()
-        closeFileDescriptor()
-        if (service is VPNService) {
-            VPNService.activeHttpProxy = null
-        } else {
-            activeNormalHttpProxy = null
-        }
-        DefaultNetworkMonitor.stop()
-        closeCommandServer()
-        withContext(Dispatchers.Main) {
-            binder.broadcast { callback ->
-                callback.onServiceAlert(type.ordinal, message)
+    private suspend fun stopAndAlert(type: Alert, message: String? = null, sessionId: Long? = null) {
+        withContext(NonCancellable) {
+            val stillOwner = sessionId == null || serviceSessionSeq.get() == sessionId
+            if (stillOwner && status.value != Status.Stopping) {
+                Settings.startedByUser = false
+                Settings.dataStore.flush()
+                closeFileDescriptor()
+                clearActiveHttpProxy()
+                DefaultNetworkMonitor.stop()
+                closeCommandServer()
             }
-            if (status.value == Status.Stopping) {
-                return@withContext
+            withContext(Dispatchers.Main) {
+                binder.broadcast { callback ->
+                    callback.onServiceAlert(type.ordinal, message)
+                }
+                if ((sessionId != null && serviceSessionSeq.get() != sessionId) || status.value == Status.Stopping) {
+                    return@withContext
+                }
+                if (receiverRegistered) {
+                    runCatching { service.unregisterReceiver(receiver) }
+                    receiverRegistered = false
+                }
+                notification.close()
+                service.stopSelf()
+                setServiceStatus(Status.Stopped)
             }
-            if (receiverRegistered) {
-                runCatching { service.unregisterReceiver(receiver) }
-                receiverRegistered = false
-            }
-            notification.close()
-            service.stopSelf()
-            setServiceStatus(Status.Stopped)
         }
     }
 
-    @OptIn(DelicateCoroutinesApi::class)
     @Suppress("SameReturnValue")
     internal fun onStartCommand(): Int {
         val currentStatus = status.value
@@ -574,6 +609,7 @@ class BoxService(private val service: Service, private val platformInterface: Pl
             notification.show(lastProfileName, textRes)
             return Service.START_NOT_STICKY
         }
+        val sessionId = serviceSessionSeq.incrementAndGet()
         setServiceStatus(Status.Starting)
         notification.show(lastProfileName, R.string.status_starting)
 
@@ -592,24 +628,34 @@ class BoxService(private val service: Service, private val platformInterface: Pl
             receiverRegistered = true
         }
 
-        GlobalScope.launch(Dispatchers.IO) {
-            Settings.startedByUser = true
-            try {
-                Application.application.setupLibbox()
-                startCommandServer()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                if (status.value != Status.Stopping && status.value != Status.Stopped) {
-                    stopAndAlert(Alert.StartCommandServer, e.message)
+        startJob = serviceScope.launch {
+            lifecycleMutex.withLock {
+                if (!currentCoroutineContext().isActive || status.value != Status.Starting || serviceSessionSeq.get() != sessionId) {
+                    return@withLock
                 }
-                return@launch
+                Settings.startedByUser = true
+                try {
+                    Application.application.setupLibbox()
+                    if (!currentCoroutineContext().isActive || status.value != Status.Starting || serviceSessionSeq.get() != sessionId) {
+                        return@withLock
+                    }
+                    startCommandServer()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (serviceSessionSeq.get() == sessionId && status.value != Status.Stopping && status.value != Status.Stopped) {
+                        stopAndAlert(Alert.StartCommandServer, e.message, sessionId = sessionId)
+                    }
+                    return@withLock
+                }
+                if (!currentCoroutineContext().isActive || status.value != Status.Starting || serviceSessionSeq.get() != sessionId) {
+                    if (serviceSessionSeq.get() == sessionId) {
+                        closeCommandServer()
+                    }
+                    return@withLock
+                }
+                startService(sessionId)
             }
-            if (status.value != Status.Starting) {
-                closeCommandServer()
-                return@launch
-            }
-            startService()
         }
         return Service.START_NOT_STICKY
     }
@@ -622,10 +668,13 @@ class BoxService(private val service: Service, private val platformInterface: Pl
         }
         updates?.cancel()
         idleModeScope.cancel()
+        serviceScope.cancel()
         if (status.value != Status.Stopped && !stopInProgress.get()) {
             activeServiceStatus.value = Status.Stopped
         }
-        if (service !is VPNService) {
+        if (service is VPNService) {
+            activeVpnLocalHttpProxy = null
+        } else {
             activeNormalHttpProxy = null
         }
         binder.close()
@@ -709,8 +758,12 @@ class BoxService(private val service: Service, private val platformInterface: Pl
         )
         // VPN requires a TUN inbound (inject one if missing); NORMAL (ProxyService) cannot open
         // a TUN fd and requires stripping TUN inbounds / ensuring a local proxy inbound.
-        val rawHasTun = runCatching { hasTunInbound(rawContent) }.getOrDefault(false)
-        val needInboundAdjustment = when (effectiveRunMode) {
+        // If native libbox hasTunInbound() rejects the raw profile (e.g. YAML or legacy TUN fields),
+        // force compilation so ConfigCompiler can normalize it instead of passing raw bytes to libbox.
+        val rawHasTunResult = runCatching { hasTunInbound(rawContent) }
+        val rawParseFailed = rawHasTunResult.isFailure
+        val rawHasTun = rawHasTunResult.getOrDefault(false)
+        val needInboundAdjustment = rawParseFailed || when (effectiveRunMode) {
             ServiceMode.VPN -> !rawHasTun
             ServiceMode.NORMAL -> rawHasTun
             else -> false
@@ -729,8 +782,11 @@ class BoxService(private val service: Service, private val platformInterface: Pl
                 needsLegacyStackMigration,
             )
         ) {
+            val localEndpoint = RuntimeConfigHelper.extractLocalProxyEndpoint(rawContent)
             if (effectiveRunMode == ServiceMode.NORMAL) {
-                activeNormalHttpProxy = RuntimeConfigHelper.extractLocalProxyEndpoint(rawContent)
+                activeNormalHttpProxy = localEndpoint
+            } else {
+                activeVpnLocalHttpProxy = localEndpoint
             }
             return rawContent
         }
@@ -745,8 +801,11 @@ class BoxService(private val service: Service, private val platformInterface: Pl
         if (result.error != null) {
             error(result.error)
         }
+        val localEndpoint = RuntimeConfigHelper.extractLocalProxyEndpoint(result.compiledJson)
         if (effectiveRunMode == ServiceMode.NORMAL) {
-            activeNormalHttpProxy = RuntimeConfigHelper.extractLocalProxyEndpoint(result.compiledJson)
+            activeNormalHttpProxy = localEndpoint
+        } else {
+            activeVpnLocalHttpProxy = localEndpoint
         }
         return result.compiledJson
     }

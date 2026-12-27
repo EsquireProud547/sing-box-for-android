@@ -376,8 +376,18 @@ class DashboardViewModel :
                 val content = fetchRes.body
                 checkConfig(content)
 
+                // Re-read the latest profile row after network I/O so concurrent deletions are
+                // not resurrected on disk and concurrent edits (name/URL/options) are not clobbered.
+                val latest = ProfileManager.get(profile.id)
+                if (latest == null) {
+                    withContext(Dispatchers.Main) {
+                        updateState { copy(updatingProfileId = null) }
+                    }
+                    return@launch
+                }
+
                 // Check if content changed
-                val file = File(profile.typed.path)
+                val file = File(latest.typed.path)
                 var contentChanged = false
                 if (!file.exists() || file.readText() != content) {
                     file.writeTextAtomically(content)
@@ -385,17 +395,17 @@ class DashboardViewModel :
                 }
 
                 fetchRes.userInfo?.let { info ->
-                    profile.typed.subscriptionUpload = info.upload
-                    profile.typed.subscriptionDownload = info.download
-                    profile.typed.subscriptionTotal = info.total
-                    profile.typed.subscriptionExpire = info.expire
+                    latest.typed.subscriptionUpload = info.upload
+                    latest.typed.subscriptionDownload = info.download
+                    latest.typed.subscriptionTotal = info.total
+                    latest.typed.subscriptionExpire = info.expire
                 }
 
                 // Update last updated time
-                profile.typed.lastUpdated = Date()
-                ProfileManager.update(profile)
+                latest.typed.lastUpdated = Date()
+                ProfileManager.update(latest)
 
-                if (contentChanged && profile.id == Settings.selectedProfile) {
+                if (contentChanged && latest.id == Settings.selectedProfile) {
                     try {
                         applySelectedProfile()
                     } catch (e: CancellationException) {

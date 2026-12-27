@@ -36,8 +36,12 @@ class RootDaemonControllerScriptTest {
         assertTrue(script.contains("--noflush -w 2"))
         assertTrue(
             "iptables-restore failure must fall back to per-rule deletion instead of swallowing with || true",
-            script.contains("""if ! command -v "${'$'}restore_bin" >/dev/null 2>&1 || ! printf '*%s\n%s\nCOMMIT\n'"""),
+            script.contains("""if ! restore_apply "${'$'}restore_bin" "${'$'}tbl" "${'$'}del_rules"; then"""),
         )
+        assertTrue(script.contains("narabox-dns-mark"))
+        assertTrue(script.contains("inet_mark)"))
+        assertTrue(script.contains("inet6_mark)"))
+        assertTrue(script.contains("flush_pref1_tables"))
         assertTrue(script.contains("set -f"))
         assertTrue(script.contains("clean_singtun_iptables"))
         assertTrue(script.contains("table 2022"))
@@ -246,7 +250,7 @@ class RootDaemonControllerScriptTest {
         )
         assertTrue(script.contains("command -v iptables"))
         assertTrue(script.contains("command -v ip6tables"))
-        assertTrue(script.contains("command -v \"\$restore_bin\""))
+        assertTrue(script.contains("command -v \"\$rb\""))
         assertFalse(script.contains("[ ! -x \"\$restore_bin\" ]"))
     }
 
@@ -419,7 +423,7 @@ class RootDaemonControllerScriptTest {
             }.start()
             assertEquals(0, pb.waitFor())
             val lines = iptLog.readLines().filter { it.isNotBlank() }
-            assertEquals(3, lines.size)
+            assertEquals(5, lines.size)
             assertTrue(lines.all { it.contains(" -S ") })
         } finally {
             tempDir.deleteRecursively()
@@ -472,6 +476,170 @@ class RootDaemonControllerScriptTest {
                 environment()["PATH"] = "${tempDir.absolutePath}:${System.getenv("PATH")}"
             }.start()
             assertEquals(1, pb.waitFor())
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `buildResidualCleanupScript handles legacy iptables wait fallback, intra-chain skip, after_dump error, and pref 1 table flush`() {
+        val shBin = File("/bin/sh")
+        if (!shBin.exists()) return
+        val tempDir = Files.createTempDirectory("narabox-cleanup-edge-").toFile()
+        try {
+            val rulesFile = File(tempDir, "root-tun-dns.rules").apply {
+                writeText("inet_mark 8999 2022 0x200000 8.8.8.8/32\n")
+            }
+            val ipLog = File(tempDir, "ip.log")
+            val restoreLog = File(tempDir, "restore.log")
+
+            // Mock ip returning custom numeric table 21337 and system table 254 on pref 1.
+            File(tempDir, "ip").apply {
+                writeText(
+                    """
+                    #!/bin/sh
+                    echo "$*" >> ${ipLog.absolutePath}
+                    case "$*" in
+                      *"rule show"*)
+                        echo "1: from all fwmark 0x200000/0x200000 lookup 21337"
+                        echo "1: from all lookup 254"
+                        exit 0
+                        ;;
+                      *"route flush table"*)
+                        exit 0
+                        ;;
+                    esac
+                    exit 1
+                    """.trimIndent() + "\n",
+                )
+                setExecutable(true)
+            }
+            File(tempDir, "ndc").apply {
+                writeText("#!/bin/sh\nexit 0\n")
+                setExecutable(true)
+            }
+            // Legacy iptables 1.4.20 rejecting "-w 2" with "Bad argument '2'", returning a sing-box
+            // chain with an intra-chain jump and an external OUTPUT jump on first -S, and clean on second -S.
+            val dumpCount = File(tempDir, "dump.count")
+            val ipt = File(tempDir, "iptables").apply {
+                writeText(
+                    """
+                    #!/bin/sh
+                    if [ "$1" = "-w" ] && [ "$2" = "2" ]; then
+                      echo "Bad argument '2'" >&2
+                      exit 2
+                    fi
+                    case " $* " in
+                      *" -S narabox-"*)
+                        echo "iptables: No chain/target/match by that name." >&2
+                        exit 1
+                        ;;
+                      *" -t nat -S "*)
+                        n=$(cat ${dumpCount.absolutePath} 2>/dev/null || echo 0)
+                        n=$((n + 1))
+                        echo "${'$'}n" > ${dumpCount.absolutePath}
+                        if [ "${'$'}n" -eq 1 ]; then
+                          echo "-N sing-box-output"
+                          echo "-N sing-box-local"
+                          echo "-A OUTPUT -j sing-box-output"
+                          echo "-A sing-box-output -j sing-box-local"
+                        fi
+                        exit 0
+                        ;;
+                      *" -S "*)
+                        exit 0
+                        ;;
+                    esac
+                    exit 0
+                    """.trimIndent() + "\n",
+                )
+                setExecutable(true)
+            }
+            // Legacy iptables-restore rejecting "--noflush -w 2" with "Can't open 2", accepting "--noflush -w".
+            File(tempDir, "iptables-restore").apply {
+                writeText(
+                    """
+                    #!/bin/sh
+                    if [ "$2" = "-w" ] && [ "$3" = "2" ]; then
+                      echo "Can't open 2: No such file or directory" >&2
+                      exit 1
+                    fi
+                    cat >> ${restoreLog.absolutePath}
+                    exit 0
+                    """.trimIndent() + "\n",
+                )
+                setExecutable(true)
+            }
+            val ip6t = File(tempDir, "ip6tables").apply {
+                writeText(
+                    """
+                    #!/bin/sh
+                    case " $* " in
+                      *" -S narabox-"*)
+                        echo "ip6tables: No chain/target/match by that name." >&2
+                        exit 1
+                        ;;
+                    esac
+                    exit 0
+                    """.trimIndent() + "\n",
+                )
+                setExecutable(true)
+            }
+            val script = RootDaemonController.buildResidualCleanupScript(
+                rulesFilePath = rulesFile.absolutePath,
+                legacyRulesFilePath = File(tempDir, "missing.rules").absolutePath,
+                legacyPrioFilePath = File(tempDir, "missing.prio").absolutePath,
+                includeSharedSingTun = true,
+            )
+                .replace("IPT=/system/bin/iptables", "IPT=${ipt.absolutePath}")
+                .replace("IP6T=/system/bin/ip6tables", "IP6T=${ip6t.absolutePath}")
+
+            val pb = ProcessBuilder("/bin/sh", "-c", script).apply {
+                environment()["PATH"] = "${tempDir.absolutePath}:${System.getenv("PATH")}"
+            }.start()
+            assertEquals(0, pb.waitFor())
+
+            val ipLogged = ipLog.readText()
+            assertTrue(ipLogged.contains("route flush table 21337"))
+            assertFalse(ipLogged.contains("route flush table 254"))
+            assertTrue(ipLogged.contains("rule del prio 8999 fwmark 0x200000/0x200000 to 8.8.8.8/32 table 2022"))
+
+            val restoreLogged = restoreLog.readText()
+            assertTrue(restoreLogged.contains("-D OUTPUT -j sing-box-output"))
+            assertFalse(
+                "intra-sing-box chain jumps must not be emitted as -D rules",
+                restoreLogged.contains("-D sing-box-output -j sing-box-local"),
+            )
+
+            // Verify non-4 error on after_dump fails the script with exit 1.
+            dumpCount.delete()
+            ipt.writeText(
+                """
+                #!/bin/sh
+                case " $* " in
+                  *" -S narabox-"*)
+                    echo "iptables: No chain/target/match by that name." >&2
+                    exit 1
+                    ;;
+                  *" -t nat -S "*)
+                    n=$(cat ${dumpCount.absolutePath} 2>/dev/null || echo 0)
+                    n=$((n + 1))
+                    echo "${'$'}n" > ${dumpCount.absolutePath}
+                    if [ "${'$'}n" -eq 1 ]; then
+                      echo "-N sing-box-output"
+                      echo "-A OUTPUT -j sing-box-output"
+                      exit 0
+                    fi
+                    exit 2
+                    ;;
+                esac
+                exit 0
+                """.trimIndent() + "\n",
+            )
+            val pbFail = ProcessBuilder("/bin/sh", "-c", script).apply {
+                environment()["PATH"] = "${tempDir.absolutePath}:${System.getenv("PATH")}"
+            }.start()
+            assertEquals(1, pbFail.waitFor())
         } finally {
             tempDir.deleteRecursively()
         }

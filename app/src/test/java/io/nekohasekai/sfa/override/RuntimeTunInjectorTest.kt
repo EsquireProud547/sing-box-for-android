@@ -1954,4 +1954,42 @@ class RuntimeTunInjectorTest {
         }
         assertEquals(listOf("lo", "wlan0"), includeIfaces)
     }
+
+    @Test
+    fun `applyRootBypassDirect skips parameterized OutboundReference objects and fallback_delay direct outbounds`() {
+        val base = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            {
+              "inbounds": [
+                { "type": "tun", "tag": "tun-in", "address": ["172.19.0.1/30"], "auto_route": true, "auto_redirect": true }
+              ],
+              "outbounds": [
+                { "type": "direct", "tag": "direct" },
+                { "type": "direct", "tag": "direct-delayed", "fallback_delay": "300ms" }
+              ],
+              "route": {
+                "rules": [
+                  { "domain": ["plain.example"], "outbound": "direct" },
+                  { "domain": ["tagonly.example"], "outbound": { "tag": "direct" } },
+                  { "domain": ["param.example"], "outbound": { "tag": "direct", "peer": "p1" } },
+                  { "domain": ["delayed.example"], "outbound": "direct-delayed" }
+                ]
+              }
+            }
+            """.trimIndent(),
+        )
+        val out = RuntimeTunInjector.inject(
+            base,
+            RuntimeTunParams(
+                runMode = ServiceMode.ROOT_TUN,
+                autoRedirect = true,
+                rootBypassDirect = true,
+            ),
+        )
+        val rules = out["route"]!!.jsonObject["rules"]!!.jsonArray.map { it.jsonObject }
+        assertEquals("bypass", rules[0]["action"]?.jsonPrimitive?.content)
+        assertEquals("bypass", rules[1]["action"]?.jsonPrimitive?.content)
+        assertNull("parameterized OutboundReference must not be downgraded to kernel bypass", rules[2]["action"])
+        assertNull("direct outbound with fallback_delay must not be bypassed", rules[3]["action"])
+    }
 }

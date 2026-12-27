@@ -34,24 +34,36 @@ object DeclarativePatcher {
         "certificate_providers",
     )
 
+    // Keys whose child object holds arbitrary user key-value pairs (HTTP headers, host maps, env)
+    // where keys ending in -end / -start / -force / ! / + or starting with - must be preserved literally.
+    private val FREE_FORM_MAP_KEYS = setOf(
+        "headers",
+        "hosts",
+        "predefined",
+        "predefined_hosts",
+        "env",
+        "metadata",
+    )
+
     fun applyPatch(base: JsonObject, patch: JsonObject): JsonObject {
         val result = LinkedHashMap<String, JsonElement>(base)
         for ((rawKey, patchValue) in patch) {
             when {
-                rawKey.startsWith("-") && rawKey.length > 1 -> {
+                rawKey.startsWith("-") && rawKey.length > 1 &&
+                    (patchValue is JsonNull || (patchValue as? JsonPrimitive)?.booleanOrNull != null) -> {
                     val targetKey = rawKey.substring(1)
-                    val shouldDelete = (patchValue as? JsonPrimitive)?.booleanOrNull == true || patchValue is JsonNull
+                    val shouldDelete = patchValue is JsonNull || patchValue.booleanOrNull == true
                     if (shouldDelete) {
                         result.remove(targetKey)
                     }
                 }
                 rawKey.endsWith("!") && rawKey.length > 1 -> {
                     val targetKey = rawKey.dropLast(1)
-                    result[targetKey] = normalizeValue(patchValue)
+                    result[targetKey] = normalizeValue(patchValue, preserveFreeFormKeys = targetKey in FREE_FORM_MAP_KEYS)
                 }
                 rawKey.endsWith("-force") && rawKey.length > 6 -> {
                     val targetKey = rawKey.removeSuffix("-force")
-                    result[targetKey] = normalizeValue(patchValue)
+                    result[targetKey] = normalizeValue(patchValue, preserveFreeFormKeys = targetKey in FREE_FORM_MAP_KEYS)
                 }
                 rawKey.startsWith("+") && rawKey.length > 1 -> {
                     val targetKey = rawKey.substring(1)
@@ -92,14 +104,27 @@ object DeclarativePatcher {
         else -> JsonArray(listOf(element))
     }
 
-    private fun normalizeValue(value: JsonElement): JsonElement = when (value) {
+    private fun applyFreeFormMapMerge(base: JsonObject, patch: JsonObject): JsonObject {
+        val result = LinkedHashMap<String, JsonElement>(base)
+        for ((k, v) in patch) {
+            if (k == "_delete" || k == "_replace") continue
+            result[k] = normalizeValue(v, preserveFreeFormKeys = true)
+        }
+        return JsonObject(result)
+    }
+
+    private fun normalizeValue(value: JsonElement, preserveFreeFormKeys: Boolean = false): JsonElement = when (value) {
         is JsonObject -> {
             val cleaned = if (value.containsKey("_delete") || value.containsKey("_replace")) {
                 JsonObject(value.filterKeys { it != "_delete" && it != "_replace" })
             } else {
                 value
             }
-            applyPatch(JsonObject(emptyMap()), cleaned)
+            if (preserveFreeFormKeys) {
+                applyFreeFormMapMerge(JsonObject(emptyMap()), cleaned)
+            } else {
+                applyPatch(JsonObject(emptyMap()), cleaned)
+            }
         }
         is JsonArray -> {
             val normalized = ArrayList<JsonElement>(value.size)
@@ -108,7 +133,7 @@ object DeclarativePatcher {
                 if (obj != null && (obj["_delete"] as? JsonPrimitive)?.booleanOrNull == true) {
                     continue
                 }
-                normalized.add(normalizeValue(elem))
+                normalized.add(normalizeValue(elem, preserveFreeFormKeys = preserveFreeFormKeys))
             }
             JsonArray(normalized)
         }
@@ -117,6 +142,9 @@ object DeclarativePatcher {
 
     private fun mergeValue(key: String, existing: JsonElement?, patchValue: JsonElement): JsonElement {
         if (patchValue is JsonObject) {
+            if (key in FREE_FORM_MAP_KEYS) {
+                return applyFreeFormMapMerge(existing as? JsonObject ?: JsonObject(emptyMap()), patchValue)
+            }
             // Always run applyPatch so key modifiers (+, -, !, -force, -start, -end) are evaluated
             // even when creating a brand new nested object where existing is null or non-object.
             return applyPatch(existing as? JsonObject ?: JsonObject(emptyMap()), patchValue)
@@ -124,7 +152,7 @@ object DeclarativePatcher {
         if (patchValue is JsonArray && shouldMergeByTag(key, patchValue)) {
             return mergeTagKeyedArray(existing as? JsonArray ?: JsonArray(emptyList()), patchValue)
         }
-        return normalizeValue(patchValue)
+        return normalizeValue(patchValue, preserveFreeFormKeys = key in FREE_FORM_MAP_KEYS)
     }
 
     private fun extractTagKeys(obj: JsonObject): Set<String> = when (val tagElem = obj["tag"]) {
@@ -151,8 +179,16 @@ object DeclarativePatcher {
                 cleanedPatchItems.add(elem)
                 continue
             }
-            patchTags.addAll(extractTagKeys(obj))
+            val itemTags = extractTagKeys(obj)
+            patchTags.addAll(itemTags)
             val isDelete = (obj["_delete"] as? JsonPrimitive)?.booleanOrNull == true
+            if (itemTags.isNotEmpty()) {
+                // Later entries with the same tag (including _delete: true) supersede earlier ones in the same patch array.
+                cleanedPatchItems.removeAll { prev ->
+                    val prevObj = prev as? JsonObject ?: return@removeAll false
+                    extractTagKeys(prevObj).any { it in itemTags }
+                }
+            }
             if (isDelete) {
                 continue
             }

@@ -186,11 +186,14 @@ object YamlJsonCodec {
         is Short -> JsonPrimitive(value.toInt())
         is Int -> JsonPrimitive(value)
         is Long -> JsonPrimitive(value)
-        is Float -> JsonPrimitive(value)
-        is Double -> JsonPrimitive(value)
+        is Float -> if (value.isFinite()) JsonPrimitive(value) else JsonPrimitive(value.toString())
+        is Double -> if (value.isFinite()) JsonPrimitive(value) else JsonPrimitive(value.toString())
         is BigInteger -> JsonUnquotedLiteral(value.toString())
         is BigDecimal -> JsonUnquotedLiteral(value.toPlainString())
-        is Number -> JsonPrimitive(value.toDouble())
+        is Number -> {
+            val d = value.toDouble()
+            if (d.isFinite()) JsonPrimitive(d) else JsonPrimitive(value.toString())
+        }
         is String -> JsonPrimitive(value)
         is Map<*, *> -> {
             val map = linkedMapOf<String, JsonElement>()

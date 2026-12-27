@@ -168,7 +168,7 @@ object RuntimeConfigHelper {
                 OverrideEntry(item, OverrideManager.readContent(item))
             }
         }
-        val compiled = runCatching {
+        val compiled = try {
             ConfigCompiler.compile(
                 rawConfig = raw,
                 overrides = overrides,
@@ -177,7 +177,11 @@ object RuntimeConfigHelper {
                 prettyPrint = false,
                 validator = null,
             )
-        }.getOrNull()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
         val parsed = compiled?.compiledJson?.takeIf { it.isNotBlank() }?.let {
             runCatching { YamlJsonCodec.parseConfigToJsonObject(it) }.getOrNull()
         } ?: runCatching { YamlJsonCodec.parseConfigToJsonObject(raw) }.getOrNull()
@@ -238,8 +242,13 @@ object RuntimeConfigHelper {
                     val resolvedUids = if (runMode == ServiceMode.ROOT_TUN && Settings.perAppProxyEnabled) {
                         // Use cached/best-effort UID lookup in preview so opening preview never blocks on
                         // or fails solely due to missing root authorization.
-                        runCatching { RootPackageResolver.resolveUids(Settings.getEffectivePerAppProxyList()) }
-                            .getOrDefault(emptyList())
+                        try {
+                            RootPackageResolver.resolveUids(Settings.getEffectivePerAppProxyList())
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            emptyList()
+                        }
                     } else {
                         emptyList()
                     }

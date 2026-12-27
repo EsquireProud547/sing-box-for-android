@@ -481,4 +481,44 @@ class DeclarativePatcherTest {
         assertEquals(1, rules.size)
         assertEquals("example.com", rules[0].jsonObject["domain"]!!.jsonPrimitive.content)
     }
+
+    @Test
+    fun `free-form header and host maps preserve keys with modifier-like suffixes and combineArray honors intra-batch delete`() {
+        val base = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            {
+              "outbounds": [
+                { "type": "direct", "tag": "direct" },
+                { "type": "socks", "tag": "keep", "server": "1.1.1.1", "server_port": 1080 }
+              ]
+            }
+            """.trimIndent(),
+        )
+        val patch = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            outbounds:
+              - tag: keep
+                transport:
+                  type: ws
+                  headers:
+                    x-front-end: "v1"
+                    x-force: "true"
+                    -custom-dash: "lit"
+            outbounds+:
+              - tag: temp-node
+                type: socks
+                server: "2.2.2.2"
+                server_port: 1080
+              - tag: temp-node
+                _delete: true
+            """.trimIndent(),
+        )
+        val res = DeclarativePatcher.applyPatch(base, patch)
+        val outbounds = res["outbounds"]!!.jsonArray.associateBy { it.jsonObject["tag"]!!.jsonPrimitive.content }
+        assertFalse("later _delete: true in same patch array must remove earlier temp-node", outbounds.containsKey("temp-node"))
+        val headers = outbounds["keep"]!!.jsonObject["transport"]!!.jsonObject["headers"]!!.jsonObject
+        assertEquals("v1", headers["x-front-end"]?.jsonPrimitive?.content)
+        assertEquals("true", headers["x-force"]?.jsonPrimitive?.content)
+        assertEquals("lit", headers["-custom-dash"]?.jsonPrimitive?.content)
+    }
 }

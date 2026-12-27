@@ -938,4 +938,115 @@ class ProfileMergerTest {
         assertEquals("direct-relay (2)", outbounds["[Sub2] exit"]!!.jsonObject["detour"]!!.jsonPrimitive.content)
         assertEquals("[Sub2] relay", outbounds["direct-relay (2)"]!!.jsonObject["detour"]!!.jsonPrimitive.content)
     }
+
+    @Test
+    fun `merge excludes block from empty group fallback, remaps v2ray_api stats, cleans null-fallback refs, and deduplicates chained built-ins`() {
+        // 1) Empty group fallback excludes type="block".
+        val pBlock = """
+            {
+              "outbounds": [
+                { "type": "selector", "tag": "proxy", "outbounds": ["gone"] },
+                { "type": "block", "tag": "block" },
+                { "type": "direct", "tag": "direct" }
+              ]
+            }
+        """.trimIndent()
+        val mergedNoBlock = YamlJsonCodec.parseConfigToJsonObject(
+            ProfileMerger.merge(listOf("A" to pBlock, "B" to """{"outbounds":[]}""")),
+        )
+        val proxyMembers = mergedNoBlock["outbounds"]!!.jsonArray[0].jsonObject["outbounds"]!!.jsonArray.map {
+            it.jsonPrimitive.content
+        }
+        assertEquals(listOf("direct"), proxyMembers)
+
+        // 2) experimental.v2ray_api.stats.outbounds remapping.
+        val pV2ray = """
+            {
+              "outbounds": [
+                { "type": "socks", "tag": "nodeA", "server": "1.1.1.1", "server_port": 1080 }
+              ],
+              "experimental": {
+                "v2ray_api": {
+                  "stats": { "enabled": true, "outbounds": ["nodeA"] }
+                }
+              }
+            }
+        """.trimIndent()
+        val mergedV2ray = YamlJsonCodec.parseConfigToJsonObject(
+            ProfileMerger.merge(
+                listOf("S1" to pV2ray, "S2" to """{"outbounds":[{"type":"socks","tag":"nodeB","server":"2.2.2.2","server_port":1080}]}"""),
+                addPrefix = true,
+            ),
+        )
+        val statsOutbounds = mergedV2ray["experimental"]!!.jsonObject["v2ray_api"]!!.jsonObject["stats"]!!
+            .jsonObject["outbounds"]!!.jsonArray.map { it.jsonPrimitive.content }
+        assertEquals(listOf("[S1] nodeA"), statsOutbounds)
+
+        // 3) When fallbackTag == null, dangling references in route.rules/rule_set/dns/ntp/experimental are cleaned.
+        val pAllDropped = """
+            {
+              "outbounds": [
+                { "type": "selector", "tag": "dead-grp", "outbounds": ["missing"] }
+              ],
+              "route": {
+                "final": "dead-grp",
+                "rules": [
+                  { "domain": ["a.com"], "outbound": "dead-grp" },
+                  { "protocol": "dns", "action": "hijack-dns" }
+                ],
+                "rule_set": [
+                  { "type": "remote", "tag": "rs", "url": "https://a.test/rs.srs", "download_detour": "dead-grp" }
+                ]
+              },
+              "dns": {
+                "servers": [{ "type": "udp", "tag": "remote", "server": "1.1.1.1", "detour": "dead-grp" }]
+              },
+              "ntp": { "enabled": true, "server": "time.apple.com", "detour": "dead-grp" },
+              "experimental": {
+                "clash_api": { "external_ui_download_detour": "dead-grp" },
+                "v2ray_api": { "stats": { "outbounds": ["dead-grp"] } }
+              }
+            }
+        """.trimIndent()
+        val mergedDropped = YamlJsonCodec.parseConfigToJsonObject(
+            ProfileMerger.merge(listOf("A" to pAllDropped, "B" to """{"outbounds":[]}""")),
+        )
+        val routeDropped = mergedDropped["route"]!!.jsonObject
+        assertNull(routeDropped["final"])
+        assertEquals(1, routeDropped["rules"]!!.jsonArray.size)
+        assertNull(routeDropped["rule_set"]!!.jsonArray[0].jsonObject["download_detour"])
+        assertNull(mergedDropped["dns"]!!.jsonObject["servers"]!!.jsonArray[0].jsonObject["detour"])
+        assertNull(mergedDropped["ntp"]!!.jsonObject["detour"])
+        assertNull(mergedDropped["experimental"]!!.jsonObject["clash_api"]!!.jsonObject["external_ui_download_detour"])
+        assertTrue(
+            mergedDropped["experimental"]!!.jsonObject["v2ray_api"]!!.jsonObject["stats"]!!
+                .jsonObject["outbounds"]!!.jsonArray.isEmpty(),
+        )
+
+        // 4) Transitive chained secondary built-ins compare against final mapped leaf tags.
+        val pChainBase = """
+            {
+              "outbounds": [
+                { "type": "direct", "tag": "hop2", "bind_interface": "eth0" },
+                { "type": "direct", "tag": "hop1", "detour": "hop2" }
+              ]
+            }
+        """.trimIndent()
+        val pChainSub = """
+            {
+              "outbounds": [
+                { "type": "direct", "tag": "hop2", "bind_interface": "wlan0" },
+                { "type": "direct", "tag": "hop1", "detour": "hop2" },
+                { "type": "socks", "tag": "exit", "server": "9.9.9.9", "server_port": 1080, "detour": "hop1" }
+              ]
+            }
+        """.trimIndent()
+        val mergedChain = YamlJsonCodec.parseConfigToJsonObject(
+            ProfileMerger.merge(listOf("Base" to pChainBase, "Sub" to pChainSub), addPrefix = true),
+        )
+        val chainByTag = mergedChain["outbounds"]!!.jsonArray.associateBy { it.jsonObject["tag"]!!.jsonPrimitive.content }
+        assertEquals("hop1 (2)", chainByTag["[Sub] exit"]!!.jsonObject["detour"]!!.jsonPrimitive.content)
+        assertEquals("hop2 (2)", chainByTag["hop1 (2)"]!!.jsonObject["detour"]!!.jsonPrimitive.content)
+        assertEquals("wlan0", chainByTag["hop2 (2)"]!!.jsonObject["bind_interface"]!!.jsonPrimitive.content)
+    }
 }

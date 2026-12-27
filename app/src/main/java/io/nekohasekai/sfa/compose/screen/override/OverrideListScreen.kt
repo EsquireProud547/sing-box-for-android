@@ -37,6 +37,7 @@ import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
@@ -78,6 +79,7 @@ import io.nekohasekai.sfa.compose.base.UiEvent
 import io.nekohasekai.sfa.compose.base.rememberApplyServiceChangeNotifier
 import io.nekohasekai.sfa.compose.topbar.LocalScaffoldPadding
 import io.nekohasekai.sfa.compose.topbar.OverrideTopBar
+import io.nekohasekai.sfa.constant.ServiceMode
 import io.nekohasekai.sfa.constant.Status
 import io.nekohasekai.sfa.database.OverrideItem
 import io.nekohasekai.sfa.database.OverrideManager
@@ -404,12 +406,12 @@ fun OverrideListScreen(
                                                 val appContext = context.applicationContext
                                                 ServiceTransitions.scope.launch {
                                                     try {
-                                                        val body = HTTPClient().use {
-                                                            it.getWithHeaders(
-                                                                remoteUrl,
-                                                                maxBytes = MAX_OVERRIDE_IMPORT_BYTES,
-                                                            ).body
-                                                        }
+                                                        val body = fetchRemoteOverrideBody(
+                                                            url = remoteUrl,
+                                                            preferProxy = false,
+                                                            allowRootTunProxyFallback = serviceStatus == Status.Started &&
+                                                                Settings.serviceMode == ServiceMode.ROOT_TUN,
+                                                        )
                                                         require(body.isNotBlank()) {
                                                             appContext.getString(R.string.override_import_empty)
                                                         }
@@ -606,6 +608,7 @@ fun OverrideListScreen(
 
     if (showUrlImportDialog) {
         var urlInput by remember { mutableStateOf("") }
+        var useProxy by remember { mutableStateOf(serviceStatus == Status.Started && Settings.serviceMode == ServiceMode.ROOT_TUN) }
         var errorText by remember { mutableStateOf<String?>(null) }
         var isLoading by remember { mutableStateOf(false) }
 
@@ -615,36 +618,53 @@ fun OverrideListScreen(
             },
             title = { Text(stringResource(R.string.override_import_url)) },
             text = {
-                OutlinedTextField(
-                    value = urlInput,
-                    onValueChange = {
-                        urlInput = it
-                        errorText = null
-                    },
-                    label = { Text(stringResource(R.string.override_remote_url)) },
-                    placeholder = { Text(stringResource(R.string.override_url_hint)) },
-                    singleLine = true,
-                    isError = errorText != null,
-                    supportingText = errorText?.let { msg -> { Text(msg) } },
-                    trailingIcon = {
-                        IconButton(
-                            enabled = !isLoading,
-                            onClick = {
-                                val pasted = clipboardText
-                                if (!pasted.isNullOrEmpty()) {
-                                    urlInput = pasted.trim()
-                                    errorText = null
-                                }
-                            },
-                        ) {
-                            Icon(
-                                Icons.Outlined.ContentPaste,
-                                contentDescription = stringResource(R.string.override_paste_code),
-                            )
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = urlInput,
+                        onValueChange = {
+                            urlInput = it
+                            errorText = null
+                        },
+                        label = { Text(stringResource(R.string.override_remote_url)) },
+                        placeholder = { Text(stringResource(R.string.override_url_hint)) },
+                        singleLine = true,
+                        isError = errorText != null,
+                        supportingText = errorText?.let { msg -> { Text(msg) } },
+                        trailingIcon = {
+                            IconButton(
+                                enabled = !isLoading,
+                                onClick = {
+                                    val pasted = clipboardText
+                                    if (!pasted.isNullOrEmpty()) {
+                                        urlInput = pasted.trim()
+                                        errorText = null
+                                    }
+                                },
+                            ) {
+                                Icon(
+                                    Icons.Outlined.ContentPaste,
+                                    contentDescription = stringResource(R.string.override_paste_code),
+                                )
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(enabled = !isLoading) { useProxy = !useProxy },
+                    ) {
+                        Checkbox(
+                            checked = useProxy,
+                            onCheckedChange = if (isLoading) null else { checked -> useProxy = checked },
+                        )
+                        Text(
+                            text = stringResource(R.string.update_via_proxy),
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    }
+                }
             },
             confirmButton = {
                 TextButton(
@@ -663,9 +683,13 @@ fun OverrideListScreen(
                         scope.launch(Dispatchers.IO) {
                             val res = try {
                                 Result.success(
-                                    HTTPClient().use {
-                                        it.getWithHeaders(trimmed, maxBytes = MAX_OVERRIDE_IMPORT_BYTES).body
-                                    },
+                                    fetchRemoteOverrideBody(
+                                        url = trimmed,
+                                        preferProxy = useProxy,
+                                        allowRootTunProxyFallback = !useProxy &&
+                                            serviceStatus == Status.Started &&
+                                            Settings.serviceMode == ServiceMode.ROOT_TUN,
+                                    ),
                                 )
                             } catch (e: CancellationException) {
                                 throw e
@@ -753,5 +777,37 @@ private fun OverrideBadge(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
         )
+    }
+}
+
+private fun fetchRemoteOverrideBody(
+    url: String,
+    preferProxy: Boolean,
+    allowRootTunProxyFallback: Boolean,
+): String {
+    if (preferProxy) {
+        return HTTPClient().use {
+            it.getWithHeaders(url, useProxy = true, maxBytes = MAX_OVERRIDE_IMPORT_BYTES).body
+        }
+    }
+    return try {
+        HTTPClient().use {
+            it.getWithHeaders(url, useProxy = false, maxBytes = MAX_OVERRIDE_IMPORT_BYTES).body
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: IllegalArgumentException) {
+        throw e
+    } catch (directErr: Exception) {
+        if (!allowRootTunProxyFallback) throw directErr
+        try {
+            HTTPClient().use {
+                it.getWithHeaders(url, useProxy = true, maxBytes = MAX_OVERRIDE_IMPORT_BYTES).body
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            throw directErr
+        }
     }
 }

@@ -133,4 +133,16 @@ class JsOverrideEngineTest {
         } catch (_: CancellationException) {
         }
     }
+
+    @Test
+    fun `executeScript catches native Error without crashing caller`() = runBlocking {
+        val crashingRuntime = FakeJsRuntime { _, _ -> throw AssertionError("native quickjs failure") }
+        val res = JsOverrideEngine.executeScript(
+            config = JsonObject(emptyMap()),
+            scriptContent = "function main(c) { return c; }",
+            runtime = crashingRuntime,
+        )
+        assertNull(res.config)
+        assertTrue(res.error!!.contains("native quickjs failure"))
+    }
 }

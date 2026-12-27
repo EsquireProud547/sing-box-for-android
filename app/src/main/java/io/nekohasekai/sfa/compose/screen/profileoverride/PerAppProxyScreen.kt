@@ -1465,6 +1465,19 @@ object PerAppProxyScanner {
                 }
             }
         }.awaitAll()
+        if (Settings.runMode == ServiceMode.ROOT_TUN) {
+            val myPkg = Application.application.packageName
+            val allUserEntries = RootPackageResolver.listAllUserPackagesResult().getOrDefault(emptyList())
+            val primaryMatched = chinaApps.toSet()
+            for (entry in allUserEntries) {
+                if (entry.userId == 0 || entry.packageName == myPkg) continue
+                val skip = skipPrefixList.any { entry.packageName == it || entry.packageName.startsWith("$it.") }
+                if (skip) continue
+                if (entry.packageName in primaryMatched || entry.packageName.matches(chinaAppRegex)) {
+                    chinaApps.add(entry.spec)
+                }
+            }
+        }
         chinaApps.toSet()
     }
 

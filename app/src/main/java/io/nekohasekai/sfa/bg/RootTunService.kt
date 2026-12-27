@@ -217,6 +217,15 @@ class RootTunService : Service() {
                         }
                     }
                     if (transitioned) {
+                        // Promote bound-only recovery to a started foreground service so unbinding UI
+                        // does not destroy RootTunService and let Android kill the app process (which
+                        // would trigger Go's 30s App-UID watchdog and drop connectivity).
+                        runCatching {
+                            ContextCompat.startForegroundService(
+                                this@RootTunService,
+                                Intent(this@RootTunService, RootTunService::class.java),
+                            )
+                        }
                         ensureIdleModeConsumer()
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && Application.powerManager.isDeviceIdleMode) {
                             idleModeUpdates.trySend(true)

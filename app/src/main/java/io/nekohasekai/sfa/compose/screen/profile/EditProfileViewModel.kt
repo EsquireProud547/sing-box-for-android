@@ -303,30 +303,39 @@ class EditProfileViewModel(application: Application) : AndroidViewModel(applicat
                 val content = fetchRes.body
                 checkConfig(content)
 
+                // Re-read latest DB row after network I/O to avoid resurrecting a deleted profile
+                // or overwriting concurrent edits made outside this screen.
+                val latest = ProfileManager.get(profile.id)
+                if (latest == null) {
+                    _uiState.update { it.copy(isUpdating = false) }
+                    return@launch
+                }
+
                 // Check if content changed
-                val file = File(profile.typed.path)
+                val file = File(latest.typed.path)
                 if (!file.exists() || file.readText() != content) {
                     file.writeTextAtomically(content)
-                    if (profile.id == Settings.selectedProfile) {
+                    if (latest.id == Settings.selectedProfile) {
                         selectedProfileUpdated = true
                     }
                 }
 
                 fetchRes.userInfo?.let { info ->
-                    profile.typed.subscriptionUpload = info.upload
-                    profile.typed.subscriptionDownload = info.download
-                    profile.typed.subscriptionTotal = info.total
-                    profile.typed.subscriptionExpire = info.expire
+                    latest.typed.subscriptionUpload = info.upload
+                    latest.typed.subscriptionDownload = info.download
+                    latest.typed.subscriptionTotal = info.total
+                    latest.typed.subscriptionExpire = info.expire
                 }
 
                 // Update last updated time
-                profile.typed.lastUpdated = Date()
-                ProfileManager.update(profile)
+                latest.typed.lastUpdated = Date()
+                ProfileManager.update(latest)
 
-                // Update UI state with success indicator
+                // Update UI state with success indicator while preserving unsaved form fields
                 _uiState.update {
                     it.copy(
-                        lastUpdated = profile.typed.lastUpdated,
+                        profile = latest,
+                        lastUpdated = latest.typed.lastUpdated,
                         isUpdating = false,
                         showUpdateSuccess = true,
                     )

@@ -110,7 +110,7 @@ class HTTPClient : Closeable {
                 return "127.0.0.1" to explicitPort
             }
             if (Settings.serviceMode == ServiceMode.VPN) {
-                VPNService.activeHttpProxy?.let { (host, port) ->
+                (VPNService.activeHttpProxy ?: BoxService.activeVpnLocalHttpProxy)?.let { (host, port) ->
                     if (host.isNotBlank() && port in 1..65535) {
                         return host to port
                     }

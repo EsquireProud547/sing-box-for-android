@@ -196,7 +196,6 @@ object Settings {
     var dialerTcpKeepAliveMode by dataStore.string(SettingsKey.DIALER_TCP_KEEP_ALIVE_MODE) { "" }
 
     fun resetNetworkTuning() {
-        tunStack = ""
         tunUdpMapping = ""
         tunUdpFiltering = ""
         tunUdpTimeout = ""

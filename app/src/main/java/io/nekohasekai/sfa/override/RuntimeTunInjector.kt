@@ -176,6 +176,7 @@ object RuntimeTunInjector {
         "network_strategy",
         "network_type",
         "fallback_network_type",
+        "fallback_delay",
         "domain_resolver",
         "domain_strategy",
         "tcp_fragment",
@@ -927,7 +928,13 @@ object RuntimeTunInjector {
             if (obj.keys.any { it in NON_BYPASSABLE_RULE_KEYS }) {
                 return@map elem
             }
-            val outbound = extractOutboundRefTag(obj["outbound"])
+            // Only convert plain tag references (or tag-only objects) to kernel bypass:
+            // sing-box 1.15 parameterized OutboundReference objects carry extra per-rule fields
+            // that would be silently lost if bypassed in the kernel.
+            val outboundElem = obj["outbound"]
+            val isPlainOutboundRef = outboundElem is JsonPrimitive ||
+                (outboundElem is JsonObject && outboundElem.keys.size == 1 && outboundElem.containsKey("tag"))
+            val outbound = if (isPlainOutboundRef) extractOutboundRefTag(outboundElem) else null
             if (outbound != null && outbound in effectiveDirectTags) {
                 changed = true
                 val map = LinkedHashMap<String, JsonElement>(obj)

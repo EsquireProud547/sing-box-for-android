@@ -634,16 +634,18 @@ fun ProfileOverrideScreen(
                                 onClick = {
                                     showShizukuDialog = false
                                     perAppProxyEnabled = true
-                                    scope.launch(Dispatchers.IO) {
+                                    val shouldScanManaged = managedModeEnabled
+                                    ServiceTransitions.scope.launch {
                                         Settings.perAppProxyEnabled = true
-                                        if (!managedModeEnabled) {
+                                        if (shouldScanManaged) {
+                                            withContext(Dispatchers.Main) {
+                                                scanAndSaveManagedList(shouldNotify = true)
+                                            }
+                                        } else {
                                             withContext(Dispatchers.Main) {
                                                 notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload)
                                             }
                                         }
-                                    }
-                                    if (managedModeEnabled) {
-                                        scanAndSaveManagedList(shouldNotify = true)
                                     }
                                 },
                             ) {

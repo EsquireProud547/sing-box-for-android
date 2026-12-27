@@ -117,13 +117,13 @@ object ProfileMerger {
                 baseTagRenameMap.putAll(profileTagMap)
             } else {
                 // Preserve any secondary profile custom built-in outbound (e.g. "direct-v4")
-                // transitively referenced via detour, http_client.detour, or realm.http_client.detour
-                // by a kept secondary proxy node (or another preserved built-in) so detours never dangle.
+                // Phase 1: BFS over reachable secondary built-ins to collect the full transitive closure
+                // before deduplicating, so chained built-ins (A -> B) compare against final mapped tags.
                 val pendingRefs = ArrayDeque<JsonObject>(profilePendingNodes.size)
                 for ((_, ob) in profilePendingNodes) {
                     pendingRefs.addLast(ob)
                 }
-                val copiedBuiltIns = mutableListOf<Pair<JsonObject, LinkedHashMap<String, JsonElement>>>()
+                val reachableBuiltInTags = mutableListOf<String>()
                 val visitedBuiltIns = HashSet<String>()
                 while (pendingRefs.isNotEmpty()) {
                     val ob = pendingRefs.removeFirst()
@@ -135,30 +135,38 @@ object ProfileMerger {
                     for (detourTag in referencedTags) {
                         if (detourTag in profileTagMap || !visitedBuiltIns.add(detourTag)) continue
                         val secondaryBuiltIn = profileBuiltInByTag[detourTag] ?: continue
-                        if (detourTag in builtInTags) {
-                            val existingBuiltIn = (baseBuiltInOutbounds + extraBuiltInOutbounds)
-                                .firstOrNull { (it["tag"] as? JsonPrimitive)?.contentOrNull == detourTag }
-                            val (remappedSecondary, _) = remapDetourInObject(secondaryBuiltIn, profileTagMap, listOf("http_client"))
-                            if (existingBuiltIn != null &&
-                                canonicalWithoutTag(existingBuiltIn) == canonicalWithoutTag(remappedSecondary)
-                            ) {
-                                continue
-                            }
-                        }
-                        var mappedTag = detourTag
-                        if (mappedTag in usedTags) {
-                            var idx = 2
-                            while ("$mappedTag ($idx)" in usedTags) idx++
-                            mappedTag = "$mappedTag ($idx)"
-                        }
-                        usedTags.add(mappedTag)
-                        builtInTags.add(mappedTag)
-                        profileTagMap[detourTag] = mappedTag
-                        val updatedBuiltIn = LinkedHashMap<String, JsonElement>(secondaryBuiltIn)
-                        updatedBuiltIn["tag"] = JsonPrimitive(mappedTag)
-                        copiedBuiltIns.add(secondaryBuiltIn to updatedBuiltIn)
+                        reachableBuiltInTags.add(detourTag)
                         pendingRefs.addLast(secondaryBuiltIn)
                     }
+                }
+                // Phase 2: Resolve leaves first (reverse BFS order) so transitive detours already have
+                // their final target tags in profileTagMap when comparing canonical configs for dedup.
+                val copiedBuiltIns = mutableListOf<Pair<JsonObject, LinkedHashMap<String, JsonElement>>>()
+                for (detourTag in reachableBuiltInTags.asReversed()) {
+                    val secondaryBuiltIn = profileBuiltInByTag[detourTag] ?: continue
+                    if (detourTag in builtInTags) {
+                        val existingBuiltIn = (baseBuiltInOutbounds + extraBuiltInOutbounds)
+                            .firstOrNull { (it["tag"] as? JsonPrimitive)?.contentOrNull == detourTag }
+                        val (remappedSecondary, _) = remapDetourInObject(secondaryBuiltIn, profileTagMap, listOf("http_client"))
+                        if (existingBuiltIn != null &&
+                            canonicalWithoutTag(existingBuiltIn) == canonicalWithoutTag(remappedSecondary)
+                        ) {
+                            profileTagMap[detourTag] = detourTag
+                            continue
+                        }
+                    }
+                    var mappedTag = detourTag
+                    if (mappedTag in usedTags) {
+                        var idx = 2
+                        while ("$mappedTag ($idx)" in usedTags) idx++
+                        mappedTag = "$mappedTag ($idx)"
+                    }
+                    usedTags.add(mappedTag)
+                    builtInTags.add(mappedTag)
+                    profileTagMap[detourTag] = mappedTag
+                    val updatedBuiltIn = LinkedHashMap<String, JsonElement>(secondaryBuiltIn)
+                    updatedBuiltIn["tag"] = JsonPrimitive(mappedTag)
+                    copiedBuiltIns.add(secondaryBuiltIn to updatedBuiltIn)
                 }
                 // Remap built-in detours after the full transitive closure populates profileTagMap.
                 for ((secondaryBuiltIn, updatedBuiltIn) in copiedBuiltIns) {
@@ -264,10 +272,17 @@ object ProfileMerger {
         mergedOutbounds.addAll(extraBuiltInOutbounds)
         mergedOutbounds.addAll(collectedProxyOutbounds)
 
+        // Exclude "block" outbounds when falling back an empty group/selector to built-ins so
+        // traffic is never silently blackholed.
+        val nonBlockBuiltInTags = (baseBuiltInOutbounds + extraBuiltInOutbounds)
+            .filter { ((it["type"] as? JsonPrimitive)?.contentOrNull) != "block" }
+            .mapNotNull { (it["tag"] as? JsonPrimitive)?.contentOrNull }
+            .distinct()
+
         // Rebuild base group outbounds (selector / urltest) with merged node tags
         val droppedGroupTags = HashSet<String>()
         if (existingGroups.isEmpty()) {
-            val selectorMembers = if (keptNodeTags.isNotEmpty()) keptNodeTags else builtInTags.toList()
+            val selectorMembers = if (keptNodeTags.isNotEmpty()) keptNodeTags else nonBlockBuiltInTags
             if (selectorMembers.isNotEmpty()) {
                 var selectorTag = "proxy"
                 if (selectorTag in usedTags) {
@@ -308,7 +323,7 @@ object ProfileMerger {
                 }
                 val dedupedElems = dedupeOutboundRefs(combinedElems)
                 val finalElems = if (dedupedElems.isEmpty()) {
-                    builtInTags.map { JsonPrimitive(it) }
+                    nonBlockBuiltInTags.map { JsonPrimitive(it) }
                 } else {
                     dedupedElems
                 }
@@ -381,7 +396,7 @@ object ProfileMerger {
                 base["outbounds"] = JsonArray(remappedOutbounds)
                 remapBaseReferences(base, droppedRemap, remapOutboundsHttpClient = false)
             } else {
-                cleanupDroppedGroupFinal(base, droppedGroupTags, null)
+                cleanupDroppedGroupReferences(base, droppedGroupTags)
             }
         }
         return YamlJsonCodec.prettyJson(JsonObject(base))
@@ -527,14 +542,42 @@ object ProfileMerger {
             }
         }
         val expElem = base["experimental"] as? JsonObject
-        val clashApi = expElem?.get("clash_api") as? JsonObject
-        if (expElem != null && clashApi != null) {
-            val remappedUiDetour = remapOutboundRef(clashApi["external_ui_download_detour"], renameMap)
-            if (remappedUiDetour != null) {
-                val clashMap = LinkedHashMap<String, JsonElement>(clashApi)
-                clashMap["external_ui_download_detour"] = remappedUiDetour
-                val expMap = LinkedHashMap<String, JsonElement>(expElem)
-                expMap["clash_api"] = JsonObject(clashMap)
+        if (expElem != null) {
+            var expMap: LinkedHashMap<String, JsonElement>? = null
+            val clashApi = expElem["clash_api"] as? JsonObject
+            if (clashApi != null) {
+                val remappedUiDetour = remapOutboundRef(clashApi["external_ui_download_detour"], renameMap)
+                if (remappedUiDetour != null) {
+                    val clashMap = LinkedHashMap<String, JsonElement>(clashApi)
+                    clashMap["external_ui_download_detour"] = remappedUiDetour
+                    expMap = LinkedHashMap(expElem)
+                    expMap["clash_api"] = JsonObject(clashMap)
+                }
+            }
+            val v2rayApi = (expMap?.get("v2ray_api") ?: expElem["v2ray_api"]) as? JsonObject
+            val stats = v2rayApi?.get("stats") as? JsonObject
+            val statsOutbounds = stats?.get("outbounds") as? JsonArray
+            if (v2rayApi != null && stats != null && statsOutbounds != null) {
+                var statsChanged = false
+                val updatedStatsOutbounds = statsOutbounds.map { elem ->
+                    val remapped = remapOutboundRef(elem, renameMap)
+                    if (remapped != null) {
+                        statsChanged = true
+                        remapped
+                    } else {
+                        elem
+                    }
+                }
+                if (statsChanged) {
+                    val statsMap = LinkedHashMap<String, JsonElement>(stats)
+                    statsMap["outbounds"] = JsonArray(updatedStatsOutbounds)
+                    val v2rayMap = LinkedHashMap<String, JsonElement>(v2rayApi)
+                    v2rayMap["stats"] = JsonObject(statsMap)
+                    if (expMap == null) expMap = LinkedHashMap(expElem)
+                    expMap["v2ray_api"] = JsonObject(v2rayMap)
+                }
+            }
+            if (expMap != null) {
                 base["experimental"] = JsonObject(expMap)
             }
         }
@@ -845,21 +888,153 @@ object ProfileMerger {
         return if (map != null) JsonObject(map) to true else obj to false
     }
 
-    private fun cleanupDroppedGroupFinal(
+    private fun cleanupDroppedGroupReferences(
         base: LinkedHashMap<String, JsonElement>,
         droppedGroupTags: Set<String>,
-        fallbackTag: String?,
     ) {
-        val routeElem = base["route"] as? JsonObject ?: return
-        val finalTag = extractOutboundRefTag(routeElem["final"]) ?: return
-        if (finalTag !in droppedGroupTags) return
-        val routeMap = LinkedHashMap<String, JsonElement>(routeElem)
-        if (fallbackTag != null) {
-            routeMap["final"] = JsonPrimitive(fallbackTag)
-        } else {
-            routeMap.remove("final")
+        val routeElem = base["route"] as? JsonObject
+        if (routeElem != null) {
+            val routeMap = LinkedHashMap<String, JsonElement>(routeElem)
+            var routeChanged = false
+            val finalTag = extractOutboundRefTag(routeMap["final"])
+            if (finalTag != null && finalTag in droppedGroupTags) {
+                routeMap.remove("final")
+                routeChanged = true
+            }
+            val rules = routeMap["rules"] as? JsonArray
+            if (rules != null) {
+                val (cleanedRules, rulesChanged) = removeDroppedGroupRules(rules, droppedGroupTags)
+                if (rulesChanged) {
+                    routeMap["rules"] = cleanedRules
+                    routeChanged = true
+                }
+            }
+            val ruleSets = routeMap["rule_set"] as? JsonArray
+            if (ruleSets != null) {
+                var rsChanged = false
+                val cleanedRs = ruleSets.map { elem ->
+                    val obj = elem as? JsonObject ?: return@map elem
+                    var map: LinkedHashMap<String, JsonElement>? = null
+                    val detour = extractOutboundRefTag(obj["download_detour"])
+                    if (detour != null && detour in droppedGroupTags) {
+                        map = LinkedHashMap(obj)
+                        map.remove("download_detour")
+                    }
+                    val hc = (map ?: obj)["http_client"] as? JsonObject
+                    val hcDetour = extractOutboundRefTag(hc?.get("detour"))
+                    if (hc != null && hcDetour != null && hcDetour in droppedGroupTags) {
+                        val hcMap = LinkedHashMap<String, JsonElement>(hc)
+                        hcMap.remove("detour")
+                        if (map == null) map = LinkedHashMap(obj)
+                        map["http_client"] = JsonObject(hcMap)
+                    }
+                    if (map != null) {
+                        rsChanged = true
+                        JsonObject(map)
+                    } else {
+                        elem
+                    }
+                }
+                if (rsChanged) {
+                    routeMap["rule_set"] = JsonArray(cleanedRs)
+                    routeChanged = true
+                }
+            }
+            for (geoKey in listOf("geoip", "geosite")) {
+                val geoObj = routeMap[geoKey] as? JsonObject ?: continue
+                val detour = extractOutboundRefTag(geoObj["download_detour"])
+                if (detour != null && detour in droppedGroupTags) {
+                    val geoMap = LinkedHashMap<String, JsonElement>(geoObj)
+                    geoMap.remove("download_detour")
+                    routeMap[geoKey] = JsonObject(geoMap)
+                    routeChanged = true
+                }
+            }
+            if (routeChanged) {
+                base["route"] = JsonObject(routeMap)
+            }
         }
-        base["route"] = JsonObject(routeMap)
+        val dnsElem = base["dns"] as? JsonObject
+        val dnsServers = dnsElem?.get("servers") as? JsonArray
+        if (dnsElem != null && dnsServers != null) {
+            var dnsChanged = false
+            val cleanedServers = dnsServers.map { elem ->
+                val obj = elem as? JsonObject ?: return@map elem
+                val detour = extractOutboundRefTag(obj["detour"])
+                if (detour != null && detour in droppedGroupTags) {
+                    dnsChanged = true
+                    JsonObject(LinkedHashMap<String, JsonElement>(obj).apply { remove("detour") })
+                } else {
+                    elem
+                }
+            }
+            if (dnsChanged) {
+                base["dns"] = JsonObject(LinkedHashMap<String, JsonElement>(dnsElem).apply { put("servers", JsonArray(cleanedServers)) })
+            }
+        }
+        val ntpElem = base["ntp"] as? JsonObject
+        val ntpDetour = extractOutboundRefTag(ntpElem?.get("detour"))
+        if (ntpElem != null && ntpDetour != null && ntpDetour in droppedGroupTags) {
+            base["ntp"] = JsonObject(LinkedHashMap<String, JsonElement>(ntpElem).apply { remove("detour") })
+        }
+        val expElem = base["experimental"] as? JsonObject
+        if (expElem != null) {
+            var expMap: LinkedHashMap<String, JsonElement>? = null
+            val clashApi = expElem["clash_api"] as? JsonObject
+            val uiDetour = extractOutboundRefTag(clashApi?.get("external_ui_download_detour"))
+            if (clashApi != null && uiDetour != null && uiDetour in droppedGroupTags) {
+                expMap = LinkedHashMap(expElem)
+                expMap["clash_api"] = JsonObject(LinkedHashMap<String, JsonElement>(clashApi).apply { remove("external_ui_download_detour") })
+            }
+            val v2rayApi = (expMap?.get("v2ray_api") ?: expElem["v2ray_api"]) as? JsonObject
+            val stats = v2rayApi?.get("stats") as? JsonObject
+            val statsOutbounds = stats?.get("outbounds") as? JsonArray
+            if (v2rayApi != null && stats != null && statsOutbounds != null) {
+                val filtered = statsOutbounds.filter { extractOutboundRefTag(it) !in droppedGroupTags }
+                if (filtered.size != statsOutbounds.size) {
+                    val statsMap = LinkedHashMap<String, JsonElement>(stats).apply { put("outbounds", JsonArray(filtered)) }
+                    val v2rayMap = LinkedHashMap<String, JsonElement>(v2rayApi).apply { put("stats", JsonObject(statsMap)) }
+                    if (expMap == null) expMap = LinkedHashMap(expElem)
+                    expMap["v2ray_api"] = JsonObject(v2rayMap)
+                }
+            }
+            if (expMap != null) {
+                base["experimental"] = JsonObject(expMap)
+            }
+        }
+    }
+
+    private fun removeDroppedGroupRules(
+        rules: JsonArray,
+        droppedGroupTags: Set<String>,
+    ): Pair<JsonArray, Boolean> {
+        var changed = false
+        val kept = mutableListOf<JsonElement>()
+        for (elem in rules) {
+            val obj = elem as? JsonObject
+            if (obj == null) {
+                kept.add(elem)
+                continue
+            }
+            val outboundTag = extractOutboundRefTag(obj["outbound"])
+            if (outboundTag != null && outboundTag in droppedGroupTags) {
+                changed = true
+                continue
+            }
+            val nested = obj["rules"] as? JsonArray
+            if (nested != null) {
+                val (cleanedNested, nestedChanged) = removeDroppedGroupRules(nested, droppedGroupTags)
+                if (nestedChanged) {
+                    changed = true
+                    val map = LinkedHashMap<String, JsonElement>(obj)
+                    map["rules"] = cleanedNested
+                    kept.add(JsonObject(map))
+                    continue
+                }
+            }
+            kept.add(elem)
+        }
+        return JsonArray(kept) to changed
     }
 
     private fun remapDetourInArray(

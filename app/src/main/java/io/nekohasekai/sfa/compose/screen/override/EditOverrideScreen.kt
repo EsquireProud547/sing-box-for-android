@@ -175,6 +175,11 @@ fun EditOverrideScreen(
         }
         profiles = loadedProfiles
         existingItem = loadedItem
+        if (effectiveOverrideId > 0 && loadedItem == null) {
+            Toast.makeText(context, R.string.error_title, Toast.LENGTH_SHORT).show()
+            navController.navigateUp()
+            return@LaunchedEffect
+        }
         if (!editorState.initialized) {
             if (loadedItem != null) {
                 name = loadedItem.name
@@ -218,13 +223,21 @@ fun EditOverrideScreen(
 
     fun saveOverride() {
         if (isSaving || !initialized || (overrideId > 0 && existingItem == null)) return
+        val targetRemoteUrl = remoteUrl.trim()
+        if (
+            targetRemoteUrl.isNotEmpty() &&
+            !targetRemoteUrl.startsWith("http://", ignoreCase = true) &&
+            !targetRemoteUrl.startsWith("https://", ignoreCase = true)
+        ) {
+            Toast.makeText(context, R.string.override_invalid_url, Toast.LENGTH_SHORT).show()
+            return
+        }
         isSaving = true
         val code = currentCodeText()
         val existingId = existingItem?.id ?: editorState.savedOverrideId
         val resolvedName = name.ifBlank { "Override (${type.uppercase()})" }
         val targetType = type
         val targetScopeId = scopeProfileId
-        val targetRemoteUrl = remoteUrl.trim()
         val appContext = context.applicationContext
         ServiceTransitions.scope.launch {
             var createdId: Long? = null
@@ -301,8 +314,13 @@ fun EditOverrideScreen(
                     scriptOptionsJson = testScriptOptions,
                 )
                 val resolvedUids = if (Settings.runMode == ServiceMode.ROOT_TUN && Settings.perAppProxyEnabled) {
-                    runCatching { RootPackageResolver.resolveUids(Settings.getEffectivePerAppProxyList()) }
-                        .getOrDefault(emptyList())
+                    try {
+                        RootPackageResolver.resolveUids(Settings.getEffectivePerAppProxyList())
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        emptyList()
+                    }
                 } else {
                     emptyList()
                 }
@@ -449,6 +467,15 @@ fun EditOverrideScreen(
                         value = name,
                         onValueChange = { name = it },
                         label = { Text(stringResource(R.string.override_name)) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+
+                    OutlinedTextField(
+                        value = remoteUrl,
+                        onValueChange = { remoteUrl = it },
+                        label = { Text(stringResource(R.string.override_remote_url)) },
+                        placeholder = { Text(stringResource(R.string.override_url_hint)) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )

@@ -99,4 +99,18 @@ class YamlJsonCodecTest {
         val value = YamlJsonCodec.jsonElementToAny(obj["big"]!!)
         assertEquals(BigInteger("922337203685477580712345"), value)
     }
+
+    @Test
+    fun `non-finite YAML floats serialize cleanly without JsonEncodingException`() {
+        val obj = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            pos_inf: .inf
+            neg_inf: -.inf
+            not_num: .nan
+            """.trimIndent(),
+        )
+        val json = YamlJsonCodec.compactJson(obj)
+        assertTrue(json.contains("Infinity"))
+        assertTrue(json.contains("NaN"))
+    }
 }

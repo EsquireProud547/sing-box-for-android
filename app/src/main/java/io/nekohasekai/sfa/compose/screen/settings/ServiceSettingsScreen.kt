@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.ClickableText
@@ -269,10 +270,10 @@ fun ServiceSettingsScreen(
     fun switchRunMode(targetMode: String) {
         if (runMode == targetMode || !ServiceTransitions.tryBeginModeSwitch()) return
         val appContext = context.applicationContext
-        val wasRunning = serviceStatus == Status.Started || serviceStatus == Status.Starting
         // Run on the Application-lived ServiceTransitions.scope so navigating away from Settings
         // mid-switch cannot cancel the transition after stopping the old service.
         ServiceTransitions.scope.launch {
+            var modeSwitchEnded = false
             try {
                 try {
                     if (targetMode == ServiceMode.ROOT_TUN) {
@@ -294,6 +295,11 @@ fun ServiceSettingsScreen(
                         Toast.makeText(appContext, message, Toast.LENGTH_LONG).show()
                     }
                     return@launch
+                }
+                // Re-sample running state AFTER the potentially 12s root consent check so a manual
+                // start/stop during the prompt is not overridden by a stale snapshot.
+                val wasRunning = withContext(Dispatchers.Main) {
+                    serviceStatus == Status.Started || serviceStatus == Status.Starting
                 }
                 // Synchronously stop the old mode (root daemon + iptables cleanup + libbox CommandServer)
                 // and await its completion before starting the target mode.
@@ -325,6 +331,10 @@ fun ServiceSettingsScreen(
                 }
                 Settings.runMode = targetMode
                 Settings.rebuildServiceMode()
+                // Clear isSwitchingMode BEFORE triggering restart so MainActivity.startService0()
+                // and BoxService.start() do not see isSwitchingMode == true and drop the restart.
+                ServiceTransitions.endModeSwitch()
+                modeSwitchEnded = true
                 withContext(Dispatchers.Main) {
                     if (targetMode != ServiceMode.ROOT_TUN && bootScriptRemoved) {
                         rootBootScript = false
@@ -341,7 +351,9 @@ fun ServiceSettingsScreen(
                     }
                 }
             } finally {
-                ServiceTransitions.endModeSwitch()
+                if (!modeSwitchEnded) {
+                    ServiceTransitions.endModeSwitch()
+                }
             }
         }
     }
@@ -1500,7 +1512,12 @@ fun ServiceSettingsScreen(
                     onClick = {
                         val incSet = parseCommaOrLineTokens(includeInput).toSet()
                         val excSet = parseCommaOrLineTokens(excludeInput).toSet()
-                        val invalidIfaces = (incSet + excSet).filterNot { RuntimeTunInjector.isValidInterfaceName(it) }
+                        val activeSet = when (selectedMode) {
+                            RuntimeTunParams.IFACE_FILTER_INCLUDE -> incSet
+                            RuntimeTunParams.IFACE_FILTER_EXCLUDE -> excSet
+                            else -> emptySet()
+                        }
+                        val invalidIfaces = activeSet.filterNot { RuntimeTunInjector.isValidInterfaceName(it) }
                         if (invalidIfaces.isNotEmpty()) {
                             Toast.makeText(context, R.string.tun_interface_name_invalid, Toast.LENGTH_SHORT).show()
                             return@TextButton
@@ -1512,14 +1529,16 @@ fun ServiceSettingsScreen(
                                 RuntimeTunParams.IFACE_FILTER_ALL
                             else -> selectedMode
                         }
+                        val sanitizedInc = incSet.filter { RuntimeTunInjector.isValidInterfaceName(it) }.toSet()
+                        val sanitizedExc = excSet.filter { RuntimeTunInjector.isValidInterfaceName(it) }.toSet()
                         tunInterfaceFilterMode = effectiveMode
-                        tunSharedInterfaces = incSet.sorted().joinToString(", ")
-                        tunExcludeInterfaces = excSet.sorted().joinToString(", ")
+                        tunSharedInterfaces = sanitizedInc.sorted().joinToString(", ")
+                        tunExcludeInterfaces = sanitizedExc.sorted().joinToString(", ")
                         showInterfaceFilterDialog = false
                         ServiceTransitions.scope.launch {
                             Settings.tunInterfaceFilterMode = effectiveMode
-                            Settings.tunSharedInterfaces = incSet
-                            Settings.tunExcludeInterfaces = excSet
+                            Settings.tunSharedInterfaces = sanitizedInc
+                            Settings.tunExcludeInterfaces = sanitizedExc
                             withContext(Dispatchers.Main) { notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload) }
                         }
                     },
@@ -1630,19 +1649,25 @@ fun ServiceSettingsScreen(
                             },
                         )
                         if (preview.compiledJson.isNotBlank()) {
+                            val previewChunks = remember(preview.compiledJson) {
+                                preview.compiledJson.lineSequence().chunked(40).map { it.joinToString("\n") }.toList()
+                            }
                             Spacer(modifier = Modifier.height(8.dp))
                             HorizontalDivider()
                             Spacer(modifier = Modifier.height(8.dp))
                             SelectionContainer(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .weight(1f, fill = false)
-                                    .verticalScroll(rememberScrollState()),
+                                    .weight(1f, fill = false),
                             ) {
-                                Text(
-                                    text = preview.compiledJson,
-                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                                )
+                                LazyColumn(modifier = Modifier.fillMaxWidth()) {
+                                    items(previewChunks.size) { index ->
+                                        Text(
+                                            text = previewChunks[index],
+                                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -1654,8 +1679,19 @@ fun ServiceSettingsScreen(
                     if (!effectiveConfigLoading && compiledJson.isNotBlank()) {
                         TextButton(
                             onClick = {
-                                clipboardText = compiledJson
-                                Toast.makeText(context, R.string.copied_to_clipboard, Toast.LENGTH_SHORT).show()
+                                val copied = runCatching {
+                                    // Guard Android's ~1 MB Binder transaction limit on clipboard IPC.
+                                    if (compiledJson.length > 262_144) {
+                                        clipboardText = compiledJson.take(262_144)
+                                    } else {
+                                        clipboardText = compiledJson
+                                    }
+                                }.isSuccess
+                                if (copied) {
+                                    Toast.makeText(context, R.string.copied_to_clipboard, Toast.LENGTH_SHORT).show()
+                                } else {
+                                    Toast.makeText(context, R.string.error_title, Toast.LENGTH_SHORT).show()
+                                }
                             },
                         ) {
                             Text(stringResource(R.string.per_app_proxy_action_copy))

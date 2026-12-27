@@ -854,9 +854,11 @@ object RootDaemonController {
 
             $tableLoops
             $ruleIndexLoops
+            flush_pref1_tables ""
             i=0
             while [ "${'$'}i" -lt 32 ] && ip rule del pref 1 >/dev/null 2>&1; do i=${'$'}((i + 1)); done
             [ "${'$'}i" -ge 32 ] && clean_rc=1
+            flush_pref1_tables -6
             i=0
             while [ "${'$'}i" -lt 32 ] && ip -6 rule del pref 1 >/dev/null 2>&1; do i=${'$'}((i + 1)); done
             [ "${'$'}i" -ge 32 ] && clean_rc=1
@@ -871,17 +873,102 @@ object RootDaemonController {
             IP6T=/system/bin/ip6tables
             [ -x "${'$'}IP6T" ] || IP6T=${'$'}(command -v ip6tables 2>/dev/null || echo ip6tables)
 
+            ipt_exec() {
+              b="${'$'}1"; shift
+              out=${'$'}("${'$'}b" -w 2 "${'$'}@" 2>&1)
+              rc=${'$'}?
+              if [ "${'$'}rc" -ne 0 ] && [ "${'$'}rc" -ne 4 ]; then
+                case "${'$'}out" in
+                  *"Bad argument"*|*"unknown option"*|*"unrecognized option"*|*"invalid option"*)
+                    out=${'$'}("${'$'}b" -w "${'$'}@" 2>&1)
+                    rc=${'$'}?
+                    if [ "${'$'}rc" -ne 0 ] && [ "${'$'}rc" -ne 4 ]; then
+                      case "${'$'}out" in
+                        *"Bad argument"*|*"unknown option"*|*"unrecognized option"*|*"invalid option"*)
+                          out=${'$'}("${'$'}b" "${'$'}@" 2>&1)
+                          rc=${'$'}?
+                          ;;
+                      esac
+                    fi
+                    ;;
+                esac
+              fi
+              [ -n "${'$'}out" ] && printf '%s\n' "${'$'}out"
+              return "${'$'}rc"
+            }
+
+            restore_apply() {
+              rb="${'$'}1"; tbl_arg="${'$'}2"; rules_arg="${'$'}3"
+              command -v "${'$'}rb" >/dev/null 2>&1 || return 1
+              rout=${'$'}(printf '*%s\n%s\nCOMMIT\n' "${'$'}tbl_arg" "${'$'}rules_arg" | "${'$'}rb" --noflush -w 2 2>&1)
+              rrc=${'$'}?
+              if [ "${'$'}rrc" -ne 0 ] && [ "${'$'}rrc" -ne 4 ]; then
+                case "${'$'}rout" in
+                  *"Bad argument"*|*"unknown option"*|*"unrecognized option"*|*"invalid option"*|*"Can't open 2"*)
+                    rout=${'$'}(printf '*%s\n%s\nCOMMIT\n' "${'$'}tbl_arg" "${'$'}rules_arg" | "${'$'}rb" --noflush -w 2>&1)
+                    rrc=${'$'}?
+                    if [ "${'$'}rrc" -ne 0 ] && [ "${'$'}rrc" -ne 4 ]; then
+                      case "${'$'}rout" in
+                        *"Bad argument"*|*"unknown option"*|*"unrecognized option"*|*"invalid option"*)
+                          printf '*%s\n%s\nCOMMIT\n' "${'$'}tbl_arg" "${'$'}rules_arg" | "${'$'}rb" --noflush >/dev/null 2>&1
+                          rrc=${'$'}?
+                          ;;
+                      esac
+                    fi
+                    ;;
+                esac
+              fi
+              return "${'$'}rrc"
+            }
+
+            flush_pref1_tables() {
+              fam="${'$'}1"
+              if [ -n "${'$'}fam" ]; then
+                rule_out=${'$'}(ip "${'$'}fam" rule show 2>/dev/null || true)
+              else
+                rule_out=${'$'}(ip rule show 2>/dev/null || true)
+              fi
+              while IFS= read -r line; do
+                case "${'$'}line" in
+                  1:*)
+                    prev=""
+                    set -f
+                    set -- ${'$'}line
+                    set +f
+                    for tok in "${'$'}@"; do
+                      if [ "${'$'}prev" = "lookup" ]; then
+                        case "${'$'}tok" in
+                          ""|*[!0-9]*) ;;
+                          0|253|254|255) ;;
+                          *)
+                            if [ -n "${'$'}fam" ]; then
+                              ip "${'$'}fam" route flush table "${'$'}tok" >/dev/null 2>&1 || true
+                            else
+                              ip route flush table "${'$'}tok" >/dev/null 2>&1 || true
+                            fi
+                            ;;
+                        esac
+                      fi
+                      prev="${'$'}tok"
+                    done
+                    ;;
+                esac
+              done <<EOF
+${'$'}rule_out
+EOF
+            }
+
             clean_chain() {
               bin="${'$'}1"; tbl="${'$'}2"; hk="${'$'}3"; ch="${'$'}4"
               command -v "${'$'}bin" >/dev/null 2>&1 || return 0
-              check_out=${'$'}("${'$'}bin" -w 2 -t "${'$'}tbl" -S "${'$'}ch" 2>&1)
+              check_out=${'$'}(ipt_exec "${'$'}bin" -t "${'$'}tbl" -S "${'$'}ch")
               check_rc=${'$'}?
               if [ "${'$'}check_rc" -eq 4 ]; then
                 clean_rc=1
                 return 0
               elif [ "${'$'}check_rc" -ne 0 ]; then
                 case "${'$'}check_out" in
-                  *"No chain/target/match"*|*"does not exist"*)
+                  *"No chain/target/match"*|*"does not exist"*|*"can't initialize"*|*"Table does not exist"*)
                     return 0
                     ;;
                 esac
@@ -889,7 +976,7 @@ object RootDaemonController {
               for proto in udp tcp; do
                 i=0
                 while [ "${'$'}i" -lt 32 ]; do
-                  "${'$'}bin" -w 2 -t "${'$'}tbl" -D "${'$'}hk" -p "${'$'}proto" --dport 53 -j "${'$'}ch" >/dev/null 2>&1
+                  ipt_exec "${'$'}bin" -t "${'$'}tbl" -D "${'$'}hk" -p "${'$'}proto" --dport 53 -j "${'$'}ch" >/dev/null
                   rc=${'$'}?
                   if [ "${'$'}rc" -eq 0 ]; then
                     i=${'$'}((i + 1))
@@ -904,7 +991,7 @@ object RootDaemonController {
               done
               i=0
               while [ "${'$'}i" -lt 32 ]; do
-                "${'$'}bin" -w 2 -t "${'$'}tbl" -D "${'$'}hk" -j "${'$'}ch" >/dev/null 2>&1
+                ipt_exec "${'$'}bin" -t "${'$'}tbl" -D "${'$'}hk" -j "${'$'}ch" >/dev/null
                 rc=${'$'}?
                 if [ "${'$'}rc" -eq 0 ]; then
                   i=${'$'}((i + 1))
@@ -916,7 +1003,7 @@ object RootDaemonController {
                 fi
               done
               [ "${'$'}i" -ge 32 ] && clean_rc=1
-              flush_out=${'$'}("${'$'}bin" -w 2 -t "${'$'}tbl" -F "${'$'}ch" 2>&1)
+              flush_out=${'$'}(ipt_exec "${'$'}bin" -t "${'$'}tbl" -F "${'$'}ch")
               flush_rc=${'$'}?
               if [ "${'$'}flush_rc" -eq 4 ]; then
                 clean_rc=1
@@ -926,7 +1013,7 @@ object RootDaemonController {
                   *) clean_rc=1 ;;
                 esac
               fi
-              del_out=${'$'}("${'$'}bin" -w 2 -t "${'$'}tbl" -X "${'$'}ch" 2>&1)
+              del_out=${'$'}(ipt_exec "${'$'}bin" -t "${'$'}tbl" -X "${'$'}ch")
               del_rc=${'$'}?
               if [ "${'$'}del_rc" -eq 4 ]; then
                 clean_rc=1
@@ -939,12 +1026,16 @@ object RootDaemonController {
             }
 
             clean_chain "${'$'}IPT" nat OUTPUT narabox-dns-out
+            clean_chain "${'$'}IPT" mangle OUTPUT narabox-dns-mark
             clean_chain "${'$'}IP6T" nat OUTPUT narabox-dns-out
+            clean_chain "${'$'}IP6T" mangle OUTPUT narabox-dns-mark
             clean_chain "${'$'}IP6T" filter OUTPUT narabox-dns-v6blk
 
             extract_singtun_del_rules() {
               while IFS= read -r line; do
                 case "${'$'}line" in
+                  "-A sing-box "*|"-A sing-box-"*)
+                    ;;
                   "-A "*)
                     case "${'$'}line" in
                       *" -j sing-box"|*" -j sing-box "*|*" -j sing-box-"*)
@@ -974,22 +1065,28 @@ object RootDaemonController {
               command -v "${'$'}bin" >/dev/null 2>&1 || return 0
               restore_bin="${'$'}{bin}-restore"
               for tbl in nat mangle filter; do
-                rules_dump=${'$'}("${'$'}bin" -w 2 -t "${'$'}tbl" -S 2>/dev/null)
+                rules_dump=${'$'}(ipt_exec "${'$'}bin" -t "${'$'}tbl" -S)
                 dump_rc=${'$'}?
                 if [ "${'$'}dump_rc" -eq 4 ]; then
                   clean_rc=1
+                  continue
+                elif [ "${'$'}dump_rc" -ne 0 ]; then
+                  case "${'$'}rules_dump" in
+                    *"does not exist"*|*"can't initialize"*|*"Table does not exist"*|*"No chain/target/match"*) ;;
+                    *) clean_rc=1 ;;
+                  esac
                   continue
                 fi
                 [ -z "${'$'}rules_dump" ] && continue
                 del_rules=${'$'}(printf '%s\n' "${'$'}rules_dump" | extract_singtun_del_rules)
                 if [ -n "${'$'}del_rules" ]; then
-                  if ! command -v "${'$'}restore_bin" >/dev/null 2>&1 || ! printf '*%s\n%s\nCOMMIT\n' "${'$'}tbl" "${'$'}del_rules" | "${'$'}restore_bin" --noflush -w 2 >/dev/null 2>&1; then
+                  if ! restore_apply "${'$'}restore_bin" "${'$'}tbl" "${'$'}del_rules"; then
                     while IFS= read -r line; do
                       [ -z "${'$'}line" ] && continue
                       set -f
                       set -- ${'$'}line
                       set +f
-                      "${'$'}bin" -w 2 -t "${'$'}tbl" "${'$'}@" >/dev/null 2>&1
+                      ipt_exec "${'$'}bin" -t "${'$'}tbl" "${'$'}@" >/dev/null
                       rc=${'$'}?
                       [ "${'$'}rc" -eq 4 ] && clean_rc=1
                     done <<EOF
@@ -999,16 +1096,17 @@ EOF
                 fi
                 chains=${'$'}(printf '%s\n' "${'$'}rules_dump" | extract_singtun_chains)
                 for ch in ${'$'}chains; do
-                  "${'$'}bin" -w 2 -t "${'$'}tbl" -F "${'$'}ch" >/dev/null 2>&1
+                  ipt_exec "${'$'}bin" -t "${'$'}tbl" -F "${'$'}ch" >/dev/null
                   [ "${'$'}?" -eq 4 ] && clean_rc=1
                 done
                 for ch in ${'$'}chains; do
-                  "${'$'}bin" -w 2 -t "${'$'}tbl" -X "${'$'}ch" >/dev/null 2>&1
+                  ipt_exec "${'$'}bin" -t "${'$'}tbl" -X "${'$'}ch" >/dev/null
                   [ "${'$'}?" -eq 4 ] && clean_rc=1
                 done
                 if [ -n "${'$'}chains" ] || [ -n "${'$'}del_rules" ]; then
-                  after_dump=${'$'}("${'$'}bin" -w 2 -t "${'$'}tbl" -S 2>/dev/null)
-                  if [ "${'$'}?" -eq 4 ] || [ -n "${'$'}(printf '%s\n' "${'$'}after_dump" | extract_singtun_chains)" ] || [ -n "${'$'}(printf '%s\n' "${'$'}after_dump" | extract_singtun_del_rules)" ]; then
+                  after_dump=${'$'}(ipt_exec "${'$'}bin" -t "${'$'}tbl" -S)
+                  after_rc=${'$'}?
+                  if [ "${'$'}after_rc" -ne 0 ] || [ -n "${'$'}(printf '%s\n' "${'$'}after_dump" | extract_singtun_chains)" ] || [ -n "${'$'}(printf '%s\n' "${'$'}after_dump" | extract_singtun_del_rules)" ]; then
                     clean_rc=1
                   fi
                 fi
@@ -1051,6 +1149,14 @@ EOF
                   case "${'$'}fam" in
                     inet6) del_persisted_rule -6 prio "${'$'}a1" table "${'$'}a2" to "${'$'}a3" ;;
                     inet) del_persisted_rule "" prio "${'$'}a1" table "${'$'}a2" to "${'$'}a3" ;;
+                    inet6_mark)
+                      del_persisted_rule -6 prio "${'$'}a1" fwmark "${'$'}a3/${'$'}a3" to "${'$'}a4" table "${'$'}a2"
+                      del_persisted_rule -6 prio "${'$'}a1" to "${'$'}a4" table "${'$'}a2"
+                      ;;
+                    inet_mark)
+                      del_persisted_rule "" prio "${'$'}a1" fwmark "${'$'}a3/${'$'}a3" to "${'$'}a4" table "${'$'}a2"
+                      del_persisted_rule "" prio "${'$'}a1" to "${'$'}a4" table "${'$'}a2"
+                      ;;
                     inet6_goto)
                       del_persisted_rule -6 prio "${'$'}a1" fwmark "${'$'}a3/${'$'}a3" to "${'$'}a4" goto "${'$'}a2"
                       del_persisted_rule -6 prio "${'$'}a1" to "${'$'}a4"
