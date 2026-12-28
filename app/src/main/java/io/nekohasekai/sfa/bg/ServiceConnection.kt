@@ -52,6 +52,14 @@ class ServiceConnection(private val context: Context, callback: Callback, privat
         connectJob?.cancel()
         connectJob = null
         Settings.dataStore.unregisterChangeListener(this)
+        val prevService = service
+        service = null
+        if (prevService != null) {
+            try {
+                prevService.unregisterCallback(callback)
+            } catch (_: RemoteException) {
+            }
+        }
         try {
             context.unbindService(this)
         } catch (_: IllegalArgumentException) {

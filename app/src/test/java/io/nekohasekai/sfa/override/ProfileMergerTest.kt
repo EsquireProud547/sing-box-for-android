@@ -1049,4 +1049,71 @@ class ProfileMergerTest {
         assertEquals("hop2 (2)", chainByTag["hop1 (2)"]!!.jsonObject["detour"]!!.jsonPrimitive.content)
         assertEquals("wlan0", chainByTag["hop2 (2)"]!!.jsonObject["bind_interface"]!!.jsonPrimitive.content)
     }
+
+    @Test
+    fun `cleanupDroppedGroupReferences cleans endpoints services inbounds and secondary group detour dedup`() {
+        val pAllDropped = """
+            {
+              "inbounds": [
+                { "type": "tailcat", "tag": "tc-in", "detour": "dead-grp", "http_client": { "detour": "dead-grp" } }
+              ],
+              "endpoints": [
+                { "type": "tailscale", "tag": "ts-ep", "detour": "dead-grp", "derp_dialer": { "detour": "dead-grp" } }
+              ],
+              "http_clients": [
+                { "tag": "hc-1", "detour": "dead-grp" }
+              ],
+              "certificate_providers": [
+                { "type": "acme", "tag": "cp-1", "http_client": { "detour": "dead-grp" } }
+              ],
+              "services": [
+                { "type": "usbip-client", "tag": "usb-1", "detour": "dead-grp" },
+                { "type": "derp", "tag": "derp-1", "mesh_with": [{ "server": "d.test", "detour": "dead-grp" }] }
+              ],
+              "outbounds": [
+                { "type": "selector", "tag": "dead-grp", "outbounds": ["missing-node"] }
+              ]
+            }
+        """.trimIndent()
+        val merged = YamlJsonCodec.parseConfigToJsonObject(
+            ProfileMerger.merge(listOf("A" to pAllDropped, "B" to """{"outbounds":[]}""")),
+        )
+        val tcIn = merged["inbounds"]!!.jsonArray[0].jsonObject
+        assertNull(tcIn["detour"])
+        assertNull(tcIn["http_client"]!!.jsonObject["detour"])
+        val tsEp = merged["endpoints"]!!.jsonArray[0].jsonObject
+        assertNull(tsEp["detour"])
+        assertNull(tsEp["derp_dialer"]!!.jsonObject["detour"])
+        assertNull(merged["http_clients"]!!.jsonArray[0].jsonObject["detour"])
+        assertNull(merged["certificate_providers"]!!.jsonArray[0].jsonObject["http_client"]!!.jsonObject["detour"])
+        assertNull(merged["services"]!!.jsonArray[0].jsonObject["detour"])
+        assertNull(merged["services"]!!.jsonArray[1].jsonObject["mesh_with"]!!.jsonArray[0].jsonObject["detour"])
+
+        // Secondary node whose detour pointed to a secondary group (stripped during merge) must
+        // deduplicate against an identical base node with no detour, not against a base node with active group detour.
+        val pBase = """
+            {
+              "outbounds": [
+                { "type": "selector", "tag": "Proxy", "outbounds": ["plain-node"] },
+                { "type": "socks", "tag": "plain-node", "server": "1.2.3.4", "server_port": 1080 }
+              ]
+            }
+        """.trimIndent()
+        val pSub = """
+            {
+              "outbounds": [
+                { "type": "selector", "tag": "SubGroup", "outbounds": ["sub-node"] },
+                { "type": "socks", "tag": "sub-node", "server": "1.2.3.4", "server_port": 1080, "detour": "SubGroup" }
+              ]
+            }
+        """.trimIndent()
+        val mergedDedup = YamlJsonCodec.parseConfigToJsonObject(
+            ProfileMerger.merge(listOf("Base" to pBase, "Sub" to pSub), addPrefix = true, deduplicate = true),
+        )
+        val socksNodes = mergedDedup["outbounds"]!!.jsonArray
+            .map { it.jsonObject }
+            .filter { it["type"]?.jsonPrimitive?.content == "socks" }
+        assertEquals(1, socksNodes.size)
+        assertEquals("[Base] plain-node", socksNodes[0]["tag"]?.jsonPrimitive?.content)
+    }
 }

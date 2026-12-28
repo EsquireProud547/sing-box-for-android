@@ -265,7 +265,22 @@ object DeclarativePatcher {
                 matchingIndices.isNotEmpty() -> {
                     val firstIdx = matchingIndices.first()
                     val baseObj = merged[firstIdx] as? JsonObject
-                    merged[firstIdx] = applyPatch(baseObj ?: JsonObject(emptyMap()), cleanedPatch)
+                    val baseTagElem = baseObj?.get("tag")
+                    val existingTags = baseObj?.let(::extractTagKeys).orEmpty()
+                    val patchForMerge = if (
+                        baseTagElem is JsonArray &&
+                        existingTags.size > patchTags.size &&
+                        existingTags.containsAll(patchTags) &&
+                        !cleanedPatch.containsKey("tag!") &&
+                        !cleanedPatch.containsKey("tag-force")
+                    ) {
+                        // Preserve sibling tags on a sing-box 1.15 multi-tag entry when a patch
+                        // targets a subset of its tags for property updates.
+                        JsonObject(cleanedPatch.filterKeys { it != "tag" })
+                    } else {
+                        cleanedPatch
+                    }
+                    merged[firstIdx] = applyPatch(baseObj ?: JsonObject(emptyMap()), patchForMerge)
                     for (i in matchingIndices.drop(1).asReversed()) {
                         merged.removeAt(i)
                     }

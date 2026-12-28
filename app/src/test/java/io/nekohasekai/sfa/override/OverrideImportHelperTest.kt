@@ -3,8 +3,10 @@ package io.nekohasekai.sfa.override
 import io.nekohasekai.sfa.compose.screen.override.detectOverrideType
 import io.nekohasekai.sfa.compose.screen.override.extractOverrideNameFromFileName
 import io.nekohasekai.sfa.compose.screen.override.extractOverrideNameFromUrl
+import io.nekohasekai.sfa.compose.screen.override.validateRemoteOverrideBody
 import io.nekohasekai.sfa.database.OverrideItem
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
 import org.junit.Test
 
 class OverrideImportHelperTest {
@@ -135,5 +137,22 @@ class OverrideImportHelperTest {
             "",
             extractOverrideNameFromUrl("not a valid url ://"),
         )
+    }
+
+    @Test
+    fun `validateRemoteOverrideBody rejects empty, HTML, and malformed YAML while accepting valid overrides`() {
+        validateRemoteOverrideBody("function main(c) { return c; }", OverrideItem.TYPE_JS)
+        validateRemoteOverrideBody("log:\n  level: info\n", OverrideItem.TYPE_YAML)
+        validateRemoteOverrideBody("""{"log": {"level": "info"}}""", OverrideItem.TYPE_JSON)
+
+        assertThrows(IllegalArgumentException::class.java) {
+            validateRemoteOverrideBody("   ", OverrideItem.TYPE_JS)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            validateRemoteOverrideBody("\uFEFF<!DOCTYPE html><html><body>404</body></html>", OverrideItem.TYPE_JS)
+        }
+        assertThrows(Exception::class.java) {
+            validateRemoteOverrideBody("- not-an-object", OverrideItem.TYPE_YAML)
+        }
     }
 }

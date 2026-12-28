@@ -10,6 +10,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -115,7 +116,7 @@ class RuntimeTunInjectorTest {
                 }
               ],
               "route": {
-                "default_mark": 12345
+                "default_mark": 134217728
               }
             }
             """.trimIndent(),
@@ -124,7 +125,7 @@ class RuntimeTunInjectorTest {
             customConfig,
             RuntimeTunParams(runMode = ServiceMode.ROOT_TUN, autoRedirect = false),
         )
-        assertEquals(12345, out["route"]!!.jsonObject["default_mark"]!!.jsonPrimitive.int)
+        assertEquals(134217728, out["route"]!!.jsonObject["default_mark"]!!.jsonPrimitive.int)
 
         val outAutoRedirect = RuntimeTunInjector.inject(
             customConfig,
@@ -1991,5 +1992,65 @@ class RuntimeTunInjectorTest {
         assertEquals("bypass", rules[1]["action"]?.jsonPrimitive?.content)
         assertNull("parameterized OutboundReference must not be downgraded to kernel bypass", rules[2]["action"])
         assertNull("direct outbound with fallback_delay must not be bypassed", rules[3]["action"])
+    }
+
+    @Test
+    fun `root tun replaces Android-reserved default_mark and injects local loopback mixed on demand`() {
+        val base = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            {
+              "inbounds": [
+                { "type": "tun", "tag": "tun-in", "address": ["172.19.0.1/30"], "auto_route": true }
+              ],
+              "outbounds": [
+                { "type": "direct", "tag": "direct" }
+              ],
+              "route": {
+                "default_mark": 255
+              }
+            }
+            """.trimIndent(),
+        )
+        val out = RuntimeTunInjector.inject(
+            base,
+            RuntimeTunParams(
+                runMode = ServiceMode.ROOT_TUN,
+                autoRedirect = false,
+                ensureLocalProxyInbound = true,
+            ),
+        )
+        assertEquals(
+            "desktop default_mark overlapping Android netd bits must be replaced",
+            RuntimeTunInjector.DEFAULT_ROOT_TUN_MARK,
+            out["route"]!!.jsonObject["default_mark"]!!.jsonPrimitive.int,
+        )
+        val inbounds = out["inbounds"]!!.jsonArray.map { it.jsonObject }
+        val injectedMixed = inbounds.firstOrNull { it["type"]?.jsonPrimitive?.content == "mixed" }
+        assertNotNull("on-demand local loopback mixed inbound should be injected", injectedMixed)
+        assertEquals("127.0.0.1", injectedMixed!!["listen"]?.jsonPrimitive?.content)
+        assertEquals(2080, injectedMixed["listen_port"]?.jsonPrimitive?.int)
+
+        // When profile already has an unauthenticated non-TLS local http inbound, do not add a duplicate.
+        val withHttp = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            {
+              "inbounds": [
+                { "type": "tun", "tag": "tun-in", "address": ["172.19.0.1/30"], "auto_route": true },
+                { "type": "http", "tag": "http-in", "listen": "127.0.0.1", "listen_port": 7890 }
+              ],
+              "outbounds": [{ "type": "direct", "tag": "direct" }]
+            }
+            """.trimIndent(),
+        )
+        val outExisting = RuntimeTunInjector.inject(
+            withHttp,
+            RuntimeTunParams(
+                runMode = ServiceMode.ROOT_TUN,
+                autoRedirect = true,
+                ensureLocalProxyInbound = true,
+            ),
+        )
+        assertEquals(2, outExisting["inbounds"]!!.jsonArray.size)
+        assertFalse(outExisting["inbounds"]!!.jsonArray.any { it.jsonObject["type"]?.jsonPrimitive?.content == "mixed" })
     }
 }

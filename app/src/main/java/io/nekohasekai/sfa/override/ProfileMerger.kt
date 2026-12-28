@@ -87,7 +87,16 @@ object ProfileMerger {
                 val originalTag = (ob["tag"] as? JsonPrimitive)?.contentOrNull ?: continue
                 if (type in builtInTypes || type in groupTypes) continue
 
-                val fp = if (deduplicate) fingerprint(ob, profileProxyByTag, profileBuiltInByTag) else null
+                val fp = if (deduplicate) {
+                    fingerprint(
+                        ob,
+                        profileProxyByTag,
+                        profileBuiltInByTag,
+                        ignoredDetourTags = if (profileIdx > 0) profileGroupTags else emptySet(),
+                    )
+                } else {
+                    null
+                }
                 if (fp != null) {
                     val existingKeptTag = seenFingerprints[fp]
                     if (existingKeptTag != null) {
@@ -654,11 +663,11 @@ object ProfileMerger {
                         map[nestedKey] = updatedNested
                     }
                 }
-                val meshWith = obj["mesh_with"] as? JsonArray
+                val meshWith = (map ?: obj)["mesh_with"] as? JsonArray
                 if (meshWith != null) {
                     val (updatedMesh, meshChanged) = remapDetourInArray(meshWith, renameMap)
                     if (meshChanged) {
-                        map = LinkedHashMap(obj)
+                        if (map == null) map = LinkedHashMap(obj)
                         map["mesh_with"] = updatedMesh
                     }
                 }
@@ -1002,6 +1011,252 @@ object ProfileMerger {
                 base["experimental"] = JsonObject(expMap)
             }
         }
+        val inboundsArray = base["inbounds"] as? JsonArray
+        if (inboundsArray != null) {
+            val (cleanedInbounds, inbChanged) = cleanupDroppedInboundDetours(inboundsArray, droppedGroupTags)
+            if (inbChanged) {
+                base["inbounds"] = cleanedInbounds
+            }
+        }
+        val sectionNestedDialers = mapOf(
+            "endpoints" to listOf("derp_dialer", "wireguard_dialer"),
+            "http_clients" to emptyList(),
+            "certificate_providers" to listOf("http_client"),
+        )
+        for ((section, nestedKeys) in sectionNestedDialers) {
+            val array = base[section] as? JsonArray ?: continue
+            val (cleaned, changed) = cleanupDroppedDetourInArray(array, droppedGroupTags, nestedKeys)
+            if (changed) {
+                base[section] = cleaned
+            }
+        }
+        val servicesArray = base["services"] as? JsonArray
+        if (servicesArray != null) {
+            val (cleanedServices, svcChanged) = cleanupDroppedServiceDetours(servicesArray, droppedGroupTags)
+            if (svcChanged) {
+                base["services"] = cleanedServices
+            }
+        }
+    }
+
+    private fun cleanupDroppedDetourInObject(
+        obj: JsonObject,
+        droppedGroupTags: Set<String>,
+        nestedDialerKeys: List<String> = emptyList(),
+    ): Pair<JsonObject, Boolean> {
+        var map: LinkedHashMap<String, JsonElement>? = null
+        val detour = extractOutboundRefTag(obj["detour"])
+        if (detour != null && detour in droppedGroupTags) {
+            map = LinkedHashMap(obj)
+            map.remove("detour")
+        }
+        for (nestedKey in nestedDialerKeys) {
+            val nestedObj = (map ?: obj)[nestedKey] as? JsonObject ?: continue
+            val (cleanedNested, nestedChanged) = cleanupDroppedDetourInObject(nestedObj, droppedGroupTags)
+            if (nestedChanged) {
+                if (map == null) map = LinkedHashMap(obj)
+                map[nestedKey] = cleanedNested
+            }
+        }
+        return if (map != null) JsonObject(map) to true else obj to false
+    }
+
+    private fun cleanupDroppedDetourInArray(
+        array: JsonArray,
+        droppedGroupTags: Set<String>,
+        nestedDialerKeys: List<String> = emptyList(),
+    ): Pair<JsonArray, Boolean> {
+        var changed = false
+        val updated = array.map { elem ->
+            val obj = elem as? JsonObject ?: return@map elem
+            val (cleaned, itemChanged) = cleanupDroppedDetourInObject(obj, droppedGroupTags, nestedDialerKeys)
+            if (itemChanged) changed = true
+            cleaned
+        }
+        return JsonArray(updated) to changed
+    }
+
+    private fun cleanupDroppedInboundTlsDetours(
+        tlsObj: JsonObject,
+        droppedGroupTags: Set<String>,
+    ): Pair<JsonObject, Boolean> {
+        var tlsMap: LinkedHashMap<String, JsonElement>? = null
+        val acmeObj = tlsObj["acme"] as? JsonObject
+        if (acmeObj != null) {
+            val (cleanedAcme, acmeChanged) = cleanupDroppedDetourInObject(acmeObj, droppedGroupTags, listOf("http_client"))
+            if (acmeChanged) {
+                tlsMap = LinkedHashMap(tlsObj)
+                tlsMap["acme"] = cleanedAcme
+            }
+        }
+        val certProviderObj = (tlsMap ?: tlsObj)["certificate_provider"] as? JsonObject
+        if (certProviderObj != null) {
+            val (cleanedProvider, providerChanged) = cleanupDroppedDetourInObject(certProviderObj, droppedGroupTags, listOf("http_client"))
+            if (providerChanged) {
+                if (tlsMap == null) tlsMap = LinkedHashMap(tlsObj)
+                tlsMap["certificate_provider"] = cleanedProvider
+            }
+        }
+        val realityObj = (tlsMap ?: tlsObj)["reality"] as? JsonObject
+        val realityHandshake = realityObj?.get("handshake") as? JsonObject
+        if (realityObj != null && realityHandshake != null) {
+            val (cleanedHs, hsChanged) = cleanupDroppedDetourInObject(realityHandshake, droppedGroupTags)
+            if (hsChanged) {
+                if (tlsMap == null) tlsMap = LinkedHashMap(tlsObj)
+                val realityMap = LinkedHashMap<String, JsonElement>(realityObj)
+                realityMap["handshake"] = cleanedHs
+                tlsMap["reality"] = JsonObject(realityMap)
+            }
+        }
+        return if (tlsMap != null) JsonObject(tlsMap) to true else tlsObj to false
+    }
+
+    private fun cleanupDroppedInboundDetours(
+        inbounds: JsonArray,
+        droppedGroupTags: Set<String>,
+    ): Pair<JsonArray, Boolean> {
+        var changed = false
+        val updated = inbounds.map { elem ->
+            val obj = elem as? JsonObject ?: return@map elem
+            var map: LinkedHashMap<String, JsonElement>? = null
+            if ((obj["type"] as? JsonPrimitive)?.contentOrNull == "tailcat") {
+                val topDetour = extractOutboundRefTag(obj["detour"])
+                if (topDetour != null && topDetour in droppedGroupTags) {
+                    map = LinkedHashMap(obj)
+                    map.remove("detour")
+                }
+            }
+            for (nestedKey in listOf("control_dialer", "tunnel_dialer", "http_client", "handshake")) {
+                val nestedObj = (map ?: obj)[nestedKey] as? JsonObject ?: continue
+                val (cleanedNested, nestedChanged) = cleanupDroppedDetourInObject(nestedObj, droppedGroupTags)
+                if (nestedChanged) {
+                    if (map == null) map = LinkedHashMap(obj)
+                    map[nestedKey] = cleanedNested
+                }
+            }
+            val realmObj = (map ?: obj)["realm"] as? JsonObject
+            val realmHc = realmObj?.get("http_client") as? JsonObject
+            if (realmObj != null && realmHc != null) {
+                val (cleanedHc, hcChanged) = cleanupDroppedDetourInObject(realmHc, droppedGroupTags)
+                if (hcChanged) {
+                    if (map == null) map = LinkedHashMap(obj)
+                    val realmMap = LinkedHashMap<String, JsonElement>(realmObj)
+                    realmMap["http_client"] = cleanedHc
+                    map["realm"] = JsonObject(realmMap)
+                }
+            }
+            val tlsObj = (map ?: obj)["tls"] as? JsonObject
+            if (tlsObj != null) {
+                val (cleanedTls, tlsChanged) = cleanupDroppedInboundTlsDetours(tlsObj, droppedGroupTags)
+                if (tlsChanged) {
+                    if (map == null) map = LinkedHashMap(obj)
+                    map["tls"] = cleanedTls
+                }
+            }
+            val handshakeBySni = (map ?: obj)["handshake_for_server_name"] as? JsonObject
+            if (handshakeBySni != null) {
+                var sniChanged = false
+                val sniMap = LinkedHashMap<String, JsonElement>(handshakeBySni)
+                for ((sni, hsElem) in handshakeBySni) {
+                    val hsObj = hsElem as? JsonObject ?: continue
+                    val (cleanedHs, hsChanged) = cleanupDroppedDetourInObject(hsObj, droppedGroupTags)
+                    if (hsChanged) {
+                        sniMap[sni] = cleanedHs
+                        sniChanged = true
+                    }
+                }
+                if (sniChanged) {
+                    if (map == null) map = LinkedHashMap(obj)
+                    map["handshake_for_server_name"] = JsonObject(sniMap)
+                }
+            }
+            if (map != null) {
+                changed = true
+                JsonObject(map)
+            } else {
+                elem
+            }
+        }
+        return JsonArray(updated) to changed
+    }
+
+    private fun cleanupDroppedServiceDetours(
+        services: JsonArray,
+        droppedGroupTags: Set<String>,
+    ): Pair<JsonArray, Boolean> {
+        var changed = false
+        val updated = services.map { elem ->
+            val obj = elem as? JsonObject ?: return@map elem
+            var map: LinkedHashMap<String, JsonElement>? = null
+            val svcType = (obj["type"] as? JsonPrimitive)?.contentOrNull
+            if (svcType == "usbip-client") {
+                val topDetour = extractOutboundRefTag(obj["detour"])
+                if (topDetour != null && topDetour in droppedGroupTags) {
+                    map = LinkedHashMap(obj)
+                    map.remove("detour")
+                }
+            }
+            for (nestedKey in listOf("control_dialer", "tunnel_dialer")) {
+                val nestedObj = (map ?: obj)[nestedKey] as? JsonObject ?: continue
+                val (cleanedNested, nestedChanged) = cleanupDroppedDetourInObject(nestedObj, droppedGroupTags)
+                if (nestedChanged) {
+                    if (map == null) map = LinkedHashMap(obj)
+                    map[nestedKey] = cleanedNested
+                }
+            }
+            val meshWith = (map ?: obj)["mesh_with"] as? JsonArray
+            if (meshWith != null) {
+                val (cleanedMesh, meshChanged) = cleanupDroppedDetourInArray(meshWith, droppedGroupTags)
+                if (meshChanged) {
+                    if (map == null) map = LinkedHashMap(obj)
+                    map["mesh_with"] = cleanedMesh
+                }
+            }
+            val verifyUrls = (map ?: obj)["verify_client_url"]
+            when (verifyUrls) {
+                is JsonArray -> {
+                    val (cleanedUrls, urlsChanged) = cleanupDroppedDetourInArray(verifyUrls, droppedGroupTags)
+                    if (urlsChanged) {
+                        if (map == null) map = LinkedHashMap(obj)
+                        map["verify_client_url"] = cleanedUrls
+                    }
+                }
+                is JsonObject -> {
+                    val (cleanedUrl, urlChanged) = cleanupDroppedDetourInObject(verifyUrls, droppedGroupTags)
+                    if (urlChanged) {
+                        if (map == null) map = LinkedHashMap(obj)
+                        map["verify_client_url"] = cleanedUrl
+                    }
+                }
+                else -> {}
+            }
+            val dashboardObj = (map ?: obj)["dashboard"] as? JsonObject
+            val dashboardHc = dashboardObj?.get("http_client") as? JsonObject
+            if (dashboardObj != null && dashboardHc != null) {
+                val (cleanedHc, hcChanged) = cleanupDroppedDetourInObject(dashboardHc, droppedGroupTags)
+                if (hcChanged) {
+                    if (map == null) map = LinkedHashMap(obj)
+                    val dashboardMap = LinkedHashMap<String, JsonElement>(dashboardObj)
+                    dashboardMap["http_client"] = cleanedHc
+                    map["dashboard"] = JsonObject(dashboardMap)
+                }
+            }
+            val tlsObj = (map ?: obj)["tls"] as? JsonObject
+            if (tlsObj != null) {
+                val (cleanedTls, tlsChanged) = cleanupDroppedInboundTlsDetours(tlsObj, droppedGroupTags)
+                if (tlsChanged) {
+                    if (map == null) map = LinkedHashMap(obj)
+                    map["tls"] = cleanedTls
+                }
+            }
+            if (map != null) {
+                changed = true
+                JsonObject(map)
+            } else {
+                elem
+            }
+        }
+        return JsonArray(updated) to changed
     }
 
     private fun removeDroppedGroupRules(
@@ -1088,15 +1343,22 @@ object ProfileMerger {
         profileProxyByTag: Map<String, JsonObject> = emptyMap(),
         profileBuiltInByTag: Map<String, JsonObject> = emptyMap(),
         visited: Set<String> = emptySet(),
+        ignoredDetourTags: Set<String> = emptySet(),
     ): String {
         val normalized = LinkedHashMap<String, JsonElement>(outbound)
         normalized.remove("tag")
-        fun resolveDetourElem(detourElem: JsonElement?): JsonElement? {
-            val detourTag = extractOutboundRefTag(detourElem) ?: return detourElem
-            if (detourTag in visited) return detourElem
-            val upstream = profileProxyByTag[detourTag] ?: profileBuiltInByTag[detourTag] ?: return detourElem
-            val upstreamFp = fingerprint(upstream, profileProxyByTag, profileBuiltInByTag, visited + detourTag)
-            return when (detourElem) {
+        fun applyResolvedDetour(targetMap: LinkedHashMap<String, JsonElement>, detourElem: JsonElement?) {
+            val detourTag = extractOutboundRefTag(detourElem)
+            if (detourTag != null && detourTag in ignoredDetourTags) {
+                // Secondary profile group detours are stripped during merge; ignore them when
+                // computing deduplication fingerprints so nodes compare by effective runtime behavior.
+                targetMap.remove("detour")
+                return
+            }
+            if (detourTag == null || detourTag in visited) return
+            val upstream = profileProxyByTag[detourTag] ?: profileBuiltInByTag[detourTag] ?: return
+            val upstreamFp = fingerprint(upstream, profileProxyByTag, profileBuiltInByTag, visited + detourTag, ignoredDetourTags)
+            targetMap["detour"] = when (detourElem) {
                 is JsonObject -> {
                     val updated = LinkedHashMap<String, JsonElement>(detourElem)
                     updated["tag"] = JsonPrimitive("__detour_fp__:$upstreamFp")
@@ -1106,19 +1368,19 @@ object ProfileMerger {
             }
         }
         if (normalized.containsKey("detour")) {
-            resolveDetourElem(normalized["detour"])?.let { normalized["detour"] = it }
+            applyResolvedDetour(normalized, normalized["detour"])
         }
         val httpClientObj = normalized["http_client"] as? JsonObject
         if (httpClientObj != null && httpClientObj.containsKey("detour")) {
             val hcMap = LinkedHashMap<String, JsonElement>(httpClientObj)
-            resolveDetourElem(httpClientObj["detour"])?.let { hcMap["detour"] = it }
+            applyResolvedDetour(hcMap, httpClientObj["detour"])
             normalized["http_client"] = JsonObject(hcMap)
         }
         val realmObj = normalized["realm"] as? JsonObject
         val realmHcObj = realmObj?.get("http_client") as? JsonObject
         if (realmObj != null && realmHcObj != null && realmHcObj.containsKey("detour")) {
             val hcMap = LinkedHashMap<String, JsonElement>(realmHcObj)
-            resolveDetourElem(realmHcObj["detour"])?.let { hcMap["detour"] = it }
+            applyResolvedDetour(hcMap, realmHcObj["detour"])
             val realmMap = LinkedHashMap<String, JsonElement>(realmObj)
             realmMap["http_client"] = JsonObject(hcMap)
             normalized["realm"] = JsonObject(realmMap)

@@ -62,5 +62,15 @@ class VpnPackagePolicyTest {
         )
         assertTrue(plan.allowed.isEmpty())
         assertEquals(listOf("com.example.main", "com.example.plain"), plan.disallowed)
+
+        // When running inside a secondary Android user (e.g. work profile user 10), retain
+        // user 10 specs and drop user 0 / other-user specs.
+        val workPlan = VpnPackagePolicy.resolve(
+            includePackage = emptyList(),
+            excludePackage = listOf("com.example.work#10", "com.example.dual#999", "com.example.main#0", "com.example.plain"),
+            currentUserId = 10,
+        )
+        assertTrue(workPlan.allowed.isEmpty())
+        assertEquals(listOf("com.example.work", "com.example.plain"), workPlan.disallowed)
     }
 }

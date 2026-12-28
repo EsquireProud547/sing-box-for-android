@@ -40,6 +40,9 @@ object ServiceTransitions {
     /** Application-lived scope so UI navigation away from Settings cannot cancel a mode switch halfway. */
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    /** Live check across both Root TUN and VPN/NORMAL services, immune to stale Compose snapshots. */
+    fun isAnyServiceActive(): Boolean = RootTunService.isActiveOrStarting() || BoxService.isActiveOrStarting()
+
     /** Waits only if a service is currently in Status.Stopping so rapid stop->start is not dropped. */
     suspend fun awaitStoppingFinished(timeoutMs: Long = 10_000L) {
         RootTunService.awaitStoppingFinished(timeoutMs)

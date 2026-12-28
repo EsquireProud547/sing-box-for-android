@@ -748,6 +748,8 @@
     <string name="tun_root_bypass_direct_desc">直连规则转为内核 bypass</string>
     <string name="tun_override_android_vpn">覆盖系统 VPN</string>
     <string name="tun_override_android_vpn_desc">穿透已有的 Android VPN</string>
+    <string name="tun_root_local_proxy">本地回环代理入站</string>
+    <string name="tun_root_local_proxy_desc">无本地代理入站时注入 127.0.0.1 mixed 供代理更新使用（有远程配置/覆写开启代理更新时亦自动按需注入）</string>
     <string name="tun_shared_interfaces">热点接口</string>
     <string name="tun_shared_interfaces_hint">如 wlan2, ap0, rndis0</string>
     <string name="tun_bypass_rule_sets">绕过规则集</string>
@@ -778,6 +780,9 @@
     <string name="override_settings">属性</string>
     <string name="override_scope_global">全局</string>
     <string name="override_remote_url">链接</string>
+    <string name="override_auto_update">自动更新</string>
+    <string name="override_auto_update_desc">每小时自动拉取并刷新远程覆写</string>
+    <string name="override_auto_update_badge">自动</string>
     <string name="override_test_debug">试运行</string>
     <string name="override_debug_result">调试结果</string>
     <string name="override_script_options">脚本开关</string>
@@ -864,8 +869,8 @@
     <string name="tuning_find_process_desc">关闭可降低建连开销</string>
     <string name="tuning_sniff">协议嗅探</string>
     <string name="tuning_sniff_timeout">嗅探超时</string>
-    <string name="update_via_proxy_desc">通过当前本地代理更新，并解析订阅流量与到期信息</string>
-    <string name="merge_base_profile_hint">勾选的第一个配置将作为基准（保留其路由、DNS 与策略组）。</string>
+    <string name="update_via_proxy_desc">通过当前本地代理更新并解析订阅流量与到期信息（直连走 libbox 原生栈不含响应头；Root TUN 会按需自动注入本地回环 mixed 入站）</string>
+    <string name="merge_base_profile_hint">勾选的第一个配置将作为基准（保留其路由、DNS 与策略组；基准中含节点的策略组将汇总全部合并节点）。</string>
     <string name="per_app_missing_packages">已保存列表中存在已卸载或不可用应用：%s</string>
     <string name="per_app_clear_missing">清理</string>
     <string name="tun_multi_queue">TUN 多队列（Multi-Queue）</string>

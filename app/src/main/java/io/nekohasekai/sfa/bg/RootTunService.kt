@@ -56,6 +56,8 @@ class RootTunService : Service() {
 
         private val activeServiceStatus = MutableStateFlow(Status.Stopped)
 
+        fun isActiveOrStarting(): Boolean = activeServiceStatus.value == Status.Started || activeServiceStatus.value == Status.Starting
+
         /** Waits until any active RootTunService instance finishes stopping and reaches Stopped. */
         suspend fun awaitStopped(timeoutMs: Long = 10_000L) {
             if (activeServiceStatus.value == Status.Stopped) return
@@ -196,6 +198,10 @@ class RootTunService : Service() {
         registerReceiversIfNeeded()
         if (status.value == Status.Stopped) {
             serviceScope.launch {
+                // Ensure DataStore & libbox are initialized on cold process recovery before
+                // probing the root daemon or connecting the notification command client.
+                Settings.dataStore.initialize()
+                Application.application.setupLibbox()
                 lifecycleMutex.withLock {
                     if (status.value != Status.Stopped) return@withLock
                     if (!RootDaemonController.probeRunning()) return@withLock
@@ -315,6 +321,7 @@ class RootTunService : Service() {
             resolvedUids = resolvedUids,
             includeVpnPerAppAndAutoRedirect = false,
             ensureTunInbound = false,
+            ensureLocalProxyInbound = RuntimeConfigHelper.shouldEnsureRootLocalProxy(),
         )
         val compiled = ConfigCompiler.compile(
             rawConfig = raw,

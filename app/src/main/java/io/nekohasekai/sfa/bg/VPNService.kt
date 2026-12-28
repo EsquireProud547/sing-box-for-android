@@ -9,6 +9,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.Process
 import android.util.Log
 import androidx.annotation.RequiresApi
 import io.nekohasekai.libbox.DNSModeDisabled
@@ -90,9 +91,11 @@ class VPNService :
         for (address in inet6Address) {
             if (builder.tryAddAddress(address)) addedInet6 = true
         }
+        var usedFallbackInet4 = false
         if (!addedInet4 && !addedInet6) {
             Log.w(TAG, "all tun addresses invalid, falling back to 172.19.0.1/30")
             addedInet4 = builder.tryAddAddress("172.19.0.1", 30)
+            usedFallbackInet4 = addedInet4
         }
 
         if (options.autoRoute) {
@@ -140,7 +143,7 @@ class VPNService :
                 for (address in inet4RouteRange) {
                     if (builder.tryAddRouteLegacy(address)) addedInet4Range = true
                 }
-                if (!addedInet4Range && addedInet4 && (inet4RouteRange.isNotEmpty() || inet4Address.isEmpty())) {
+                if (!addedInet4Range && addedInet4 && (inet4RouteRange.isNotEmpty() || inet4Address.isEmpty() || usedFallbackInet4)) {
                     if (inet4RouteRange.isNotEmpty()) {
                         Log.w(TAG, "all legacy inet4 route_range entries invalid, falling back to 0.0.0.0/0")
                     }
@@ -161,7 +164,11 @@ class VPNService :
             }
 
             val packagePlan =
-                VpnPackagePolicy.resolve(options.includePackage.toList(), options.excludePackage.toList())
+                VpnPackagePolicy.resolve(
+                    options.includePackage.toList(),
+                    options.excludePackage.toList(),
+                    currentUserId = Process.myUid() / 100_000,
+                )
             if (packagePlan.droppedDisallowed.isNotEmpty()) {
                 Log.w(
                     TAG,

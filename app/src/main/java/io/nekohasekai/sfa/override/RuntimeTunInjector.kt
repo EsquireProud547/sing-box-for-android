@@ -34,6 +34,7 @@ data class RuntimeTunParams(
     val perAppPackages: Set<String> = emptySet(),
     val resolvedUids: List<Int> = emptyList(),
     val myUid: Int = -1,
+    val myUserId: Int = 0,
     val myPackageName: String = "",
     val interfaceFilterMode: String = "",
     val sharedInterfaces: List<String> = emptyList(),
@@ -69,6 +70,8 @@ data class RuntimeTunParams(
     val tcpKeepAliveMode: String = "",
     // Explicit opt-in to add a default VPN TUN inbound when runMode is VPN and none exists.
     val ensureTunInbound: Boolean = false,
+    // On-demand local loopback mixed inbound for ROOT_TUN (e.g. proxy-based subscription/override updates).
+    val ensureLocalProxyInbound: Boolean = false,
 ) {
     /**
      * Whether any explicit non-default tuning option is set (for VPN / NORMAL compilation).
@@ -132,6 +135,7 @@ data class RuntimeTunParams(
 
 object RuntimeTunInjector {
     const val DEFAULT_ROOT_TUN_MARK = 0x04000000
+    private const val ANDROID_RESERVED_MARK_MASK = 0xE31FFFFFL
     private const val DEFAULT_TUN_ADDRESS = "172.19.0.1/30"
     private const val DEFAULT_TUN_ADDRESS_V6 = "fdfe:dcba:9876::1/126"
 
@@ -380,7 +384,7 @@ object RuntimeTunInjector {
                 // upstream libbox only overrides auto_redirect and package lists via OverrideOptions.
                 if (params.perAppEnabled) {
                     val pkgs = params.perAppPackages
-                        .mapNotNull(VpnPackagePolicy::normalize)
+                        .mapNotNull { VpnPackagePolicy.normalize(it, params.myUserId) }
                         .toSet()
                     // Match upstream OverrideOptions append semantics: preserve package lists
                     // already present in the profile instead of replacing them.
@@ -503,7 +507,12 @@ object RuntimeTunInjector {
                             else -> raw.toLongOrNull()
                         }
                     }
-                    if (!routeObj.containsKey("default_mark") || parsedMark == null || parsedMark == 0L) {
+                    if (
+                        !routeObj.containsKey("default_mark") ||
+                        parsedMark == null ||
+                        parsedMark == 0L ||
+                        (parsedMark and ANDROID_RESERVED_MARK_MASK) != 0L
+                    ) {
                         routeObj["default_mark"] = JsonPrimitive(DEFAULT_ROOT_TUN_MARK)
                     }
                 }
@@ -512,6 +521,9 @@ object RuntimeTunInjector {
                 }
                 if (params.autoRedirect && params.rootBypassDirect) {
                     applyRootBypassDirect(root, routeObj)
+                }
+                if (params.ensureLocalProxyInbound && !hasUnauthenticatedLocalProxyInbound(inboundsList)) {
+                    inboundsList.add(createLocalMixedInbound(inboundsList))
                 }
                 routeModified = true
             }
@@ -855,6 +867,16 @@ object RuntimeTunInjector {
     fun isValidRouteAddress(raw: String): Boolean = isValidCidr(raw) && !isInvalidRouteAddress(raw)
 
     fun isValidRouteExcludeAddress(raw: String): Boolean = isValidCidr(raw) && !isInvalidRouteExcludeAddress(raw)
+
+    private fun hasUnauthenticatedLocalProxyInbound(inboundsList: List<JsonElement>): Boolean = inboundsList.any { elem ->
+        val obj = elem as? JsonObject ?: return@any false
+        val type = (obj["type"] as? JsonPrimitive)?.contentOrNull
+        val port = (obj["listen_port"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull() ?: 0
+        val usersElem = obj["users"]
+        val hasUsers = (usersElem as? JsonArray)?.isNotEmpty() == true || usersElem is JsonObject
+        val tlsEnabled = ((obj["tls"] as? JsonObject)?.get("enabled") as? JsonPrimitive)?.booleanOrNull == true
+        (type == "mixed" || type == "http") && port in 1..65535 && !hasUsers && !tlsEnabled
+    }
 
     private fun injectVpnHttpProxy(
         tunMap: LinkedHashMap<String, JsonElement>,

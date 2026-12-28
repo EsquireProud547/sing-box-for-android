@@ -87,8 +87,6 @@ import io.nekohasekai.sfa.database.Profile
 import io.nekohasekai.sfa.database.ProfileManager
 import io.nekohasekai.sfa.database.Settings
 import io.nekohasekai.sfa.ktx.clipboardText
-import io.nekohasekai.sfa.override.YamlJsonCodec
-import io.nekohasekai.sfa.utils.HTTPClient
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -347,6 +345,13 @@ fun OverrideListScreen(
                                                     containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                                                     contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                                                 )
+                                                if (item.remoteUrl.isNotBlank() && item.autoUpdate) {
+                                                    OverrideBadge(
+                                                        text = stringResource(R.string.override_auto_update_badge),
+                                                        containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                                                        contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                                                    )
+                                                }
                                             }
                                         }
                                     }
@@ -401,30 +406,30 @@ fun OverrideListScreen(
                                                 val itemId = item.id
                                                 val itemType = item.type
                                                 val remoteUrl = item.remoteUrl
+                                                val preferProxy = item.updateViaProxy
                                                 if (itemId in refreshingIds) return@IconButton
                                                 refreshingIds = refreshingIds + itemId
                                                 val appContext = context.applicationContext
                                                 ServiceTransitions.scope.launch {
                                                     try {
+                                                        val allowProxyFallback = !preferProxy &&
+                                                            serviceStatus == Status.Started &&
+                                                            (
+                                                                Settings.serviceMode == ServiceMode.ROOT_TUN ||
+                                                                    Settings.serviceMode == ServiceMode.NORMAL
+                                                                )
                                                         val body = fetchRemoteOverrideBody(
                                                             url = remoteUrl,
-                                                            preferProxy = false,
-                                                            allowRootTunProxyFallback = serviceStatus == Status.Started &&
-                                                                Settings.serviceMode == ServiceMode.ROOT_TUN,
+                                                            preferProxy = preferProxy,
+                                                            allowProxyFallback = allowProxyFallback,
                                                         )
-                                                        require(body.isNotBlank()) {
-                                                            appContext.getString(R.string.override_import_empty)
-                                                        }
-                                                        require(body.toByteArray(StandardCharsets.UTF_8).size <= MAX_OVERRIDE_IMPORT_BYTES) {
-                                                            appContext.getString(R.string.override_import_too_large)
-                                                        }
-                                                        val trimmedStart = body.removePrefix("\uFEFF").trimStart().lowercase()
-                                                        require(!trimmedStart.startsWith("<!doctype html") && !trimmedStart.startsWith("<html")) {
-                                                            appContext.getString(R.string.override_fetch_failed)
-                                                        }
-                                                        if (itemType == OverrideItem.TYPE_YAML || itemType == OverrideItem.TYPE_JSON) {
-                                                            YamlJsonCodec.parseConfigToJsonObject(body)
-                                                        }
+                                                        validateRemoteOverrideBody(
+                                                            body = body,
+                                                            type = itemType,
+                                                            emptyMessage = appContext.getString(R.string.override_import_empty),
+                                                            tooLargeMessage = appContext.getString(R.string.override_import_too_large),
+                                                            htmlErrorMessage = appContext.getString(R.string.override_fetch_failed),
+                                                        )
                                                         val latest = OverrideManager.get(itemId) ?: return@launch
                                                         val updated = latest.copy(
                                                             lastUpdated = System.currentTimeMillis(),
@@ -608,7 +613,12 @@ fun OverrideListScreen(
 
     if (showUrlImportDialog) {
         var urlInput by remember { mutableStateOf("") }
-        var useProxy by remember { mutableStateOf(serviceStatus == Status.Started && Settings.serviceMode == ServiceMode.ROOT_TUN) }
+        var useProxy by remember {
+            mutableStateOf(
+                serviceStatus == Status.Started &&
+                    (Settings.serviceMode == ServiceMode.ROOT_TUN || Settings.serviceMode == ServiceMode.NORMAL),
+            )
+        }
         var errorText by remember { mutableStateOf<String?>(null) }
         var isLoading by remember { mutableStateOf(false) }
 
@@ -686,9 +696,12 @@ fun OverrideListScreen(
                                     fetchRemoteOverrideBody(
                                         url = trimmed,
                                         preferProxy = useProxy,
-                                        allowRootTunProxyFallback = !useProxy &&
+                                        allowProxyFallback = !useProxy &&
                                             serviceStatus == Status.Started &&
-                                            Settings.serviceMode == ServiceMode.ROOT_TUN,
+                                            (
+                                                Settings.serviceMode == ServiceMode.ROOT_TUN ||
+                                                    Settings.serviceMode == ServiceMode.NORMAL
+                                                ),
                                     ),
                                 )
                             } catch (e: CancellationException) {
@@ -714,6 +727,7 @@ fun OverrideListScreen(
                                                 name = name,
                                                 type = detectedType,
                                                 remoteUrl = trimmed,
+                                                updateViaProxy = useProxy,
                                                 content = body,
                                             ),
                                         )
@@ -777,37 +791,5 @@ private fun OverrideBadge(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
         )
-    }
-}
-
-private fun fetchRemoteOverrideBody(
-    url: String,
-    preferProxy: Boolean,
-    allowRootTunProxyFallback: Boolean,
-): String {
-    if (preferProxy) {
-        return HTTPClient().use {
-            it.getWithHeaders(url, useProxy = true, maxBytes = MAX_OVERRIDE_IMPORT_BYTES).body
-        }
-    }
-    return try {
-        HTTPClient().use {
-            it.getWithHeaders(url, useProxy = false, maxBytes = MAX_OVERRIDE_IMPORT_BYTES).body
-        }
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: IllegalArgumentException) {
-        throw e
-    } catch (directErr: Exception) {
-        if (!allowRootTunProxyFallback) throw directErr
-        try {
-            HTTPClient().use {
-                it.getWithHeaders(url, useProxy = true, maxBytes = MAX_OVERRIDE_IMPORT_BYTES).body
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            throw directErr
-        }
     }
 }

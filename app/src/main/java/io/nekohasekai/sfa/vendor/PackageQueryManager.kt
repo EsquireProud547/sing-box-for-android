@@ -10,6 +10,7 @@ import android.util.Log
 import io.nekohasekai.sfa.Application
 import io.nekohasekai.sfa.BuildConfig
 import io.nekohasekai.sfa.bg.RootClient
+import io.nekohasekai.sfa.constant.ServiceMode
 import io.nekohasekai.sfa.database.Settings
 import io.nekohasekai.sfa.utils.HookStatusClient
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -24,6 +25,8 @@ object PackageQueryManager {
     val strategy: PackageQueryStrategy
         get() = when {
             HookStatusClient.status.value?.active == true -> PackageQueryStrategy.ForcedRoot
+            BuildConfig.FLAVOR == "play" && Settings.runMode == ServiceMode.ROOT_TUN ->
+                PackageQueryStrategy.UserSelected(Settings.PACKAGE_QUERY_MODE_ROOT)
             BuildConfig.FLAVOR == "play" -> PackageQueryStrategy.UserSelected(queryMode.value)
             else -> PackageQueryStrategy.Direct
         }

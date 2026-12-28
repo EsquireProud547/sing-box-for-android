@@ -1,6 +1,7 @@
 package io.nekohasekai.sfa.database
 
 import io.nekohasekai.sfa.Application
+import io.nekohasekai.sfa.bg.UpdateProfileWork
 import io.nekohasekai.sfa.ktx.writeTextAtomically
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -47,120 +48,144 @@ object OverrideManager {
 
     suspend fun listEnabledForProfile(profileId: Long): List<OverrideItem> = dao().listEnabledForProfile(profileId)
 
-    suspend fun create(item: OverrideItem, content: String): OverrideItem = mutationMutex.withLock {
-        item.userOrder = nextOrder()
-        item.id = dao().insert(item)
-        val file = fileFor(item.id, item.type)
-        try {
-            file.writeTextAtomically(content)
-            item.path = file.absolutePath
-            dao().update(item)
-        } catch (e: Throwable) {
-            runCatching { file.delete() }
-            runCatching { dao().delete(item) }
-            throw e
+    suspend fun create(item: OverrideItem, content: String): OverrideItem {
+        val created = mutationMutex.withLock {
+            item.userOrder = nextOrder()
+            item.id = dao().insert(item)
+            val file = fileFor(item.id, item.type)
+            try {
+                file.writeTextAtomically(content)
+                item.path = file.absolutePath
+                dao().update(item)
+            } catch (e: Throwable) {
+                runCatching { file.delete() }
+                runCatching { dao().delete(item) }
+                throw e
+            }
+            item
         }
-        notifyChanged()
-        item
+        onOverridesChanged()
+        return created
     }
 
-    suspend fun update(item: OverrideItem, content: String? = null): Int = mutationMutex.withLock {
-        // Verify the row still exists under mutationMutex so a concurrent delete cannot be
-        // followed by writing an orphan file on disk.
-        val existing = dao().get(item.id) ?: return@withLock 0
-        val desiredFile = fileFor(item.id, item.type)
-        val oldPath = existing.path.ifBlank { item.path }
-        if (content != null) {
-            desiredFile.writeTextAtomically(content)
-            if (oldPath.isNotBlank() && oldPath != desiredFile.absolutePath) {
-                runCatching { File(oldPath).delete() }
-            }
-            item.path = desiredFile.absolutePath
-        } else if (oldPath.isNotBlank() && oldPath != desiredFile.absolutePath) {
-            val oldFile = File(oldPath)
-            if (oldFile.exists()) {
-                desiredFile.parentFile?.mkdirs()
-                val moved = if (oldFile.renameTo(desiredFile)) {
-                    true
-                } else {
-                    // Fallback across rename failures: write atomically to target then remove old file.
-                    runCatching {
-                        desiredFile.writeTextAtomically(oldFile.readText())
-                        oldFile.delete()
+    suspend fun update(item: OverrideItem, content: String? = null): Int {
+        val res = mutationMutex.withLock {
+            // Verify the row still exists under mutationMutex so a concurrent delete cannot be
+            // followed by writing an orphan file on disk.
+            val existing = dao().get(item.id) ?: return@withLock 0
+            val desiredFile = fileFor(item.id, item.type)
+            val oldPath = existing.path.ifBlank { item.path }
+            if (content != null) {
+                desiredFile.writeTextAtomically(content)
+                if (oldPath.isNotBlank() && oldPath != desiredFile.absolutePath) {
+                    runCatching { File(oldPath).delete() }
+                }
+                item.path = desiredFile.absolutePath
+            } else if (oldPath.isNotBlank() && oldPath != desiredFile.absolutePath) {
+                val oldFile = File(oldPath)
+                if (oldFile.exists()) {
+                    desiredFile.parentFile?.mkdirs()
+                    val moved = if (oldFile.renameTo(desiredFile)) {
                         true
-                    }.getOrDefault(false)
-                }
-                if (moved) {
-                    item.path = desiredFile.absolutePath
+                    } else {
+                        // Fallback across rename failures: write atomically to target then remove old file.
+                        runCatching {
+                            desiredFile.writeTextAtomically(oldFile.readText())
+                            oldFile.delete()
+                            true
+                        }.getOrDefault(false)
+                    }
+                    if (moved) {
+                        item.path = desiredFile.absolutePath
+                    }
                 }
             }
+            dao().update(item)
         }
-        val res = dao().update(item)
-        notifyChanged()
-        res
-    }
-
-    suspend fun update(items: List<OverrideItem>): Int = mutationMutex.withLock {
-        val res = dao().update(items)
-        notifyChanged()
-        res
-    }
-
-    suspend fun move(itemId: Long, delta: Int): Boolean = mutationMutex.withLock {
-        val current = dao().list()
-        val index = current.indexOfFirst { it.id == itemId }
-        val targetIndex = index + delta
-        if (index !in current.indices || targetIndex !in current.indices) {
-            return@withLock false
-        }
-        val reordered = current.mapIndexed { idx, item ->
-            val source = when (idx) {
-                index -> current[targetIndex]
-                targetIndex -> current[index]
-                else -> item
-            }
-            source.copy(userOrder = idx.toLong())
-        }
-        dao().update(reordered)
-        notifyChanged()
-        true
-    }
-
-    suspend fun delete(item: OverrideItem): Int = mutationMutex.withLock {
-        val existing = dao().get(item.id)
-        val res = dao().delete(item)
         if (res > 0) {
-            val paths = linkedSetOf<String>()
-            if (!existing?.path.isNullOrBlank()) paths.add(existing.path)
-            if (item.path.isNotBlank()) paths.add(item.path)
-            for (path in paths) {
-                runCatching { File(path).delete() }
-            }
+            onOverridesChanged()
         }
-        notifyChanged()
-        res
+        return res
+    }
+
+    suspend fun update(items: List<OverrideItem>): Int {
+        val res = mutationMutex.withLock {
+            dao().update(items)
+        }
+        if (res > 0) {
+            onOverridesChanged()
+        }
+        return res
+    }
+
+    suspend fun move(itemId: Long, delta: Int): Boolean {
+        val moved = mutationMutex.withLock {
+            val current = dao().list()
+            val index = current.indexOfFirst { it.id == itemId }
+            val targetIndex = index + delta
+            if (index !in current.indices || targetIndex !in current.indices) {
+                return@withLock false
+            }
+            val reordered = current.mapIndexed { idx, item ->
+                val source = when (idx) {
+                    index -> current[targetIndex]
+                    targetIndex -> current[index]
+                    else -> item
+                }
+                source.copy(userOrder = idx.toLong())
+            }
+            dao().update(reordered)
+            true
+        }
+        if (moved) {
+            notifyChanged()
+        }
+        return moved
+    }
+
+    suspend fun delete(item: OverrideItem): Int {
+        val res = mutationMutex.withLock {
+            val existing = dao().get(item.id)
+            val deleted = dao().delete(item)
+            if (deleted > 0) {
+                val paths = linkedSetOf<String>()
+                if (!existing?.path.isNullOrBlank()) paths.add(existing.path)
+                if (item.path.isNotBlank()) paths.add(item.path)
+                for (path in paths) {
+                    runCatching { File(path).delete() }
+                }
+            }
+            deleted
+        }
+        if (res > 0) {
+            onOverridesChanged()
+        }
+        return res
     }
 
     /** Cleans up profile-scoped overrides when their owning profile(s) are deleted. */
-    suspend fun deleteByScopeProfileIds(profileIds: Collection<Long>): Int = mutationMutex.withLock {
-        val targetIds = profileIds.filter { it > 0L }.toSet()
-        if (targetIds.isEmpty()) return@withLock 0
-        val scoped = dao().list().filter { it.scopeProfileId in targetIds }
-        if (scoped.isEmpty()) return@withLock 0
-        var removed = 0
-        for (item in scoped) {
-            val deleted = dao().delete(item)
-            if (deleted > 0) {
-                removed += deleted
-                if (item.path.isNotBlank()) {
-                    runCatching { File(item.path).delete() }
+    suspend fun deleteByScopeProfileIds(profileIds: Collection<Long>): Int {
+        val removed = mutationMutex.withLock {
+            val targetIds = profileIds.filter { it > 0L }.toSet()
+            if (targetIds.isEmpty()) return@withLock 0
+            val scoped = dao().list().filter { it.scopeProfileId in targetIds }
+            if (scoped.isEmpty()) return@withLock 0
+            var count = 0
+            for (item in scoped) {
+                val deleted = dao().delete(item)
+                if (deleted > 0) {
+                    count += deleted
+                    if (item.path.isNotBlank()) {
+                        runCatching { File(item.path).delete() }
+                    }
                 }
             }
+            count
         }
         if (removed > 0) {
-            notifyChanged()
+            onOverridesChanged()
         }
-        removed
+        return removed
     }
 
     fun readContent(item: OverrideItem): String {
@@ -171,6 +196,11 @@ object OverrideManager {
         } catch (_: FileNotFoundException) {
             ""
         }
+    }
+
+    private suspend fun onOverridesChanged() {
+        UpdateProfileWork.reconfigureUpdater()
+        notifyChanged()
     }
 
     private fun notifyChanged() {

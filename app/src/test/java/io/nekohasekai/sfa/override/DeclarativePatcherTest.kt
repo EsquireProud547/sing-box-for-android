@@ -521,4 +521,34 @@ class DeclarativePatcherTest {
         assertEquals("true", headers["x-force"]?.jsonPrimitive?.content)
         assertEquals("lit", headers["-custom-dash"]?.jsonPrimitive?.content)
     }
+
+    @Test
+    fun `single-tag property merge preserves sibling tags on multi-tag rule_set entries`() {
+        val base = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            {
+              "route": {
+                "rule_set": [
+                  { "tag": ["geoip-cn", "geoip-private"], "type": "remote", "url": "https://a.test/1.srs" }
+                ]
+              }
+            }
+            """.trimIndent(),
+        )
+        val mergePatch = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            route:
+              rule_set:
+                - tag: geoip-cn
+                  update_interval: 1d
+            """.trimIndent(),
+        )
+        val merged = DeclarativePatcher.applyPatch(base, mergePatch)
+        val rsMerged = merged["route"]!!.jsonObject["rule_set"]!!.jsonArray[0].jsonObject
+        assertEquals(
+            listOf("geoip-cn", "geoip-private"),
+            rsMerged["tag"]!!.jsonArray.map { it.jsonPrimitive.content },
+        )
+        assertEquals("1d", rsMerged["update_interval"]?.jsonPrimitive?.content)
+    }
 }

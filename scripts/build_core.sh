@@ -8,7 +8,9 @@ VERSION="${VERSION:-1.15.0-beta.6}"
 export JAVA_HOME="${JAVA_HOME:-/usr/lib/jvm/java-21-openjdk}"
 export ANDROID_HOME="${ANDROID_HOME:-$HOME/Android/Sdk}"
 if [ -z "${ANDROID_NDK_HOME:-}" ] || [ ! -d "${ANDROID_NDK_HOME:-}" ]; then
-  if [ -d "$ANDROID_HOME/ndk/28.0.13004108" ]; then
+  if [ -n "${NDK_VERSION:-}" ] && [ -d "$ANDROID_HOME/ndk/$NDK_VERSION" ]; then
+    export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
+  elif [ -d "$ANDROID_HOME/ndk/28.0.13004108" ]; then
     export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.0.13004108"
   elif [ -d "$ANDROID_HOME/ndk" ]; then
     LATEST_NDK="$(ls -1 "$ANDROID_HOME/ndk" | sort -V | tail -n 1)"

@@ -773,6 +773,8 @@
     <string name="tun_root_bypass_direct_desc">Use kernel bypass for direct rules</string>
     <string name="tun_override_android_vpn">Override Android VPN</string>
     <string name="tun_override_android_vpn_desc">Bypass existing Android VPNs</string>
+    <string name="tun_root_local_proxy">Local loopback proxy</string>
+    <string name="tun_root_local_proxy_desc">Inject 127.0.0.1 mixed inbound when absent for proxy updates (also auto-enabled when any remote profile/override uses proxy update)</string>
     <string name="tun_shared_interfaces">Hotspot interfaces</string>
     <string name="tun_shared_interfaces_hint">e.g. wlan2, ap0, rndis0</string>
     <string name="tun_bypass_rule_sets">Bypass rule-sets</string>
@@ -803,6 +805,9 @@
     <string name="override_settings">Settings</string>
     <string name="override_scope_global">Global</string>
     <string name="override_remote_url">URL</string>
+    <string name="override_auto_update">Auto update</string>
+    <string name="override_auto_update_desc">Refresh remote override automatically every hour</string>
+    <string name="override_auto_update_badge">Auto</string>
     <string name="override_test_debug">Test / Debug</string>
     <string name="override_debug_result">Debug Result</string>
     <string name="override_script_options">Script Switches</string>
@@ -889,8 +894,8 @@
     <string name="tuning_find_process_desc">Off saves CPU if unused by rules</string>
     <string name="tuning_sniff">Protocol sniffing</string>
     <string name="tuning_sniff_timeout">Sniff timeout</string>
-    <string name="update_via_proxy_desc">Uses active local proxy and parses subscription traffic/expiry headers</string>
-    <string name="merge_base_profile_hint">The first checked profile is used as the base (routing, DNS, and groups).</string>
+    <string name="update_via_proxy_desc">Uses active local proxy and parses subscription traffic/expiry headers (direct updates use libbox without headers; Root TUN auto-injects a local loopback mixed inbound on demand)</string>
+    <string name="merge_base_profile_hint">The first checked profile is used as the base (routing, DNS, and groups; base node groups receive all merged nodes).</string>
     <string name="per_app_missing_packages">Unavailable / uninstalled packages in saved list: %s</string>
     <string name="per_app_clear_missing">Clean up</string>
     <string name="tun_multi_queue">Multi-queue TUN</string>

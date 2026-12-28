@@ -45,6 +45,7 @@ object SettingsKey {
     const val TUN_ROUTE_EXCLUDE_ADDRESSES = "tun_route_exclude_addresses"
     const val TUN_ROUTE_EXCLUDE_ADDRESSES_ORDERED = "tun_route_exclude_addresses_ordered"
     const val TUN_AUTO_REDIRECT = "tun_auto_redirect"
+    const val TUN_ROOT_LOCAL_PROXY = "tun_root_local_proxy"
     const val TUN_OVERRIDE_ANDROID_VPN = "tun_override_android_vpn"
     const val TUN_ROOT_PROCESS_POLICY = "tun_root_process_policy"
     const val TUN_INTERFACE_FILTER_MODE = "tun_interface_filter_mode"

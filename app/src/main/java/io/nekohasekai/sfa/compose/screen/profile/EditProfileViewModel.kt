@@ -6,15 +6,15 @@ import android.net.Uri
 import android.widget.Toast
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import io.nekohasekai.libbox.checkConfig
-import io.nekohasekai.libbox.newStandaloneCommandClient
 import io.nekohasekai.sfa.R
 import io.nekohasekai.sfa.bg.BoxService
+import io.nekohasekai.sfa.constant.ServiceMode
 import io.nekohasekai.sfa.database.Profile
 import io.nekohasekai.sfa.database.ProfileManager
 import io.nekohasekai.sfa.database.Settings
 import io.nekohasekai.sfa.database.TypedProfile
 import io.nekohasekai.sfa.ktx.writeTextAtomically
+import io.nekohasekai.sfa.override.RuntimeConfigHelper
 import io.nekohasekai.sfa.utils.HTTPClient
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -247,6 +247,12 @@ class EditProfileViewModel(application: Application) : AndroidViewModel(applicat
                 // Save to database
                 ProfileManager.update(profile)
 
+                // If proxy update was just enabled in ROOT_TUN mode, reload so the on-demand
+                // local loopback mixed inbound becomes available immediately.
+                if (!state.originalUpdateViaProxy && state.updateViaProxy && Settings.serviceMode == ServiceMode.ROOT_TUN) {
+                    runCatching { BoxService.reload() }
+                }
+
                 // Update UI state with new original values
                 val trimmedUa = state.customUserAgent.trim()
                 _uiState.update {
@@ -301,7 +307,7 @@ class EditProfileViewModel(application: Application) : AndroidViewModel(applicat
                     )
                 }
                 val content = fetchRes.body
-                checkConfig(content)
+                RuntimeConfigHelper.validateRemoteProfileContent(profile.id, content)
 
                 // Re-read latest DB row after network I/O to avoid resurrecting a deleted profile
                 // or overwriting concurrent edits made outside this screen.

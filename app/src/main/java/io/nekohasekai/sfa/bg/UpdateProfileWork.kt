@@ -8,12 +8,17 @@ import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.PeriodicWorkRequest
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
-import io.nekohasekai.libbox.checkConfig
 import io.nekohasekai.sfa.Application
+import io.nekohasekai.sfa.compose.screen.override.fetchRemoteOverrideBody
+import io.nekohasekai.sfa.compose.screen.override.validateRemoteOverrideBody
+import io.nekohasekai.sfa.constant.ServiceMode
+import io.nekohasekai.sfa.database.OverrideItem
+import io.nekohasekai.sfa.database.OverrideManager
 import io.nekohasekai.sfa.database.ProfileManager
 import io.nekohasekai.sfa.database.Settings
 import io.nekohasekai.sfa.database.TypedProfile
 import io.nekohasekai.sfa.ktx.writeTextAtomically
+import io.nekohasekai.sfa.override.RuntimeConfigHelper
 import io.nekohasekai.sfa.utils.HTTPClient
 import kotlinx.coroutines.CancellationException
 import java.io.File
@@ -24,6 +29,7 @@ class UpdateProfileWork {
     companion object {
         private const val WORK_NAME = "UpdateProfile"
         private const val TAG = "UpdateProfileWork"
+        internal const val OVERRIDE_AUTO_UPDATE_INTERVAL_MINUTES = 60L
 
         suspend fun reconfigureUpdater() {
             runCatching {
@@ -37,14 +43,26 @@ class UpdateProfileWork {
             val remoteProfiles =
                 ProfileManager.list()
                     .filter { it.typed.type == TypedProfile.Type.Remote && it.typed.autoUpdate }
-            if (remoteProfiles.isEmpty()) {
+            val remoteOverrides =
+                OverrideManager.list()
+                    .filter { it.remoteUrl.isNotBlank() && it.autoUpdate }
+            if (remoteProfiles.isEmpty() && remoteOverrides.isEmpty()) {
                 WorkManager.getInstance(Application.application).cancelUniqueWork(WORK_NAME)
                 return
             }
 
-            val updateInterval = remoteProfiles.minOf { it.typed.autoUpdateInterval }.toLong()
-            val nextUpdateTime =
-                remoteProfiles.minOf { it.typed.lastUpdated.time + TimeUnit.MINUTES.toMillis(it.typed.autoUpdateInterval.toLong()) }
+            val profileMinInterval = remoteProfiles.minOfOrNull { it.typed.autoUpdateInterval.toLong() }
+            val overrideInterval = if (remoteOverrides.isNotEmpty()) OVERRIDE_AUTO_UPDATE_INTERVAL_MINUTES else null
+            val updateInterval = listOfNotNull(profileMinInterval, overrideInterval).min().coerceAtLeast(15L)
+
+            val profileNextTime = remoteProfiles.minOfOrNull {
+                it.typed.lastUpdated.time + TimeUnit.MINUTES.toMillis(it.typed.autoUpdateInterval.toLong())
+            }
+            val overrideNextTime = remoteOverrides.minOfOrNull {
+                it.lastUpdated + TimeUnit.MINUTES.toMillis(OVERRIDE_AUTO_UPDATE_INTERVAL_MINUTES)
+            }
+            val nextUpdateTime = listOfNotNull(profileNextTime, overrideNextTime).min()
+
             WorkManager.getInstance(Application.application).enqueueUniquePeriodicWork(
                 WORK_NAME,
                 ExistingPeriodicWorkPolicy.UPDATE,
@@ -58,12 +76,16 @@ class UpdateProfileWork {
 
     class UpdateTask(appContext: Context, params: WorkerParameters) : CoroutineWorker(appContext, params) {
         override suspend fun doWork(): Result {
+            Settings.dataStore.initialize()
             Application.application.setupLibbox()
-            var selectedProfileUpdated = false
+            var needsReload = false
             val remoteProfiles =
                 ProfileManager.list()
                     .filter { it.typed.type == TypedProfile.Type.Remote && it.typed.autoUpdate }
-            if (remoteProfiles.isEmpty()) return Result.success()
+            val remoteOverrides =
+                OverrideManager.list()
+                    .filter { it.remoteUrl.isNotBlank() && it.autoUpdate }
+            if (remoteProfiles.isEmpty() && remoteOverrides.isEmpty()) return Result.success()
             var success = true
             val selectedProfile = Settings.selectedProfile
             for (profile in remoteProfiles) {
@@ -81,7 +103,7 @@ class UpdateProfileWork {
                         )
                     }
                     val content = fetchRes.body
-                    checkConfig(content)
+                    RuntimeConfigHelper.validateRemoteProfileContent(profile.id, content)
                     // Re-read the latest profile row so we never recreate a deleted profile's
                     // file or clobber concurrent user edits made while the download was in flight.
                     val latest = ProfileManager.get(profile.id) ?: continue
@@ -89,7 +111,7 @@ class UpdateProfileWork {
                     if (!file.exists() || file.readText() != content) {
                         file.writeTextAtomically(content)
                         if (latest.id == selectedProfile) {
-                            selectedProfileUpdated = true
+                            needsReload = true
                         }
                     }
                     fetchRes.userInfo?.let { info ->
@@ -107,7 +129,43 @@ class UpdateProfileWork {
                     success = false
                 }
             }
-            if (selectedProfileUpdated) {
+            val allowProxyFallback = Settings.serviceMode == ServiceMode.ROOT_TUN ||
+                Settings.serviceMode == ServiceMode.NORMAL
+            for (item in remoteOverrides) {
+                val lastSeconds = (System.currentTimeMillis() - item.lastUpdated) / 1000L
+                if (lastSeconds < OVERRIDE_AUTO_UPDATE_INTERVAL_MINUTES * 60L) {
+                    continue
+                }
+                try {
+                    val body = fetchRemoteOverrideBody(
+                        url = item.remoteUrl,
+                        preferProxy = item.updateViaProxy,
+                        allowProxyFallback = !item.updateViaProxy && allowProxyFallback,
+                    )
+                    validateRemoteOverrideBody(body = body, type = item.type)
+                    val latest = OverrideManager.get(item.id) ?: continue
+                    val prevContent = OverrideManager.readContent(latest)
+                    val contentChanged = prevContent != body
+                    val updated = latest.copy(lastUpdated = System.currentTimeMillis())
+                    if (contentChanged) {
+                        OverrideManager.update(updated, body)
+                        val appliesToSelected = latest.enabled &&
+                            !Settings.disableAllOverrides &&
+                            (latest.scopeProfileId == OverrideItem.SCOPE_GLOBAL || latest.scopeProfileId == selectedProfile)
+                        if (appliesToSelected) {
+                            needsReload = true
+                        }
+                    } else {
+                        OverrideManager.update(updated)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.e(TAG, "update override ${item.name}", e)
+                    success = false
+                }
+            }
+            if (needsReload) {
                 runCatching {
                     BoxService.reload()
                 }

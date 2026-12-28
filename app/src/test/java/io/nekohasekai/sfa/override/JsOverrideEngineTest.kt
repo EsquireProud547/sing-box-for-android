@@ -40,6 +40,8 @@ class JsOverrideEngineTest {
         }
         val meta = JsOverrideEngine.extractScriptOptions("var NARABOX_OPTIONS = {};", runtime)
         assertEquals(2_000L, runtime.lastTimeoutMs)
+        assertTrue(runtime.lastScript.contains("return (function(console, deepMerge)"))
+        assertTrue(runtime.lastScript.contains("function __nb_deepMerge"))
         assertEquals(listOf("enableProxy"), meta.policyGroupOptions)
         assertEquals(2, meta.options.size)
         assertEquals(ScriptOptionSchema("enableProxy", true, "policy"), meta.options[0])

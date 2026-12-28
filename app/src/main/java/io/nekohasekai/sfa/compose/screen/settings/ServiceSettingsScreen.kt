@@ -133,6 +133,7 @@ fun ServiceSettingsScreen(
     var tunRouteExcludeAddresses by remember { mutableStateOf(Settings.tunRouteExcludeAddressesOrdered.joinToString(", ")) }
     var tunRouteAddresses by remember { mutableStateOf(Settings.tunRouteAddressesOrdered.joinToString(", ")) }
     var tunAutoRedirect by remember { mutableStateOf(Settings.tunAutoRedirect) }
+    var tunRootLocalProxy by remember { mutableStateOf(Settings.tunRootLocalProxy) }
     var tunRootBypassDirect by remember { mutableStateOf(Settings.tunRootBypassDirect) }
     var tunMultiQueue by remember { mutableStateOf(Settings.tunMultiQueue) }
     var tunOverrideVpn by remember { mutableStateOf(Settings.tunOverrideAndroidVpn) }
@@ -296,11 +297,9 @@ fun ServiceSettingsScreen(
                     }
                     return@launch
                 }
-                // Re-sample running state AFTER the potentially 12s root consent check so a manual
-                // start/stop during the prompt is not overridden by a stale snapshot.
-                val wasRunning = withContext(Dispatchers.Main) {
-                    serviceStatus == Status.Started || serviceStatus == Status.Starting
-                }
+                // Re-sample live running state AFTER the potentially 12s root consent check from
+                // the services' StateFlows (not the Compose val parameter captured on click).
+                val wasRunning = ServiceTransitions.isAnyServiceActive()
                 // Synchronously stop the old mode (root daemon + iptables cleanup + libbox CommandServer)
                 // and await its completion before starting the target mode.
                 val stoppedCleanly = ServiceTransitions.prepareForSwitch(wasRunning)
@@ -767,6 +766,23 @@ fun ServiceSettingsScreen(
                                     tunOverrideVpn = checked
                                     ServiceTransitions.scope.launch {
                                         Settings.tunOverrideAndroidVpn = checked
+                                        withContext(Dispatchers.Main) { notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload) }
+                                    }
+                                },
+                            )
+                        },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    )
+                    ListItem(
+                        headlineContent = { Text(stringResource(R.string.tun_root_local_proxy)) },
+                        supportingContent = { Text(stringResource(R.string.tun_root_local_proxy_desc)) },
+                        trailingContent = {
+                            Switch(
+                                checked = tunRootLocalProxy,
+                                onCheckedChange = { checked ->
+                                    tunRootLocalProxy = checked
+                                    ServiceTransitions.scope.launch {
+                                        Settings.tunRootLocalProxy = checked
                                         withContext(Dispatchers.Main) { notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload) }
                                     }
                                 },

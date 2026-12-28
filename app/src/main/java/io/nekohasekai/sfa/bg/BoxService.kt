@@ -13,6 +13,7 @@ import android.os.Build
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.os.PowerManager
+import android.os.Process
 import android.util.Log
 import androidx.annotation.RequiresApi
 import androidx.core.app.NotificationCompat
@@ -88,6 +89,8 @@ class BoxService(private val service: Service, private val platformInterface: Pl
         var activeVpnLocalHttpProxy: Pair<String, Int>? = null
 
         private val activeServiceStatus = MutableStateFlow(Status.Stopped)
+
+        fun isActiveOrStarting(): Boolean = activeServiceStatus.value == Status.Started || activeServiceStatus.value == Status.Starting
 
         /** Waits until any active BoxService (VPN/NORMAL) finishes stopping and reaches Stopped. */
         suspend fun awaitStopped(timeoutMs: Long = 10_000L) {
@@ -390,31 +393,34 @@ class BoxService(private val service: Service, private val platformInterface: Pl
         }
     }
 
-    suspend fun serviceReload0() {
+    suspend fun serviceReload0() = lifecycleMutex.withLock {
+        if (status.value != Status.Started) {
+            return@withLock
+        }
         val selectedProfileId = Settings.selectedProfile
         if (selectedProfileId == -1L) {
             stopAndAlert(Alert.EmptyConfiguration)
-            return
+            return@withLock
         }
 
         val profile = ProfileManager.get(selectedProfileId)
         if (profile == null) {
             stopAndAlert(Alert.EmptyConfiguration)
-            return
+            return@withLock
         }
 
         val rawContent = try {
             File(profile.typed.path).readText()
         } catch (e: Exception) {
             if (status.value == Status.Stopping || status.value == Status.Stopped) {
-                return
+                return@withLock
             }
             stopAndAlert(Alert.EmptyConfiguration, e.message)
-            return
+            return@withLock
         }
         if (rawContent.isBlank()) {
             stopAndAlert(Alert.EmptyConfiguration)
-            return
+            return@withLock
         }
         val content = try {
             compileForVpnOrNormal(profile.id, rawContent)
@@ -422,26 +428,26 @@ class BoxService(private val service: Service, private val platformInterface: Pl
             throw e
         } catch (e: Exception) {
             if (status.value == Status.Stopping || status.value == Status.Stopped) {
-                return
+                return@withLock
             }
             stopAndAlert(Alert.CreateService, e.message)
-            return
+            return@withLock
         }
-        if (status.value == Status.Stopping || status.value == Status.Stopped) {
-            return
+        if (status.value != Status.Started) {
+            return@withLock
         }
         lastProfileName = profile.name
-        val server = synchronized(commandServerLock) { commandServer } ?: return
+        val server = synchronized(commandServerLock) { commandServer } ?: return@withLock
         try {
             server.startOrReloadService(content, overrideOptions())
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             if (status.value == Status.Stopping || status.value == Status.Stopped) {
-                return
+                return@withLock
             }
             stopAndAlert(Alert.CreateService, e.message)
-            return
+            return@withLock
         }
 
         if (server.needWIFIState()) {
@@ -453,7 +459,7 @@ class BoxService(private val service: Service, private val platformInterface: Pl
                 }
             if (!service.hasPermission(wifiPermission)) {
                 stopAndAlert(Alert.RequestLocationPermission)
-                return
+                return@withLock
             }
         }
         withContext(Dispatchers.Main) {
@@ -467,9 +473,12 @@ class BoxService(private val service: Service, private val platformInterface: Pl
         var includePackage = emptyList<String>()
         var excludePackage = emptyList<String>()
         if (Vendor.isPerAppProxyAvailable() && Settings.perAppProxyEnabled) {
-            // Filter out secondary-user "#userId" entries shared from ROOT_TUN mode;
-            // VpnService per-app package APIs only target user 0 on Android.
-            val appList = Settings.getEffectivePerAppProxyList().mapNotNull(VpnPackagePolicy::normalize).distinct()
+            // Filter out other-user "#userId" entries shared from ROOT_TUN mode;
+            // VpnService per-app package APIs only target the app's own Android user.
+            val currentUserId = Process.myUid() / 100_000
+            val appList = Settings.getEffectivePerAppProxyList()
+                .mapNotNull { VpnPackagePolicy.normalize(it, currentUserId) }
+                .distinct()
             if (Settings.getEffectivePerAppProxyMode() == Settings.PER_APP_PROXY_INCLUDE) {
                 includePackage = (appList + Application.application.packageName).toList()
             } else {

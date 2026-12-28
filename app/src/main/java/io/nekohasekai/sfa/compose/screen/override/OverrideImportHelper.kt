@@ -5,6 +5,8 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import io.nekohasekai.sfa.database.OverrideItem
 import io.nekohasekai.sfa.override.YamlJsonCodec
+import io.nekohasekai.sfa.utils.HTTPClient
+import kotlinx.coroutines.CancellationException
 import java.net.URI
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
@@ -15,6 +17,7 @@ internal data class OverrideDraft(
     val name: String = "",
     val type: String = OverrideItem.TYPE_JS,
     val remoteUrl: String = "",
+    val updateViaProxy: Boolean = false,
     val content: String? = null,
 )
 
@@ -132,3 +135,53 @@ internal fun queryDisplayName(context: Context, uri: Uri): String? = runCatching
         }
     }
 }.getOrNull() ?: uri.lastPathSegment
+
+internal fun fetchRemoteOverrideBody(
+    url: String,
+    preferProxy: Boolean,
+    allowProxyFallback: Boolean,
+): String {
+    if (preferProxy) {
+        return HTTPClient().use {
+            it.getWithHeaders(url, useProxy = true, maxBytes = MAX_OVERRIDE_IMPORT_BYTES).body
+        }
+    }
+    return try {
+        HTTPClient().use {
+            it.getWithHeaders(url, useProxy = false, maxBytes = MAX_OVERRIDE_IMPORT_BYTES).body
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: IllegalArgumentException) {
+        throw e
+    } catch (directErr: Exception) {
+        if (!allowProxyFallback) throw directErr
+        try {
+            HTTPClient().use {
+                it.getWithHeaders(url, useProxy = true, maxBytes = MAX_OVERRIDE_IMPORT_BYTES).body
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            throw directErr
+        }
+    }
+}
+
+internal fun validateRemoteOverrideBody(
+    body: String,
+    type: String? = null,
+    emptyMessage: String = "Override content is empty",
+    tooLargeMessage: String = "Override content exceeds size limit",
+    htmlErrorMessage: String = "Remote URL returned HTML instead of an override file",
+) {
+    require(body.isNotBlank()) { emptyMessage }
+    require(body.toByteArray(StandardCharsets.UTF_8).size <= MAX_OVERRIDE_IMPORT_BYTES) { tooLargeMessage }
+    val trimmedStart = body.removePrefix("\uFEFF").trimStart().lowercase()
+    require(!trimmedStart.startsWith("<!doctype html") && !trimmedStart.startsWith("<html")) {
+        htmlErrorMessage
+    }
+    if (type == OverrideItem.TYPE_YAML || type == OverrideItem.TYPE_JSON) {
+        YamlJsonCodec.parseConfigToJsonObject(body)
+    }
+}

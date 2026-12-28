@@ -17,9 +17,10 @@ object VpnPackagePolicy {
     fun resolve(
         includePackage: List<String>,
         excludePackage: List<String>,
+        currentUserId: Int = 0,
     ): VpnPackagePlan {
-        val include = includePackage.mapNotNull(::normalize).distinct()
-        val exclude = excludePackage.mapNotNull(::normalize).distinct()
+        val include = includePackage.mapNotNull { normalize(it, currentUserId) }.distinct()
+        val exclude = excludePackage.mapNotNull { normalize(it, currentUserId) }.distinct()
         if (include.isNotEmpty()) {
             // Include mode is the more restrictive filter and Android cannot combine it with
             // addDisallowedApplication. Honor overlapping exclusions by subtracting exclude from
@@ -40,15 +41,15 @@ object VpnPackagePolicy {
         return VpnPackagePlan(allowed = emptyList(), disallowed = exclude, droppedDisallowed = emptyList())
     }
 
-    internal fun normalize(raw: String): String? {
+    internal fun normalize(raw: String, currentUserId: Int = 0): String? {
         val trimmed = raw.trim()
         if (trimmed.isEmpty()) return null
         val hashIdx = trimmed.indexOf('#')
         if (hashIdx < 0) return trimmed
-        // VpnService.Builder only targets the current user (user 0); ignore secondary-user
-        // "#userId" entries shared from ROOT_TUN multi-user settings so they are not misapplied to user 0.
+        // VpnService.Builder only targets the app's own Android user; ignore other-user
+        // "#userId" entries shared from ROOT_TUN multi-user settings so they are not misapplied.
         val userId = trimmed.substring(hashIdx + 1).trim().toIntOrNull()
-        if (userId != null && userId != 0) return null
+        if (userId != null && userId != currentUserId) return null
         return trimmed.substring(0, hashIdx).trim().takeIf { it.isNotEmpty() }
     }
 }

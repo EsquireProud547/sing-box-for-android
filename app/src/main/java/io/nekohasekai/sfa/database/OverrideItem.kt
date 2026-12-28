@@ -21,6 +21,7 @@ class OverrideItem(
     var path: String = "",
     var remoteUrl: String = "",
     var autoUpdate: Boolean = false,
+    var updateViaProxy: Boolean = false,
     var lastUpdated: Long = 0L,
     var scriptOptionsJson: String = "{}",
 ) : Parcelable {
@@ -34,6 +35,7 @@ class OverrideItem(
         path: String = this.path,
         remoteUrl: String = this.remoteUrl,
         autoUpdate: Boolean = this.autoUpdate,
+        updateViaProxy: Boolean = this.updateViaProxy,
         lastUpdated: Long = this.lastUpdated,
         scriptOptionsJson: String = this.scriptOptionsJson,
     ): OverrideItem = OverrideItem(
@@ -46,6 +48,7 @@ class OverrideItem(
         path = path,
         remoteUrl = remoteUrl,
         autoUpdate = autoUpdate,
+        updateViaProxy = updateViaProxy,
         lastUpdated = lastUpdated,
         scriptOptionsJson = scriptOptionsJson,
     )

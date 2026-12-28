@@ -19,11 +19,14 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -50,6 +53,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -136,6 +140,8 @@ fun EditOverrideScreen(
     var type by rememberSaveable(overrideId) { mutableStateOf(initialType) }
     var scopeProfileId by rememberSaveable(overrideId) { mutableLongStateOf(OverrideItem.SCOPE_GLOBAL) }
     var remoteUrl by rememberSaveable(overrideId) { mutableStateOf("") }
+    var autoUpdate by rememberSaveable(overrideId) { mutableStateOf(false) }
+    var updateViaProxy by rememberSaveable(overrideId) { mutableStateOf(false) }
     var initialized by remember(overrideId) { mutableStateOf(editorState.initialized) }
     var profiles by remember { mutableStateOf<List<Profile>>(emptyList()) }
     var scopeExpanded by remember { mutableStateOf(false) }
@@ -186,10 +192,13 @@ fun EditOverrideScreen(
                 type = loadedItem.type
                 scopeProfileId = loadedItem.scopeProfileId
                 remoteUrl = loadedItem.remoteUrl
+                autoUpdate = loadedItem.autoUpdate
+                updateViaProxy = loadedItem.updateViaProxy
             } else if (draft != null) {
                 name = draft.name
                 type = draft.type
                 remoteUrl = draft.remoteUrl
+                updateViaProxy = draft.updateViaProxy
             }
             editorState.codeText = loadedContent
             editorState.pendingDraft = null
@@ -238,6 +247,8 @@ fun EditOverrideScreen(
         val resolvedName = name.ifBlank { "Override (${type.uppercase()})" }
         val targetType = type
         val targetScopeId = scopeProfileId
+        val targetAutoUpdate = targetRemoteUrl.isNotEmpty() && autoUpdate
+        val targetUpdateViaProxy = targetRemoteUrl.isNotEmpty() && updateViaProxy
         val appContext = context.applicationContext
         ServiceTransitions.scope.launch {
             var createdId: Long? = null
@@ -248,6 +259,8 @@ fun EditOverrideScreen(
                         type = targetType,
                         scopeProfileId = targetScopeId,
                         remoteUrl = targetRemoteUrl,
+                        autoUpdate = targetAutoUpdate,
+                        updateViaProxy = targetUpdateViaProxy,
                     )
                     createdId = OverrideManager.create(newItem, code).id
                 } else {
@@ -259,6 +272,8 @@ fun EditOverrideScreen(
                         type = targetType,
                         scopeProfileId = targetScopeId,
                         remoteUrl = targetRemoteUrl,
+                        autoUpdate = targetAutoUpdate,
+                        updateViaProxy = targetUpdateViaProxy,
                     )
                     val rows = OverrideManager.update(updated, code)
                     check(rows > 0) { "Override no longer exists" }
@@ -334,6 +349,8 @@ fun EditOverrideScreen(
                         resolvedUids = resolvedUids,
                         includeVpnPerAppAndAutoRedirect = true,
                         ensureTunInbound = Settings.runMode == ServiceMode.VPN,
+                        ensureLocalProxyInbound = Settings.runMode == ServiceMode.ROOT_TUN &&
+                            RuntimeConfigHelper.shouldEnsureRootLocalProxy(),
                     ),
                     disableAllOverrides = false,
                     validator = { checkConfig(it) },
@@ -479,6 +496,46 @@ fun EditOverrideScreen(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
+
+                    if (remoteUrl.isNotBlank()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                                Text(
+                                    text = stringResource(R.string.override_auto_update),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                                Text(
+                                    text = stringResource(R.string.override_auto_update_desc),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Switch(
+                                checked = autoUpdate,
+                                onCheckedChange = { autoUpdate = it },
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                                Text(
+                                    text = stringResource(R.string.update_via_proxy),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                            }
+                            Switch(
+                                checked = updateViaProxy,
+                                onCheckedChange = { updateViaProxy = it },
+                            )
+                        }
+                    }
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -732,8 +789,19 @@ fun EditOverrideScreen(
                     )
                     IconButton(
                         onClick = {
-                            clipboardText = result.compiledJson
-                            Toast.makeText(context, R.string.toast_copied_to_clipboard, Toast.LENGTH_SHORT).show()
+                            val copied = runCatching {
+                                // Guard Android's ~1 MB Binder transaction limit on clipboard IPC.
+                                clipboardText = if (result.compiledJson.length > 262_144) {
+                                    result.compiledJson.take(262_144)
+                                } else {
+                                    result.compiledJson
+                                }
+                            }.isSuccess
+                            if (copied) {
+                                Toast.makeText(context, R.string.toast_copied_to_clipboard, Toast.LENGTH_SHORT).show()
+                            } else {
+                                Toast.makeText(context, R.string.error_title, Toast.LENGTH_SHORT).show()
+                            }
                         },
                     ) {
                         Icon(Icons.Default.ContentCopy, contentDescription = null)
@@ -803,6 +871,9 @@ fun EditOverrideScreen(
                     shape = RoundedCornerShape(12.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
                 ) {
+                    val compiledChunks = remember(result.compiledJson) {
+                        result.compiledJson.lineSequence().chunked(40).map { it.joinToString("\n") }.toList()
+                    }
                     Column(
                         modifier = Modifier.padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -812,13 +883,22 @@ fun EditOverrideScreen(
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.primary,
                         )
-                        Text(
-                            text = result.compiledJson,
-                            fontFamily = FontFamily.Monospace,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        )
+                        SelectionContainer {
+                            LazyColumn(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 360.dp),
+                            ) {
+                                items(compiledChunks.size) { index ->
+                                    Text(
+                                        text = compiledChunks[index],
+                                        fontFamily = FontFamily.Monospace,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
                 Spacer(modifier = Modifier.height(16.dp))

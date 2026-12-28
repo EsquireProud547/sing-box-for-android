@@ -151,6 +151,7 @@ object Settings {
         get() = readOrderedTokens(SettingsKey.TUN_ROUTE_EXCLUDE_ADDRESSES_ORDERED, tunRouteExcludeAddresses)
         set(value) = writeOrderedTokens(SettingsKey.TUN_ROUTE_EXCLUDE_ADDRESSES_ORDERED, value) { tunRouteExcludeAddresses = it }
     var tunAutoRedirect by dataStore.boolean(SettingsKey.TUN_AUTO_REDIRECT) { true }
+    var tunRootLocalProxy by dataStore.boolean(SettingsKey.TUN_ROOT_LOCAL_PROXY) { false }
     var tunRootBypassDirect by dataStore.boolean(SettingsKey.TUN_ROOT_BYPASS_DIRECT) { false }
     var tunMultiQueue by dataStore.boolean(SettingsKey.TUN_MULTI_QUEUE) { false }
     var tunOverrideAndroidVpn by dataStore.boolean(SettingsKey.TUN_OVERRIDE_ANDROID_VPN) { false }

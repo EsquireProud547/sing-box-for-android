@@ -3,7 +3,6 @@ package io.nekohasekai.sfa.compose.screen.dashboard
 import androidx.lifecycle.viewModelScope
 import io.nekohasekai.libbox.OutboundGroup
 import io.nekohasekai.libbox.StatusMessage
-import io.nekohasekai.libbox.checkConfig
 import io.nekohasekai.libbox.formatBytes
 import io.nekohasekai.libbox.newStandaloneCommandClient
 import io.nekohasekai.sfa.Application
@@ -19,6 +18,7 @@ import io.nekohasekai.sfa.database.ProfileManager
 import io.nekohasekai.sfa.database.Settings
 import io.nekohasekai.sfa.database.TypedProfile
 import io.nekohasekai.sfa.ktx.writeTextAtomically
+import io.nekohasekai.sfa.override.RuntimeConfigHelper
 import io.nekohasekai.sfa.utils.AppLifecycleObserver
 import io.nekohasekai.sfa.utils.CommandClient
 import io.nekohasekai.sfa.utils.CommandTarget
@@ -374,7 +374,7 @@ class DashboardViewModel :
                     )
                 }
                 val content = fetchRes.body
-                checkConfig(content)
+                RuntimeConfigHelper.validateRemoteProfileContent(profile.id, content)
 
                 // Re-read the latest profile row after network I/O so concurrent deletions are
                 // not resurrected on disk and concurrent edits (name/URL/options) are not clobbered.

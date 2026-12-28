@@ -65,6 +65,25 @@ object QuickJsRuntime : JsRuntime {
 object JsOverrideEngine {
     private val json = Json { ignoreUnknownKeys = true }
 
+    private const val DEEP_MERGE_JS = """
+              function __nb_deepMerge(target, patch) {
+                if (!target || typeof target !== 'object' || Array.isArray(target)) return patch;
+                if (!patch || typeof patch !== 'object' || Array.isArray(patch)) return patch;
+                var out = Object.assign({}, target);
+                var keys = Object.keys(patch);
+                for (var i = 0; i < keys.length; i++) {
+                  var k = keys[i];
+                  if (patch[k] && typeof patch[k] === 'object' && !Array.isArray(patch[k]) &&
+                      out[k] && typeof out[k] === 'object' && !Array.isArray(out[k])) {
+                    out[k] = __nb_deepMerge(out[k], patch[k]);
+                  } else {
+                    out[k] = patch[k];
+                  }
+                }
+                return out;
+              }
+    """
+
     @Serializable
     private data class RawScriptResult(
         val ok: Boolean,
@@ -81,7 +100,8 @@ object JsOverrideEngine {
         val wrapper = """
             (function() {
               var __nb_console = { log: function(){}, info: function(){}, warn: function(){}, error: function(){}, debug: function(){} };
-              return (function(console) {
+              $DEEP_MERGE_JS
+              return (function(console, deepMerge) {
                 return (function() {
                   try {
                     $scriptContent
@@ -103,7 +123,7 @@ object JsOverrideEngine {
                     return JSON.stringify({ options: {}, policyGroupOptions: [] });
                   }
                 })();
-              })(__nb_console);
+              })(__nb_console, __nb_deepMerge);
             })()
         """.trimIndent()
         return try {
@@ -169,22 +189,7 @@ object JsOverrideEngine {
                 error: function() { __nb_logs.push({ level: 'error', message: __nb_formatArgs(arguments) }); },
                 debug: function() { __nb_logs.push({ level: 'debug', message: __nb_formatArgs(arguments) }); }
               };
-              function __nb_deepMerge(target, patch) {
-                if (!target || typeof target !== 'object' || Array.isArray(target)) return patch;
-                if (!patch || typeof patch !== 'object' || Array.isArray(patch)) return patch;
-                var out = Object.assign({}, target);
-                var keys = Object.keys(patch);
-                for (var i = 0; i < keys.length; i++) {
-                  var k = keys[i];
-                  if (patch[k] && typeof patch[k] === 'object' && !Array.isArray(patch[k]) &&
-                      out[k] && typeof out[k] === 'object' && !Array.isArray(out[k])) {
-                    out[k] = __nb_deepMerge(out[k], patch[k]);
-                  } else {
-                    out[k] = patch[k];
-                  }
-                }
-                return out;
-              }
+              $DEEP_MERGE_JS
               return (function(console, deepMerge) {
                 return (function() {
                   try {

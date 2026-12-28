@@ -9,6 +9,7 @@ import io.nekohasekai.sfa.constant.ServiceMode
 import io.nekohasekai.sfa.database.OverrideManager
 import io.nekohasekai.sfa.database.ProfileManager
 import io.nekohasekai.sfa.database.Settings
+import io.nekohasekai.sfa.database.TypedProfile
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -26,9 +27,11 @@ object RuntimeConfigHelper {
         resolvedUids: List<Int> = emptyList(),
         includeVpnPerAppAndAutoRedirect: Boolean = false,
         ensureTunInbound: Boolean = runMode == ServiceMode.VPN,
+        ensureLocalProxyInbound: Boolean = false,
     ): RuntimeTunParams {
         val isRootTun = runMode == ServiceMode.ROOT_TUN
         val effectivePerApp = isRootTun || (runMode == ServiceMode.VPN && includeVpnPerAppAndAutoRedirect)
+        val userId = if (myUid >= 0) myUid / 100_000 else 0
         return RuntimeTunParams(
             runMode = runMode,
             coreLogLevel = Settings.coreLogLevel,
@@ -56,6 +59,7 @@ object RuntimeConfigHelper {
             perAppPackages = if (effectivePerApp) Settings.getEffectivePerAppProxyList() else emptySet(),
             resolvedUids = if (isRootTun) resolvedUids else emptyList(),
             myUid = if (isRootTun) myUid else -1,
+            myUserId = userId,
             myPackageName = packageName,
             interfaceFilterMode = Settings.tunInterfaceFilterMode,
             sharedInterfaces = Settings.tunSharedInterfaces.toList().sorted(),
@@ -89,7 +93,80 @@ object RuntimeConfigHelper {
             connectTimeout = Settings.dialerConnectTimeout,
             tcpKeepAliveMode = Settings.dialerTcpKeepAliveMode,
             ensureTunInbound = ensureTunInbound,
+            ensureLocalProxyInbound = isRootTun && ensureLocalProxyInbound,
         )
+    }
+
+    /**
+     * Returns true when ROOT_TUN should inject a local loopback mixed inbound on demand (if the
+     * profile does not already provide one) so proxy-based subscription/override updates work.
+     */
+    suspend fun shouldEnsureRootLocalProxy(): Boolean {
+        if (Settings.tunRootLocalProxy) return true
+        val hasProxyProfile = try {
+            ProfileManager.list().any { it.typed.type == TypedProfile.Type.Remote && it.typed.updateViaProxy }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            false
+        }
+        if (hasProxyProfile) return true
+        return try {
+            OverrideManager.list().any { it.remoteUrl.isNotBlank() && (it.updateViaProxy || it.autoUpdate) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    /**
+     * Validates a freshly fetched remote profile: fast-paths native libbox checkConfig() for plain
+     * sing-box JSON, and falls back to ConfigCompiler when the subscription uses YAML/JSONC, legacy
+     * `stack: "gvisor"`/`"mixed"`, or depends on enabled overrides to produce a valid 1.15 config.
+     */
+    suspend fun validateRemoteProfileContent(
+        profileId: Long?,
+        rawContent: String,
+    ) {
+        val directErr = try {
+            checkConfig(rawContent)
+            return
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            e
+        }
+        val overrides = if (profileId != null && !Settings.disableAllOverrides) {
+            try {
+                OverrideManager.listEnabledForProfile(profileId).map { item ->
+                    OverrideEntry(item, OverrideManager.readContent(item))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                emptyList()
+            }
+        } else {
+            emptyList()
+        }
+        val runMode = Settings.runMode
+        val tunParams = buildRuntimeTunParams(
+            runMode = runMode,
+            ensureTunInbound = runMode == ServiceMode.VPN,
+            ensureLocalProxyInbound = runMode == ServiceMode.ROOT_TUN && shouldEnsureRootLocalProxy(),
+        )
+        val compiled = ConfigCompiler.compile(
+            rawConfig = rawContent,
+            overrides = overrides,
+            tunParams = tunParams,
+            disableAllOverrides = Settings.disableAllOverrides,
+            prettyPrint = false,
+            validator = { checkConfig(it) },
+        )
+        if (compiled.error != null) {
+            throw IllegalArgumentException(compiled.error, directErr)
+        }
     }
 
     fun extractLocalProxyEndpoint(rawContent: String): Pair<String, Int>? {
@@ -258,6 +335,7 @@ object RuntimeConfigHelper {
                         resolvedUids = resolvedUids,
                         includeVpnPerAppAndAutoRedirect = true,
                         ensureTunInbound = runMode == ServiceMode.VPN,
+                        ensureLocalProxyInbound = runMode == ServiceMode.ROOT_TUN && shouldEnsureRootLocalProxy(),
                     )
                     val compiled = ConfigCompiler.compile(
                         rawConfig = raw,
