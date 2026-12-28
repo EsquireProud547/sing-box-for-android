@@ -2064,4 +2064,126 @@ class RuntimeTunInjectorTest {
         assertEquals(2, outExisting["inbounds"]!!.jsonArray.size)
         assertFalse(outExisting["inbounds"]!!.jsonArray.any { it.jsonObject["type"]?.jsonPrimitive?.content == "mixed" })
     }
+
+    @Test
+    fun `ROOT_TUN bypassPrivateNetwork places ip_is_private with direct outbound after last hijack-dns and ignores inverted rule`() {
+        val base = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            {
+              "inbounds": [
+                { "type": "tun", "tag": "tun-in", "address": ["172.19.0.1/30"], "auto_route": true }
+              ],
+              "outbounds": [
+                { "type": "selector", "tag": "proxy", "outbounds": ["direct"] },
+                { "type": "direct", "tag": "direct" }
+              ],
+              "route": {
+                "rules": [
+                  { "action": "sniff" },
+                  { "port": 853, "action": "reject" },
+                  { "protocol": "dns", "action": "hijack-dns" },
+                  { "ip_is_private": true, "invert": true, "outbound": "proxy" }
+                ]
+              }
+            }
+            """.trimIndent(),
+        )
+        val out = RuntimeTunInjector.inject(
+            base,
+            RuntimeTunParams(
+                runMode = ServiceMode.ROOT_TUN,
+                autoRedirect = true,
+                bypassPrivateNetwork = true,
+                myUid = 10350,
+            ),
+        )
+        val rules = out["route"]!!.jsonObject["rules"]!!.jsonArray.map { it.jsonObject }
+        val privateRuleIdx = rules.indexOfFirst {
+            it["ip_is_private"]?.jsonPrimitive?.boolean == true &&
+                it["invert"]?.jsonPrimitive?.boolean != true
+        }
+        val hijackIdx = rules.indexOfFirst { it["action"]?.jsonPrimitive?.content == "hijack-dns" }
+        assertTrue("ip_is_private bypass rule must be inserted after last hijack-dns", privateRuleIdx > hijackIdx)
+        val privateRule = rules[privateRuleIdx]
+        assertEquals("bypass", privateRule["action"]?.jsonPrimitive?.content)
+        assertEquals("direct", privateRule["outbound"]?.jsonPrimitive?.content)
+    }
+
+    @Test
+    fun `VPN bypassPrivateNetwork skips private CIDR colliding with legacy fc00 FakeIPv6 and falls back to rule-level direct`() {
+        val base = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            {
+              "dns": {
+                "servers": [
+                  { "tag": "fakeip", "type": "fakeip", "inet4_range": "198.18.0.0/15", "inet6_range": "fc00::/18" }
+                ]
+              },
+              "inbounds": [
+                { "type": "tun", "tag": "tun-in", "address": ["172.19.0.1/30", "fdfe:dcba:9876::1/126"], "auto_route": true }
+              ],
+              "outbounds": [
+                { "type": "direct", "tag": "direct" }
+              ],
+              "route": {
+                "rules": [
+                  { "action": "sniff" },
+                  { "protocol": "dns", "action": "hijack-dns" }
+                ]
+              }
+            }
+            """.trimIndent(),
+        )
+        val out = RuntimeTunInjector.inject(
+            base,
+            RuntimeTunParams(
+                runMode = ServiceMode.VPN,
+                ipv6Enabled = true,
+                bypassPrivateNetwork = true,
+            ),
+        )
+        val tun = out["inbounds"]!!.jsonArray[0].jsonObject
+        val excludes = tun["route_exclude_address"]!!.jsonArray.map { it.jsonPrimitive.content }
+        assertFalse("fc00::/7 must not exclude legacy fc00::/18 FakeIPv6", "fc00::/7" in excludes)
+        assertTrue("192.168.0.0/16" in excludes)
+        assertTrue("fe80::/10" in excludes)
+        val rules = out["route"]!!.jsonObject["rules"]!!.jsonArray.map { it.jsonObject }
+        val privateRule = rules.firstOrNull { it["ip_is_private"]?.jsonPrimitive?.boolean == true }
+        assertNotNull("colliding private CIDR should trigger rule-level ip_is_private direct fallback", privateRule)
+        assertEquals("direct", privateRule!!["outbound"]?.jsonPrimitive?.content)
+        assertNull("VPN mode fallback rule should use route action rather than kernel bypass", privateRule["action"])
+    }
+
+    @Test
+    fun `disabling TUN IPv6 strips fakeip inet6_range when inet4_range is present`() {
+        val base = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            {
+              "dns": {
+                "servers": [
+                  { "tag": "fakeip", "type": "fakeip", "inet4_range": "198.18.0.0/15", "inet6_range": "2001:2::/48" },
+                  { "tag": "fakeip-v6-only", "type": "fakeip", "inet6_range": "2001:2::/48" }
+                ]
+              },
+              "inbounds": [
+                { "type": "tun", "tag": "tun-in", "address": ["172.19.0.1/30", "fdfe:dcba:9876::1/126"], "auto_route": true }
+              ]
+            }
+            """.trimIndent(),
+        )
+        val out = RuntimeTunInjector.inject(
+            base,
+            RuntimeTunParams(
+                runMode = ServiceMode.ROOT_TUN,
+                ipv6Enabled = false,
+                autoRedirect = true,
+            ),
+        )
+        val servers = out["dns"]!!.jsonObject["servers"]!!.jsonArray.map { it.jsonObject }
+        val dualFakeIp = servers.first { it["tag"]?.jsonPrimitive?.content == "fakeip" }
+        assertEquals("198.18.0.0/15", dualFakeIp["inet4_range"]?.jsonPrimitive?.content)
+        assertNull("inet6_range must be stripped when TUN IPv6 is disabled", dualFakeIp["inet6_range"])
+        val v6OnlyFakeIp = servers.first { it["tag"]?.jsonPrimitive?.content == "fakeip-v6-only" }
+        assertEquals("2001:2::/48", v6OnlyFakeIp["inet6_range"]?.jsonPrimitive?.content)
+    }
 }

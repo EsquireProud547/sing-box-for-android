@@ -925,7 +925,7 @@
     <string name="tun_root_process_policy">Root processes (UID 0)</string>
     <string name="tun_root_policy_include">Proxy Root (Default)</string>
     <string name="tun_root_policy_default">Follow app &amp; profile</string>
-    <string name="tun_root_policy_exclude">Bypass Root</string>
+    <string name="tun_root_policy_exclude">Bypass Root (skips Android netd and breaks DNS hijack / FakeIP)</string>
     <string name="tun_interface_filter">Interface filter</string>
     <string name="tun_interface_filter_all">Follow profile</string>
     <string name="tun_interface_filter_include">Include (local + selected)</string>

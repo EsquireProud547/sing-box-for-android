@@ -370,21 +370,32 @@ object RuntimeTunInjector {
                     // 172.16.0.0/12 and fc00::/7, which cover TUN 172.19.0.1/30 and fdfe:.../126,
                     // plus 192.168.0.0/16 and fe80::/10) into route_exclude_address conflicts with
                     // auto_redirect DNS hijack & table 2022. Use a rule-level ip_is_private bypass
-                    // after sniff/hijack-dns instead.
-                    if (ensurePrivateIpBypassRule(routeObj)) {
+                    // after sniff/hijack-dns instead (paired with a direct outbound so post-sniff
+                    // userspace matchRule never skips it).
+                    if (ensurePrivateIpBypassRule(root, routeObj, useKernelBypass = true)) {
                         routeModified = true
                     }
                 } else {
+                    val protectedRanges = collectProtectedPrivateRanges(root, tunMap)
                     val existingExcludes = asStringList(tunMap["route_exclude_address"]).toMutableList()
-                    for (cidr in privateIpv4Cidrs) {
-                        if (cidr !in existingExcludes) existingExcludes.add(cidr)
+                    var skippedCollidingPrivateCidr = false
+                    val candidateCidrs = buildList {
+                        addAll(privateIpv4Cidrs)
+                        if (params.ipv6Enabled) addAll(privateIpv6Cidrs)
                     }
-                    if (params.ipv6Enabled) {
-                        for (cidr in privateIpv6Cidrs) {
-                            if (cidr !in existingExcludes) existingExcludes.add(cidr)
+                    for (cidr in candidateCidrs) {
+                        if (protectedRanges.any { cidrsOverlap(cidr, it) }) {
+                            skippedCollidingPrivateCidr = true
+                        } else if (cidr !in existingExcludes) {
+                            existingExcludes.add(cidr)
                         }
                     }
-                    tunMap["route_exclude_address"] = JsonArray(existingExcludes.map { JsonPrimitive(it) })
+                    if (existingExcludes.isNotEmpty()) {
+                        tunMap["route_exclude_address"] = JsonArray(existingExcludes.map { JsonPrimitive(it) })
+                    }
+                    if (skippedCollidingPrivateCidr && ensurePrivateIpBypassRule(root, routeObj, useKernelBypass = false)) {
+                        routeModified = true
+                    }
                 }
             }
 
@@ -929,31 +940,126 @@ object RuntimeTunInjector {
         tunMap["platform"] = JsonObject(platformObj)
     }
 
-    private fun ensurePrivateIpBypassRule(routeObj: LinkedHashMap<String, JsonElement>): Boolean {
-        val rules = (routeObj["rules"] as? JsonArray)?.toMutableList() ?: mutableListOf()
-        val hasPrivateRule = rules.any { elem ->
-            val obj = elem as? JsonObject ?: return@any false
-            (obj["ip_is_private"] as? JsonPrimitive)?.booleanOrNull == true
-        }
-        if (hasPrivateRule) return false
-        var insertAt = 0
-        while (insertAt < rules.size) {
-            val action = ((rules[insertAt] as? JsonObject)?.get("action") as? JsonPrimitive)?.contentOrNull
-            if (action == "sniff" || action == "hijack-dns") {
-                insertAt++
-            } else {
-                break
+    private fun collectProtectedPrivateRanges(
+        root: LinkedHashMap<String, JsonElement>,
+        tunMap: LinkedHashMap<String, JsonElement>,
+    ): List<String> {
+        val protected = mutableListOf<String>()
+        val dnsServers = (root["dns"] as? JsonObject)?.get("servers") as? JsonArray
+        if (dnsServers != null) {
+            for (elem in dnsServers) {
+                val obj = elem as? JsonObject ?: continue
+                if ((obj["type"] as? JsonPrimitive)?.contentOrNull != "fakeip") continue
+                (obj["inet4_range"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }?.let(protected::add)
+                (obj["inet6_range"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }?.let(protected::add)
             }
         }
-        rules.add(
-            insertAt,
+        val tunAddresses = asStringList(tunMap["address"])
+        for (dnsAddr in asStringList(tunMap["dns_address"])) {
+            if (tunAddresses.none { cidrsOverlap(it, dnsAddr) }) {
+                protected.add(dnsAddr)
+            }
+        }
+        return protected
+    }
+
+    private fun cidrsOverlap(cidrA: String, cidrB: String): Boolean {
+        val (bytesA, prefixA) = parseCidrBytes(cidrA) ?: return false
+        val (bytesB, prefixB) = parseCidrBytes(cidrB) ?: return false
+        if (bytesA.size != bytesB.size) return false
+        val minPrefix = minOf(prefixA, prefixB)
+        val fullBytes = minPrefix / 8
+        val remBits = minPrefix % 8
+        for (i in 0 until fullBytes) {
+            if (bytesA[i] != bytesB[i]) return false
+        }
+        if (remBits > 0) {
+            val mask = (0xFF shl (8 - remBits)) and 0xFF
+            if ((bytesA[fullBytes].toInt() and mask) != (bytesB[fullBytes].toInt() and mask)) return false
+        }
+        return true
+    }
+
+    private fun parseCidrBytes(raw: String): Pair<ByteArray, Int>? {
+        val text = raw.trim()
+        val slash = text.indexOf('/')
+        val ipPart = if (slash >= 0) text.substring(0, slash) else text
+        val bytes = parseNumericIpBytes(ipPart) ?: return null
+        val maxPrefix = bytes.size * 8
+        val prefix = if (slash >= 0) {
+            parsePrefixLength(text.substring(slash + 1))?.takeIf { it in 0..maxPrefix } ?: return null
+        } else {
+            maxPrefix
+        }
+        return bytes to prefix
+    }
+
+    private fun resolveOrCreateDirectOutbound(root: LinkedHashMap<String, JsonElement>): Pair<String, Boolean> {
+        val outbounds = (root["outbounds"] as? JsonArray)?.toMutableList() ?: mutableListOf()
+        var fallbackDirectTag: String? = null
+        val usedTags = HashSet<String>()
+        for (elem in outbounds) {
+            val obj = elem as? JsonObject ?: continue
+            val tag = (obj["tag"] as? JsonPrimitive)?.contentOrNull
+            if (!tag.isNullOrBlank()) usedTags.add(tag)
+            if ((obj["type"] as? JsonPrimitive)?.contentOrNull != "direct" || tag.isNullOrBlank()) continue
+            if (obj.keys.none { it in NON_BYPASSABLE_DIRECT_KEYS }) {
+                return tag to true
+            }
+            if (fallbackDirectTag == null) {
+                fallbackDirectTag = tag
+            }
+        }
+        if (fallbackDirectTag != null) {
+            return fallbackDirectTag to false
+        }
+        var newTag = "narabox-direct"
+        var idx = 2
+        while (newTag in usedTags) {
+            newTag = "narabox-direct-$idx"
+            idx++
+        }
+        outbounds.add(
             JsonObject(
                 mapOf(
-                    "ip_is_private" to JsonPrimitive(true),
-                    "action" to JsonPrimitive("bypass"),
+                    "type" to JsonPrimitive("direct"),
+                    "tag" to JsonPrimitive(newTag),
                 ),
             ),
         )
+        root["outbounds"] = JsonArray(outbounds)
+        return newTag to true
+    }
+
+    private fun ensurePrivateIpBypassRule(
+        root: LinkedHashMap<String, JsonElement>,
+        routeObj: LinkedHashMap<String, JsonElement>,
+        useKernelBypass: Boolean,
+    ): Boolean {
+        val rules = (routeObj["rules"] as? JsonArray)?.toMutableList() ?: mutableListOf()
+        val hasPrivateRule = rules.any { elem ->
+            val obj = elem as? JsonObject ?: return@any false
+            (obj["ip_is_private"] as? JsonPrimitive)?.booleanOrNull == true &&
+                (obj["invert"] as? JsonPrimitive)?.booleanOrNull != true
+        }
+        if (hasPrivateRule) return false
+        var lastPreRuleIndex = -1
+        for (i in rules.indices) {
+            val obj = rules[i] as? JsonObject ?: continue
+            val action = (obj["action"] as? JsonPrimitive)?.contentOrNull
+            val protocols = asStringList(obj["protocol"])
+            if (action == "sniff" || action == "hijack-dns" || "dns" in protocols) {
+                lastPreRuleIndex = i
+            }
+        }
+        val (directTag, isPlainDirect) = resolveOrCreateDirectOutbound(root)
+        val ruleMap = LinkedHashMap<String, JsonElement>()
+        ruleMap["ip_is_private"] = JsonPrimitive(true)
+        ruleMap["outbound"] = JsonPrimitive(directTag)
+        if (useKernelBypass && isPlainDirect) {
+            ruleMap["action"] = JsonPrimitive("bypass")
+        }
+        rules.add(lastPreRuleIndex + 1, JsonObject(ruleMap))
         routeObj["rules"] = JsonArray(rules)
         return true
     }
@@ -1116,9 +1222,33 @@ object RuntimeTunInjector {
             params.dnsStrategy.isNotBlank() ||
             params.dnsTimeout.isNotBlank() ||
             params.dnsCacheCapacity >= 1024
-        if (!hasAny) return
+        val stripFakeIpV6 = !params.ipv6Enabled && params.runMode != ServiceMode.NORMAL
+        if (!hasAny && !stripFakeIpV6) return
 
         val dnsMap = LinkedHashMap<String, JsonElement>(dnsElem)
+        var changed = hasAny
+        if (stripFakeIpV6) {
+            val servers = dnsMap["servers"] as? JsonArray
+            if (servers != null) {
+                var serversChanged = false
+                val updatedServers = servers.map { elem ->
+                    val obj = elem as? JsonObject ?: return@map elem
+                    if ((obj["type"] as? JsonPrimitive)?.contentOrNull != "fakeip") return@map elem
+                    val hasV4 = !(obj["inet4_range"] as? JsonPrimitive)?.contentOrNull.isNullOrBlank()
+                    if (hasV4 && obj.containsKey("inet6_range")) {
+                        serversChanged = true
+                        JsonObject(obj.filterKeys { it != "inet6_range" })
+                    } else {
+                        elem
+                    }
+                }
+                if (serversChanged) {
+                    dnsMap["servers"] = JsonArray(updatedServers)
+                    changed = true
+                }
+            }
+        }
+        if (!changed) return
         if (params.dnsDisableCache) {
             // sing-box rejects `optimistic` combined with `disable_cache`.
             dnsMap["disable_cache"] = JsonPrimitive(true)

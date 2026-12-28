@@ -900,7 +900,7 @@
     <string name="tun_root_process_policy">Root 进程策略（UID 0）</string>
     <string name="tun_root_policy_include">接管 Root（默认）</string>
     <string name="tun_root_policy_default">跟随应用与配置</string>
-    <string name="tun_root_policy_exclude">绕过 Root</string>
+    <string name="tun_root_policy_exclude">绕过 Root（会跳过系统 netd，导致 DNS 劫持与 FakeIP 失效）</string>
     <string name="tun_interface_filter">网络接口筛选</string>
     <string name="tun_interface_filter_all">跟随配置</string>
     <string name="tun_interface_filter_include">包含（本机 + 指定接口）</string>
