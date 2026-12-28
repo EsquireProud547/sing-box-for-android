@@ -484,8 +484,6 @@
     <string name="tailscale_state">Stanje</string>
     <string name="tailscale_network">Omrežje</string>
     <string name="tailscale_hostname">Ime gostitelja</string>
-    <string name="tailscale_open_auth_url">Odpri URL za preverjanje pristnosti</string>
-    <string name="tailscale_open_auth_url_qr_code">Pokaži kodo QR URL-ja za preverjanje pristnosti</string>
     <string name="tailscale_this_device">Ta naprava</string>
     <string name="tailscale_logout">Odjava</string>
     <string name="tailscale_reauthenticate">Znova preveri pristnost</string>
@@ -728,9 +726,14 @@
     <string name="endpoints">Končne točke</string>
     <string name="endpoint_status">Status</string>
     <string name="endpoint_state">Stanje</string>
+    <string name="endpoint_last_error">Zadnja napaka</string>
     <string name="endpoint_authentication">Preverjanje pristnosti</string>
     <string name="endpoint_open_auth_url">Odpri URL za preverjanje pristnosti</string>
     <string name="endpoint_open_auth_url_qr_code">Pokaži kodo QR URL-ja za preverjanje pristnosti</string>
+    <string name="endpoint_request_device_code">Pridobi kodo naprave</string>
+    <string name="endpoint_open_verification_page">Odpri stran za preverjanje</string>
+    <string name="endpoint_auth_code">Koda</string>
+    <string name="endpoint_local_login">Odprite stran za prijavo v napravi, v kateri se izvaja sing-box.</string>
     <string name="endpoint_server">Strežnik</string>
     <string name="endpoint_network">Omrežje</string>
     <string name="endpoint_cipher">Šifra</string>
@@ -746,4 +749,11 @@
     <string name="endpoint_browser_cookie_missing">Preverjanje pristnosti v brskalniku se je končalo brez zahtevanega piškotka VPN.</string>
     <string name="endpoint_browser_navigation_failed">Krmarjenje v brskalniku ni uspelo: %1$s</string>
     <string name="endpoint_browser_unavailable">Preverjanje pristnosti v brskalniku v tej napravi ni na voljo.</string>
+
+    <string name="netbird_devices">Naprave</string>
+    <string name="netbird_networks">Omrežja</string>
+    <string name="netbird_addresses">Naslovi NetBird</string>
+    <string name="netbird_idle">Nedejavno</string>
+    <string name="netbird_relayed">Povezava prek posrednika</string>
+    <string name="netbird_relay_server">Posredniški strežnik</string>
 </resources>

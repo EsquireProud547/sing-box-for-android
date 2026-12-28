@@ -476,8 +476,6 @@
     <string name="tailscale_state">Күйі</string>
     <string name="tailscale_network">Желі</string>
     <string name="tailscale_hostname">Хост атауы</string>
-    <string name="tailscale_open_auth_url">Аутентификация URL мекенжайын ашу</string>
-    <string name="tailscale_open_auth_url_qr_code">Аутентификация URL мекенжайының QR кодын көрсету</string>
     <string name="tailscale_this_device">Осы құрылғы</string>
     <string name="tailscale_logout">Шығу</string>
     <string name="tailscale_reauthenticate">Қайта аутентификациялау</string>
@@ -716,9 +714,14 @@
     <string name="endpoints">Соңғы нүктелер</string>
     <string name="endpoint_status">Мәртебесі</string>
     <string name="endpoint_state">Күйі</string>
+    <string name="endpoint_last_error">Соңғы қате</string>
     <string name="endpoint_authentication">Аутентификация</string>
     <string name="endpoint_open_auth_url">Аутентификация URL мекенжайын ашу</string>
     <string name="endpoint_open_auth_url_qr_code">Аутентификация URL мекенжайының QR кодын көрсету</string>
+    <string name="endpoint_request_device_code">Құрылғы кодын алу</string>
+    <string name="endpoint_open_verification_page">Растау бетін ашу</string>
+    <string name="endpoint_auth_code">Код</string>
+    <string name="endpoint_local_login">Кіру бетін sing-box іске қосулы құрылғыда ашыңыз.</string>
     <string name="endpoint_server">Сервер</string>
     <string name="endpoint_network">Желі</string>
     <string name="endpoint_cipher">Шифр</string>
@@ -734,4 +737,11 @@
     <string name="endpoint_browser_cookie_missing">Браузер аутентификациясы қажетті VPN cookie файлынсыз аяқталды.</string>
     <string name="endpoint_browser_navigation_failed">Браузерде өту мүмкін болмады: %1$s</string>
     <string name="endpoint_browser_unavailable">Бұл құрылғыда браузер аутентификациясы қолжетімсіз.</string>
+
+    <string name="netbird_devices">Құрылғылар</string>
+    <string name="netbird_networks">Желілер</string>
+    <string name="netbird_addresses">NetBird мекенжайлары</string>
+    <string name="netbird_idle">Бос күйде</string>
+    <string name="netbird_relayed">Ретрансляция арқылы қосылым</string>
+    <string name="netbird_relay_server">Ретрансляция сервері</string>
 </resources>

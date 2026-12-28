@@ -476,8 +476,6 @@
     <string name="tailscale_state">وضعیت</string>
     <string name="tailscale_network">شبکه</string>
     <string name="tailscale_hostname">نام میزبان</string>
-    <string name="tailscale_open_auth_url">باز کردن لینک احراز هویت</string>
-    <string name="tailscale_open_auth_url_qr_code">نمایش QR کد لینک احراز هویت</string>
     <string name="tailscale_this_device">این دستگاه</string>
     <string name="tailscale_logout">خروج از حساب</string>
     <string name="tailscale_reauthenticate">احراز هویت مجدد</string>
@@ -716,9 +714,14 @@
     <string name="endpoints">نقاط پایانی</string>
     <string name="endpoint_status">وضعیت</string>
     <string name="endpoint_state">وضعیت</string>
+    <string name="endpoint_last_error">آخرین خطا</string>
     <string name="endpoint_authentication">احراز هویت</string>
     <string name="endpoint_open_auth_url">باز کردن لینک احراز هویت</string>
     <string name="endpoint_open_auth_url_qr_code">نمایش QR کد لینک احراز هویت</string>
+    <string name="endpoint_request_device_code">دریافت کد دستگاه</string>
+    <string name="endpoint_open_verification_page">باز کردن صفحهٔ تأیید</string>
+    <string name="endpoint_auth_code">کد</string>
+    <string name="endpoint_local_login">صفحه ورود را در دستگاهی که sing-box روی آن اجرا می‌شود باز کنید.</string>
     <string name="endpoint_server">سرور</string>
     <string name="endpoint_network">شبکه</string>
     <string name="endpoint_cipher">الگوریتم رمزنگاری</string>
@@ -734,4 +737,11 @@
     <string name="endpoint_browser_cookie_missing">احراز هویت مرورگر تکمیل شد، اما کوکی VPN موردنیاز دریافت نشد.</string>
     <string name="endpoint_browser_navigation_failed">پیمایش مرورگر ناموفق بود: %1$s</string>
     <string name="endpoint_browser_unavailable">احراز هویت مرورگر در این دستگاه در دسترس نیست.</string>
+
+    <string name="netbird_devices">دستگاه‌ها</string>
+    <string name="netbird_networks">شبکه‌ها</string>
+    <string name="netbird_addresses">آدرس‌های NetBird</string>
+    <string name="netbird_idle">بیکار</string>
+    <string name="netbird_relayed">اتصال رله‌شده</string>
+    <string name="netbird_relay_server">سرور رله</string>
 </resources>

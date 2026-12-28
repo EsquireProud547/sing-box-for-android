@@ -476,8 +476,6 @@
     <string name="tailscale_state">Durum</string>
     <string name="tailscale_network">Ağ</string>
     <string name="tailscale_hostname">Ana Makine Adı</string>
-    <string name="tailscale_open_auth_url">Kimlik Doğrulama URL’sini Aç</string>
-    <string name="tailscale_open_auth_url_qr_code">Kimlik Doğrulama URL’sinin QR Kodunu Göster</string>
     <string name="tailscale_this_device">Bu Cihaz</string>
     <string name="tailscale_logout">Oturumu kapat</string>
     <string name="tailscale_reauthenticate">Yeniden Kimlik Doğrula</string>
@@ -716,9 +714,14 @@
     <string name="endpoints">Uç Noktalar</string>
     <string name="endpoint_status">Durum</string>
     <string name="endpoint_state">Durum</string>
+    <string name="endpoint_last_error">Son Hata</string>
     <string name="endpoint_authentication">Kimlik Doğrulama</string>
     <string name="endpoint_open_auth_url">Kimlik Doğrulama URL’sini Aç</string>
     <string name="endpoint_open_auth_url_qr_code">Kimlik Doğrulama URL’sinin QR Kodunu Göster</string>
+    <string name="endpoint_request_device_code">Cihaz Kodunu Al</string>
+    <string name="endpoint_open_verification_page">Doğrulama Sayfasını Aç</string>
+    <string name="endpoint_auth_code">Kod</string>
+    <string name="endpoint_local_login">Oturum açma sayfasını sing-box’ın çalıştığı cihazda açın.</string>
     <string name="endpoint_server">Sunucu</string>
     <string name="endpoint_network">Ağ</string>
     <string name="endpoint_cipher">Şifre Algoritması</string>
@@ -734,4 +737,11 @@
     <string name="endpoint_browser_cookie_missing">Tarayıcı kimlik doğrulaması gerekli VPN çerezi olmadan tamamlandı.</string>
     <string name="endpoint_browser_navigation_failed">Tarayıcıda gezinme başarısız oldu: %1$s</string>
     <string name="endpoint_browser_unavailable">Tarayıcı kimlik doğrulaması bu cihazda kullanılamıyor.</string>
+
+    <string name="netbird_devices">Cihazlar</string>
+    <string name="netbird_networks">Ağlar</string>
+    <string name="netbird_addresses">NetBird Adresleri</string>
+    <string name="netbird_idle">Boşta</string>
+    <string name="netbird_relayed">Aktarmalı bağlantı</string>
+    <string name="netbird_relay_server">Aktarma sunucusu</string>
 </resources>

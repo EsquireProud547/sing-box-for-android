@@ -492,8 +492,6 @@
     <string name="tailscale_state">الحالة</string>
     <string name="tailscale_network">الشبكة</string>
     <string name="tailscale_hostname">اسم المضيف</string>
-    <string name="tailscale_open_auth_url">فتح URL المصادقة</string>
-    <string name="tailscale_open_auth_url_qr_code">عرض رمز QR لـ URL المصادقة</string>
     <string name="tailscale_this_device">هذا الجهاز</string>
     <string name="tailscale_logout">تسجيل الخروج</string>
     <string name="tailscale_reauthenticate">إعادة المصادقة</string>
@@ -740,9 +738,14 @@
     <string name="endpoints">نقاط النهاية</string>
     <string name="endpoint_status">الحالة</string>
     <string name="endpoint_state">الحالة</string>
+    <string name="endpoint_last_error">آخر خطأ</string>
     <string name="endpoint_authentication">المصادقة</string>
     <string name="endpoint_open_auth_url">فتح URL المصادقة</string>
     <string name="endpoint_open_auth_url_qr_code">عرض رمز QR لـ URL المصادقة</string>
+    <string name="endpoint_request_device_code">الحصول على رمز الجهاز</string>
+    <string name="endpoint_open_verification_page">فتح صفحة التحقق</string>
+    <string name="endpoint_auth_code">الرمز</string>
+    <string name="endpoint_local_login">افتح صفحة تسجيل الدخول على الجهاز الذي يعمل عليه sing-box.</string>
     <string name="endpoint_server">الخادم</string>
     <string name="endpoint_network">الشبكة</string>
     <string name="endpoint_cipher">التشفير</string>
@@ -758,4 +761,11 @@
     <string name="endpoint_browser_cookie_missing">اكتملت المصادقة عبر المتصفح بدون ملف تعريف ارتباط VPN المطلوب.</string>
     <string name="endpoint_browser_navigation_failed">فشل التنقل في المتصفح: %1$s</string>
     <string name="endpoint_browser_unavailable">المصادقة عبر المتصفح غير متاحة على هذا الجهاز.</string>
+
+    <string name="netbird_devices">الأجهزة</string>
+    <string name="netbird_networks">الشبكات</string>
+    <string name="netbird_addresses">عناوين NetBird</string>
+    <string name="netbird_idle">خامل</string>
+    <string name="netbird_relayed">اتصال مرحَّل</string>
+    <string name="netbird_relay_server">خادم الترحيل</string>
 </resources>

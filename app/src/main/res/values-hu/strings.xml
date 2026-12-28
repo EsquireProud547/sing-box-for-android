@@ -476,8 +476,6 @@
     <string name="tailscale_state">Állapot</string>
     <string name="tailscale_network">Hálózat</string>
     <string name="tailscale_hostname">Gazdagépnév</string>
-    <string name="tailscale_open_auth_url">Hitelesítési URL megnyitása</string>
-    <string name="tailscale_open_auth_url_qr_code">Hitelesítési URL QR-kódjának megjelenítése</string>
     <string name="tailscale_this_device">Ez az eszköz</string>
     <string name="tailscale_logout">Kijelentkezés</string>
     <string name="tailscale_reauthenticate">Újrahitelesítés</string>
@@ -716,9 +714,14 @@
     <string name="endpoints">Végpontok</string>
     <string name="endpoint_status">Állapot</string>
     <string name="endpoint_state">Állapot</string>
+    <string name="endpoint_last_error">Legutóbbi hiba</string>
     <string name="endpoint_authentication">Hitelesítés</string>
     <string name="endpoint_open_auth_url">Hitelesítési URL megnyitása</string>
     <string name="endpoint_open_auth_url_qr_code">Hitelesítési URL QR-kódjának megjelenítése</string>
+    <string name="endpoint_request_device_code">Eszközkód lekérése</string>
+    <string name="endpoint_open_verification_page">Ellenőrző oldal megnyitása</string>
+    <string name="endpoint_auth_code">Kód</string>
+    <string name="endpoint_local_login">Nyissa meg a bejelentkezési oldalt azon az eszközön, amelyen a sing-box fut.</string>
     <string name="endpoint_server">Kiszolgáló</string>
     <string name="endpoint_network">Hálózat</string>
     <string name="endpoint_cipher">Titkosítás</string>
@@ -734,4 +737,11 @@
     <string name="endpoint_browser_cookie_missing">A böngészős hitelesítés a szükséges VPN-cookie nélkül fejeződött be.</string>
     <string name="endpoint_browser_navigation_failed">A böngészőben történő navigáció sikertelen: %1$s</string>
     <string name="endpoint_browser_unavailable">A böngészős hitelesítés nem érhető el ezen az eszközön.</string>
+
+    <string name="netbird_devices">Eszközök</string>
+    <string name="netbird_networks">Hálózatok</string>
+    <string name="netbird_addresses">NetBird-címek</string>
+    <string name="netbird_idle">Tétlen</string>
+    <string name="netbird_relayed">Továbbított kapcsolat</string>
+    <string name="netbird_relay_server">Továbbítószerver</string>
 </resources>

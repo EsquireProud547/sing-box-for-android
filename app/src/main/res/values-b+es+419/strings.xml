@@ -480,8 +480,6 @@
     <string name="tailscale_state">Situación</string>
     <string name="tailscale_network">Red</string>
     <string name="tailscale_hostname">Nombre de host</string>
-    <string name="tailscale_open_auth_url">Abrir URL de autenticación</string>
-    <string name="tailscale_open_auth_url_qr_code">Mostrar código QR de la URL de autenticación</string>
     <string name="tailscale_this_device">Este dispositivo</string>
     <string name="tailscale_logout">Cerrar sesión</string>
     <string name="tailscale_reauthenticate">Volver a autenticar</string>
@@ -722,9 +720,14 @@
     <string name="endpoints">Endpoints</string>
     <string name="endpoint_status">Estado</string>
     <string name="endpoint_state">Situación</string>
+    <string name="endpoint_last_error">Último error</string>
     <string name="endpoint_authentication">Autenticación</string>
     <string name="endpoint_open_auth_url">Abrir URL de autenticación</string>
     <string name="endpoint_open_auth_url_qr_code">Mostrar código QR de la URL de autenticación</string>
+    <string name="endpoint_request_device_code">Obtener código de dispositivo</string>
+    <string name="endpoint_open_verification_page">Abrir página de verificación</string>
+    <string name="endpoint_auth_code">Código</string>
+    <string name="endpoint_local_login">Abre la página de inicio de sesión en el dispositivo que ejecuta sing-box.</string>
     <string name="endpoint_server">Servidor</string>
     <string name="endpoint_network">Red</string>
     <string name="endpoint_cipher">Cifrado</string>
@@ -740,4 +743,11 @@
     <string name="endpoint_browser_cookie_missing">La autenticación mediante navegador finalizó sin la cookie de VPN necesaria.</string>
     <string name="endpoint_browser_navigation_failed">Error de navegación del navegador: %1$s</string>
     <string name="endpoint_browser_unavailable">La autenticación mediante navegador no está disponible en este dispositivo.</string>
+
+    <string name="netbird_devices">Dispositivos</string>
+    <string name="netbird_networks">Redes</string>
+    <string name="netbird_addresses">Direcciones de NetBird</string>
+    <string name="netbird_idle">Inactivo</string>
+    <string name="netbird_relayed">Conexión retransmitida</string>
+    <string name="netbird_relay_server">Servidor de retransmisión</string>
 </resources>

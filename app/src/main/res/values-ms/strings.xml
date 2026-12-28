@@ -472,8 +472,6 @@
     <string name="tailscale_state">Keadaan</string>
     <string name="tailscale_network">Rangkaian</string>
     <string name="tailscale_hostname">Nama hos</string>
-    <string name="tailscale_open_auth_url">Buka URL pengesahan</string>
-    <string name="tailscale_open_auth_url_qr_code">Tunjukkan kod QR URL pengesahan</string>
     <string name="tailscale_this_device">Peranti ini</string>
     <string name="tailscale_logout">Log keluar</string>
     <string name="tailscale_reauthenticate">Sahkan semula</string>
@@ -710,9 +708,14 @@
     <string name="endpoints">Titik akhir</string>
     <string name="endpoint_status">Status</string>
     <string name="endpoint_state">Keadaan</string>
+    <string name="endpoint_last_error">Ralat terakhir</string>
     <string name="endpoint_authentication">Pengesahan</string>
     <string name="endpoint_open_auth_url">Buka URL pengesahan</string>
     <string name="endpoint_open_auth_url_qr_code">Tunjukkan kod QR URL pengesahan</string>
+    <string name="endpoint_request_device_code">Dapatkan kod peranti</string>
+    <string name="endpoint_open_verification_page">Buka halaman pengesahan</string>
+    <string name="endpoint_auth_code">Kod</string>
+    <string name="endpoint_local_login">Buka halaman log masuk pada peranti yang menjalankan sing-box.</string>
     <string name="endpoint_server">Pelayan</string>
     <string name="endpoint_network">Rangkaian</string>
     <string name="endpoint_cipher">Sifer</string>
@@ -728,4 +731,11 @@
     <string name="endpoint_browser_cookie_missing">Pengesahan pelayar selesai tanpa kuki VPN yang diperlukan.</string>
     <string name="endpoint_browser_navigation_failed">Navigasi pelayar gagal: %1$s</string>
     <string name="endpoint_browser_unavailable">Pengesahan pelayar tidak tersedia pada peranti ini.</string>
+
+    <string name="netbird_devices">Peranti</string>
+    <string name="netbird_networks">Rangkaian</string>
+    <string name="netbird_addresses">Alamat NetBird</string>
+    <string name="netbird_idle">Melahu</string>
+    <string name="netbird_relayed">Sambungan geganti</string>
+    <string name="netbird_relay_server">Pelayan geganti</string>
 </resources>

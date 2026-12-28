@@ -480,8 +480,6 @@
     <string name="tailscale_state">מצב</string>
     <string name="tailscale_network">רשת</string>
     <string name="tailscale_hostname">שם מארח</string>
-    <string name="tailscale_open_auth_url">פתיחת כתובת האימות</string>
-    <string name="tailscale_open_auth_url_qr_code">הצגת קוד QR של כתובת האימות</string>
     <string name="tailscale_this_device">המכשיר הזה</string>
     <string name="tailscale_logout">התנתקות</string>
     <string name="tailscale_reauthenticate">אימות מחדש</string>
@@ -722,9 +720,14 @@
     <string name="endpoints">נקודות קצה</string>
     <string name="endpoint_status">סטטוס</string>
     <string name="endpoint_state">מצב</string>
+    <string name="endpoint_last_error">שגיאה אחרונה</string>
     <string name="endpoint_authentication">אימות</string>
     <string name="endpoint_open_auth_url">פתיחת כתובת האימות</string>
     <string name="endpoint_open_auth_url_qr_code">הצגת קוד QR של כתובת האימות</string>
+    <string name="endpoint_request_device_code">קבלת קוד למכשיר</string>
+    <string name="endpoint_open_verification_page">פתיחת דף האימות</string>
+    <string name="endpoint_auth_code">קוד</string>
+    <string name="endpoint_local_login">יש לפתוח את דף ההתחברות במכשיר שבו פועל sing-box.</string>
     <string name="endpoint_server">שרת</string>
     <string name="endpoint_network">רשת</string>
     <string name="endpoint_cipher">צופן</string>
@@ -740,4 +743,11 @@
     <string name="endpoint_browser_cookie_missing">האימות בדפדפן הסתיים ללא קובץ ה-cookie הנדרש של ה-VPN.</string>
     <string name="endpoint_browser_navigation_failed">הניווט בדפדפן נכשל: %1$s</string>
     <string name="endpoint_browser_unavailable">אימות בדפדפן אינו זמין במכשיר הזה.</string>
+
+    <string name="netbird_devices">מכשירים</string>
+    <string name="netbird_networks">רשתות</string>
+    <string name="netbird_addresses">כתובות NetBird</string>
+    <string name="netbird_idle">לא פעיל</string>
+    <string name="netbird_relayed">חיבור דרך ממסר</string>
+    <string name="netbird_relay_server">שרת ממסר</string>
 </resources>

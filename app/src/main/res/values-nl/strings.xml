@@ -476,8 +476,6 @@
     <string name="tailscale_state">Toestand</string>
     <string name="tailscale_network">Netwerk</string>
     <string name="tailscale_hostname">Hostnaam</string>
-    <string name="tailscale_open_auth_url">Authenticatie-URL openen</string>
-    <string name="tailscale_open_auth_url_qr_code">QR-code van authenticatie-URL tonen</string>
     <string name="tailscale_this_device">Dit apparaat</string>
     <string name="tailscale_logout">Uitloggen</string>
     <string name="tailscale_reauthenticate">Opnieuw authenticeren</string>
@@ -716,9 +714,14 @@
     <string name="endpoints">Eindpunten</string>
     <string name="endpoint_status">Status</string>
     <string name="endpoint_state">Toestand</string>
+    <string name="endpoint_last_error">Laatste fout</string>
     <string name="endpoint_authentication">Authenticatie</string>
     <string name="endpoint_open_auth_url">Authenticatie-URL openen</string>
     <string name="endpoint_open_auth_url_qr_code">QR-code van authenticatie-URL tonen</string>
+    <string name="endpoint_request_device_code">Apparaatcode ophalen</string>
+    <string name="endpoint_open_verification_page">Verificatiepagina openen</string>
+    <string name="endpoint_auth_code">Code</string>
+    <string name="endpoint_local_login">Open de inlogpagina op het apparaat waarop sing-box actief is.</string>
     <string name="endpoint_server">Server</string>
     <string name="endpoint_network">Netwerk</string>
     <string name="endpoint_cipher">Versleuteling</string>
@@ -734,4 +737,11 @@
     <string name="endpoint_browser_cookie_missing">Browserauthenticatie is voltooid zonder de vereiste VPN-cookie.</string>
     <string name="endpoint_browser_navigation_failed">Browsernavigatie mislukt: %1$s</string>
     <string name="endpoint_browser_unavailable">Browserauthenticatie is niet beschikbaar op dit apparaat.</string>
+
+    <string name="netbird_devices">Apparaten</string>
+    <string name="netbird_networks">Netwerken</string>
+    <string name="netbird_addresses">NetBird-adressen</string>
+    <string name="netbird_idle">Inactief</string>
+    <string name="netbird_relayed">Verbinding via relay</string>
+    <string name="netbird_relay_server">Relayserver</string>
 </resources>

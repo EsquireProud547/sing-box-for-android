@@ -476,8 +476,6 @@
     <string name="tailscale_state">നില</string>
     <string name="tailscale_network">നെറ്റ്‌വർക്ക്</string>
     <string name="tailscale_hostname">ഹോസ്റ്റ്നെയിം</string>
-    <string name="tailscale_open_auth_url">ഓതന്റിക്കേഷൻ URL തുറക്കൂ</string>
-    <string name="tailscale_open_auth_url_qr_code">ഓതന്റിക്കേഷൻ URL QR കോഡ് കാണിക്കൂ</string>
     <string name="tailscale_this_device">ഈ ഡിവൈസ്</string>
     <string name="tailscale_logout">ലോഗ് ഔട്ട് ചെയ്യൂ</string>
     <string name="tailscale_reauthenticate">വീണ്ടും ഓതന്റിക്കേറ്റ് ചെയ്യൂ</string>
@@ -716,9 +714,14 @@
     <string name="endpoints">എൻഡ്‌പോയിന്റുകൾ</string>
     <string name="endpoint_status">സ്റ്റാറ്റസ്</string>
     <string name="endpoint_state">നില</string>
+    <string name="endpoint_last_error">അവസാനത്തെ പിശക്</string>
     <string name="endpoint_authentication">ഓതന്റിക്കേഷൻ</string>
     <string name="endpoint_open_auth_url">ഓതന്റിക്കേഷൻ URL തുറക്കൂ</string>
     <string name="endpoint_open_auth_url_qr_code">ഓതന്റിക്കേഷൻ URL QR കോഡ് കാണിക്കൂ</string>
+    <string name="endpoint_request_device_code">ഡിവൈസ് കോഡ് നേടൂ</string>
+    <string name="endpoint_open_verification_page">പരിശോധനാ പേജ് തുറക്കൂ</string>
+    <string name="endpoint_auth_code">കോഡ്</string>
+    <string name="endpoint_local_login">sing-box പ്രവർത്തിക്കുന്ന ഡിവൈസിൽ ലോഗിൻ പേജ് തുറക്കൂ.</string>
     <string name="endpoint_server">സെർവർ</string>
     <string name="endpoint_network">നെറ്റ്‌വർക്ക്</string>
     <string name="endpoint_cipher">സൈഫർ</string>
@@ -734,4 +737,11 @@
     <string name="endpoint_browser_cookie_missing">ആവശ്യമായ VPN കുക്കി ഇല്ലാതെ ബ്രൗസർ ഓതന്റിക്കേഷൻ പൂർത്തിയായി.</string>
     <string name="endpoint_browser_navigation_failed">ബ്രൗസർ നാവിഗേഷൻ പരാജയപ്പെട്ടു: %1$s</string>
     <string name="endpoint_browser_unavailable">ഈ ഡിവൈസിൽ ബ്രൗസർ ഓതന്റിക്കേഷൻ ലഭ്യമല്ല.</string>
+
+    <string name="netbird_devices">ഡിവൈസുകൾ</string>
+    <string name="netbird_networks">നെറ്റ്‌വർക്കുകൾ</string>
+    <string name="netbird_addresses">NetBird വിലാസങ്ങൾ</string>
+    <string name="netbird_idle">നിഷ്ക്രിയം</string>
+    <string name="netbird_relayed">റിലേ കണക്ഷൻ</string>
+    <string name="netbird_relay_server">റിലേ സെർവർ</string>
 </resources>

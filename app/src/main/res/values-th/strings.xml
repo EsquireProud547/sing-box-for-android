@@ -472,8 +472,6 @@
     <string name="tailscale_state">สถานะ</string>
     <string name="tailscale_network">เครือข่าย</string>
     <string name="tailscale_hostname">ชื่อโฮสต์</string>
-    <string name="tailscale_open_auth_url">เปิด URL การยืนยันตัวตน</string>
-    <string name="tailscale_open_auth_url_qr_code">แสดง QR code ของ URL การยืนยันตัวตน</string>
     <string name="tailscale_this_device">อุปกรณ์นี้</string>
     <string name="tailscale_logout">ออกจากระบบ</string>
     <string name="tailscale_reauthenticate">ยืนยันตัวตนอีกครั้ง</string>
@@ -710,9 +708,14 @@
     <string name="endpoints">เอนด์พอยต์</string>
     <string name="endpoint_status">สถานะ</string>
     <string name="endpoint_state">สถานะ</string>
+    <string name="endpoint_last_error">ข้อผิดพลาดล่าสุด</string>
     <string name="endpoint_authentication">การยืนยันตัวตน</string>
     <string name="endpoint_open_auth_url">เปิด URL การยืนยันตัวตน</string>
     <string name="endpoint_open_auth_url_qr_code">แสดง QR code ของ URL การยืนยันตัวตน</string>
+    <string name="endpoint_request_device_code">รับรหัสอุปกรณ์</string>
+    <string name="endpoint_open_verification_page">เปิดหน้ายืนยันตัวตน</string>
+    <string name="endpoint_auth_code">รหัส</string>
+    <string name="endpoint_local_login">เปิดหน้าเข้าสู่ระบบบนอุปกรณ์ที่กำลังใช้งาน sing-box</string>
     <string name="endpoint_server">เซิร์ฟเวอร์</string>
     <string name="endpoint_network">เครือข่าย</string>
     <string name="endpoint_cipher">การเข้ารหัส</string>
@@ -728,4 +731,11 @@
     <string name="endpoint_browser_cookie_missing">การยืนยันตัวตนผ่านเบราว์เซอร์เสร็จสิ้นแต่ไม่มีคุกกี้ VPN ที่จำเป็น</string>
     <string name="endpoint_browser_navigation_failed">การนำทางในเบราว์เซอร์ล้มเหลว: %1$s</string>
     <string name="endpoint_browser_unavailable">การยืนยันตัวตนผ่านเบราว์เซอร์ไม่พร้อมใช้งานบนอุปกรณ์นี้</string>
+
+    <string name="netbird_devices">อุปกรณ์</string>
+    <string name="netbird_networks">เครือข่าย</string>
+    <string name="netbird_addresses">ที่อยู่ NetBird</string>
+    <string name="netbird_idle">ไม่ได้ใช้งาน</string>
+    <string name="netbird_relayed">การเชื่อมต่อผ่านรีเลย์</string>
+    <string name="netbird_relay_server">เซิร์ฟเวอร์รีเลย์</string>
 </resources>

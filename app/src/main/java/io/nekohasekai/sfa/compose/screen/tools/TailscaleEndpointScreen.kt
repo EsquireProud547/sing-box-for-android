@@ -1,17 +1,12 @@
 package io.nekohasekai.sfa.compose.screen.tools
 
-import android.content.Intent
 import android.net.Uri
 import android.text.format.DateUtils
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -26,12 +21,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.Inbox
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.PowerSettingsNew
-import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Router
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material3.Badge
@@ -60,17 +53,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
+import io.nekohasekai.libbox.VPNAuthURL
 import io.nekohasekai.sfa.R
-import io.nekohasekai.sfa.compose.component.qr.QRCodeDialog
 import io.nekohasekai.sfa.compose.theme.LocalStatusColors
 import io.nekohasekai.sfa.compose.topbar.LocalScaffoldPadding
 import io.nekohasekai.sfa.compose.topbar.OverrideTopBar
-import io.nekohasekai.sfa.compose.util.QRCodeGenerator
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -110,9 +101,7 @@ fun TailscaleEndpointScreen(
         return
     }
 
-    val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var showAuthQRCode by remember { mutableStateOf(false) }
     val sendSessions by TaildropSendManager.sessions.collectAsState()
     val endpointSends = sendSessions.filter { it.endpointTag == endpointTag }
     val hasActiveSend = endpointSends.any { !it.finished }
@@ -127,15 +116,15 @@ fun TailscaleEndpointScreen(
             .padding(scaffoldPadding)
             .padding(vertical = 8.dp),
     ) {
-        val hasThisDevice = endpoint.backendState == "Running" && endpoint.selfPeer != null
-        val hasExitNode = endpoint.backendState == "Running" && endpoint.hasExitNodeCandidates
-        val hasTaildrop = endpoint.backendState == "Running" &&
-            (endpoint.taildropFileCount > 0 || endpointSends.isNotEmpty())
-        val hasAuth = endpoint.authURL.isNotEmpty()
+        val running = endpoint.backendState == "Running"
+        val hasThisDevice = running && endpoint.selfPeer != null
+        val hasExitNode = running && endpoint.hasExitNodeCandidates
+        val hasTaildrop = running && (endpoint.taildropFileCount > 0 || endpointSends.isNotEmpty())
+        val hasAuth = endpoint.backendState != "Stopped" && endpoint.authURL.isNotEmpty()
         val canReauthenticate = state.supportsReauthenticate && endpoint.backendState == "NeedsLogin" && !hasAuth && !endpoint.keyAuth
 
         // Status section
-        SectionHeader(stringResource(R.string.tailscale_status))
+        PeerSectionHeader(stringResource(R.string.tailscale_status))
         Card(
             modifier = Modifier
                 .fillMaxWidth()
@@ -187,7 +176,7 @@ fun TailscaleEndpointScreen(
                     ),
                     colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                 )
-                if (endpoint.backendState == "Running" && endpoint.selfPeer != null) {
+                if (hasThisDevice) {
                     val thisDeviceIsLast = !hasExitNode && !hasTaildrop && !hasAuth
                     ListItem(
                         headlineContent = {
@@ -364,44 +353,7 @@ fun TailscaleEndpointScreen(
                     )
                 }
                 if (hasAuth) {
-                    ListItem(
-                        headlineContent = {
-                            Text(
-                                stringResource(R.string.tailscale_open_auth_url),
-                                style = MaterialTheme.typography.bodyLarge,
-                            )
-                        },
-                        leadingContent = {
-                            Icon(
-                                Icons.AutoMirrored.Outlined.OpenInNew,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                            )
-                        },
-                        modifier = Modifier.clickable {
-                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(endpoint.authURL)))
-                        },
-                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                    )
-                    ListItem(
-                        headlineContent = {
-                            Text(
-                                stringResource(R.string.tailscale_open_auth_url_qr_code),
-                                style = MaterialTheme.typography.bodyLarge,
-                            )
-                        },
-                        leadingContent = {
-                            Icon(
-                                Icons.Default.QrCode2,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                            )
-                        },
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(bottomStart = 12.dp, bottomEnd = 12.dp))
-                            .clickable { showAuthQRCode = true },
-                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                    )
+                    AuthURLItems(VPNAuthURL(endpoint.authURL, local = false, code = "", deadline = 0))
                 }
                 if (canReauthenticate) {
                     ListItem(
@@ -427,10 +379,12 @@ fun TailscaleEndpointScreen(
             }
         }
 
+        if (!running) return@Column
+
         // User group sections
         for (group in endpoint.userGroups) {
             Spacer(modifier = Modifier.height(16.dp))
-            SectionHeader(group.displayName.ifEmpty { group.loginName })
+            PeerSectionHeader(group.displayName.ifEmpty { group.loginName })
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -447,12 +401,21 @@ fun TailscaleEndpointScreen(
                                 color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
                             )
                         }
-                        val canSSH = peer.online && peer.sshHostKeys.isNotEmpty() &&
-                            peer.tailscaleIPs.isNotEmpty() && peer.id != endpoint.selfPeer?.id
-                        var showSSHMenu by remember { mutableStateOf(false) }
+                        val canSSH = endpoint.canSSH(peer)
+                        var showSSHMenu by remember(canSSH) { mutableStateOf(false) }
                         Box {
                             PeerItem(
-                                peer = peer,
+                                name = peer.displayName,
+                                firstIP = peer.tailscaleIPs.firstOrNull(),
+                                badges = peerBadges(peer),
+                                indicator = {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(if (peer.online) Color(0xFF4CAF50) else Color.Gray),
+                                    )
+                                },
                                 onClick = {
                                     navController.navigate(
                                         "tools/tailscale/${Uri.encode(endpointTag)}/peer/${Uri.encode(peer.id)}",
@@ -498,99 +461,7 @@ fun TailscaleEndpointScreen(
 
         Spacer(modifier = Modifier.height(24.dp))
     }
-
-    if (showAuthQRCode && endpoint.authURL.isNotEmpty()) {
-        val qrBitmap = QRCodeGenerator.rememberBitmap(endpoint.authURL)
-        QRCodeDialog(
-            bitmap = qrBitmap,
-            onDismiss = { showAuthQRCode = false },
-        )
-    }
 }
-
-@Composable
-private fun SectionHeader(title: String) {
-    Text(
-        text = title,
-        style = MaterialTheme.typography.labelLarge,
-        color = MaterialTheme.colorScheme.primary,
-        modifier = Modifier.padding(horizontal = 32.dp, vertical = 8.dp),
-    )
-}
-
-@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
-@Composable
-private fun PeerItem(
-    peer: TailscalePeerData,
-    onClick: () -> Unit,
-    onLongClick: (() -> Unit)? = null,
-    modifier: Modifier = Modifier,
-) {
-    val badges = peerBadges(peer)
-    val firstIP = peer.tailscaleIPs.firstOrNull()
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .combinedClickable(
-                onClick = onClick,
-                onLongClick = onLongClick,
-            )
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalAlignment = Alignment.Top,
-    ) {
-        Box(
-            modifier = Modifier.height(24.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(8.dp)
-                    .clip(CircleShape)
-                    .background(if (peer.online) Color(0xFF4CAF50) else Color.Gray),
-            )
-        }
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            Text(
-                peer.displayName,
-                style = MaterialTheme.typography.bodyLarge,
-            )
-            if (firstIP != null) {
-                Text(
-                    firstIP,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            if (badges.isNotEmpty()) {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    for (badge in badges) {
-                        PeerBadgeView(badge)
-                    }
-                }
-            }
-        }
-        Box(
-            modifier = Modifier.height(24.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                contentDescription = null,
-                modifier = Modifier.size(20.dp),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-    }
-}
-
-private data class PeerBadge(val text: String, val color: Color)
 
 @Composable
 private fun peerBadges(peer: TailscalePeerData): List<PeerBadge> {
@@ -628,20 +499,6 @@ private fun peerBadges(peer: TailscalePeerData): List<PeerBadge> {
         badges += PeerBadge(stringResource(R.string.tailscale_ssh), Color(0xFF4CAF50))
     }
     return badges
-}
-
-@Composable
-private fun PeerBadgeView(badge: PeerBadge) {
-    Text(
-        text = badge.text,
-        style = MaterialTheme.typography.labelSmall,
-        color = Color.White,
-        maxLines = 1,
-        modifier = Modifier
-            .clip(RoundedCornerShape(50))
-            .background(badge.color)
-            .padding(horizontal = 6.dp, vertical = 2.dp),
-    )
 }
 
 @Composable

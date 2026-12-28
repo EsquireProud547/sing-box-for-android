@@ -476,8 +476,6 @@
     <string name="tailscale_state">Tilstand</string>
     <string name="tailscale_network">Netværk</string>
     <string name="tailscale_hostname">Værtsnavn</string>
-    <string name="tailscale_open_auth_url">Åbn godkendelses-URL</string>
-    <string name="tailscale_open_auth_url_qr_code">Vis QR-kode til godkendelses-URL</string>
     <string name="tailscale_this_device">Denne enhed</string>
     <string name="tailscale_logout">Log ud</string>
     <string name="tailscale_reauthenticate">Godkend igen</string>
@@ -716,9 +714,14 @@
     <string name="endpoints">Endepunkter</string>
     <string name="endpoint_status">Status</string>
     <string name="endpoint_state">Tilstand</string>
+    <string name="endpoint_last_error">Seneste fejl</string>
     <string name="endpoint_authentication">Godkendelse</string>
     <string name="endpoint_open_auth_url">Åbn godkendelses-URL</string>
     <string name="endpoint_open_auth_url_qr_code">Vis QR-kode til godkendelses-URL</string>
+    <string name="endpoint_request_device_code">Hent enhedskode</string>
+    <string name="endpoint_open_verification_page">Åbn bekræftelsessiden</string>
+    <string name="endpoint_auth_code">Kode</string>
+    <string name="endpoint_local_login">Åbn loginsiden på den enhed, der kører sing-box.</string>
     <string name="endpoint_server">Server</string>
     <string name="endpoint_network">Netværk</string>
     <string name="endpoint_cipher">Kryptering</string>
@@ -734,4 +737,11 @@
     <string name="endpoint_browser_cookie_missing">Godkendelsen i browseren blev fuldført uden den påkrævede VPN-cookie.</string>
     <string name="endpoint_browser_navigation_failed">Navigation i browseren mislykkedes: %1$s</string>
     <string name="endpoint_browser_unavailable">Godkendelse i browseren er ikke tilgængelig på denne enhed.</string>
+
+    <string name="netbird_devices">Enheder</string>
+    <string name="netbird_networks">Netværk</string>
+    <string name="netbird_addresses">NetBird-adresser</string>
+    <string name="netbird_idle">Inaktiv</string>
+    <string name="netbird_relayed">Forbindelse via relay</string>
+    <string name="netbird_relay_server">Relayserver</string>
 </resources>

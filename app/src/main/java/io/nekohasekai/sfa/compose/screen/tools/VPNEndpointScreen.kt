@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -31,17 +32,18 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavController
+import io.nekohasekai.libbox.VPNEndpointStatus
 import io.nekohasekai.libbox.VPNTunnelInfo
 import io.nekohasekai.sfa.R
-import io.nekohasekai.sfa.compose.base.UiEvent
 import io.nekohasekai.sfa.compose.theme.LocalStatusColors
 import io.nekohasekai.sfa.compose.topbar.LocalScaffoldPadding
 import io.nekohasekai.sfa.compose.topbar.OverrideTopBar
@@ -67,12 +69,6 @@ fun VPNEndpointScreen(navController: NavController, viewModel: VPNStatusViewMode
         )
     }
 
-    val challenge = endpoint.authChallenge.takeIf { endpoint.hasAuthChallenge }
-    val error = endpoint.error.ifEmpty { endpoint.lastError }
-    LaunchedEffect(error) {
-        if (error.isNotEmpty()) viewModel.sendGlobalEvent(UiEvent.ErrorMessage(error))
-    }
-
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -81,25 +77,23 @@ fun VPNEndpointScreen(navController: NavController, viewModel: VPNStatusViewMode
             .padding(LocalScaffoldPadding.current)
             .padding(vertical = 8.dp),
     ) {
-        VPNSection(R.string.endpoint_status) {
-            StateRow(endpoint.state, endpoint.stateText)
-            if (endpoint.hasTunnelInfo) TunnelInfo(endpoint.tunnelInfo)
-        }
-        if (challenge != null) {
-            Spacer(modifier = Modifier.height(16.dp))
-            VPNSection(R.string.endpoint_authentication) {
-                EndpointInfoRow(challenge.username, R.string.endpoint_username)
-                key(challenge.target.challengeID) {
-                    VPNAuthChallengeContent(viewModel, challenge)
+        if (endpoint.endpointType == "netbird") {
+            NetBirdEndpointContent(navController, viewModel(), viewModel, endpoint)
+        } else {
+            VPNSection(R.string.endpoint_status) {
+                VPNSectionContent {
+                    VPNStatusRows(endpoint)
+                    if (endpoint.hasTunnelInfo) TunnelInfo(endpoint.tunnelInfo)
                 }
             }
+            VPNAuthentication(viewModel, endpoint)
         }
         Spacer(modifier = Modifier.height(24.dp))
     }
 }
 
 @Composable
-private fun VPNSection(@StringRes title: Int, content: @Composable ColumnScope.() -> Unit) {
+internal fun VPNSection(@StringRes title: Int, content: @Composable ColumnScope.() -> Unit) {
     Text(
         text = stringResource(title),
         style = MaterialTheme.typography.labelLarge,
@@ -113,13 +107,17 @@ private fun VPNSection(@StringRes title: Int, content: @Composable ColumnScope.(
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surfaceContainer,
         ),
-    ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-            content = content,
-        )
-    }
+        content = content,
+    )
+}
+
+@Composable
+internal fun VPNSectionContent(content: @Composable ColumnScope.() -> Unit) {
+    Column(
+        modifier = Modifier.padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        content = content,
+    )
 }
 
 @Composable
@@ -148,7 +146,8 @@ private fun TunnelInfo(info: VPNTunnelInfo) {
 }
 
 @Composable
-private fun StateRow(state: String, stateText: String) {
+internal fun VPNStatusRows(endpoint: VPNEndpointStatus) {
+    val color = stateColor(endpoint.state)
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -168,30 +167,39 @@ private fun StateRow(state: String, stateText: String) {
                 modifier = Modifier
                     .size(8.dp)
                     .clip(CircleShape)
-                    .background(stateColor(state)),
+                    .background(color),
             )
             Text(
-                stateText,
+                endpoint.stateText,
                 style = MaterialTheme.typography.bodyMedium,
-                color = stateColor(state),
+                color = color,
             )
         }
     }
+    EndpointInfoRow(endpoint.lastError, R.string.endpoint_last_error)
 }
 
 @Composable
-private fun EndpointInfoRow(value: String, @StringRes label: Int) {
+internal fun EndpointInfoRow(value: String, @StringRes label: Int) {
     if (value.isEmpty()) return
-    Column(modifier = Modifier.fillMaxWidth()) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         Text(
-            value,
+            text = stringResource(label),
             style = MaterialTheme.typography.bodyMedium,
-        )
-        Text(
-            stringResource(label),
-            style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(end = 16.dp),
         )
+        SelectionContainer {
+            Text(
+                text = value,
+                style = MaterialTheme.typography.bodyMedium,
+                textAlign = TextAlign.End,
+            )
+        }
     }
 }
 

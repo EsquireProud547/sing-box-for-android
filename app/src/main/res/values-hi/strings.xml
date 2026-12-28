@@ -476,8 +476,6 @@
     <string name="tailscale_state">स्थिति</string>
     <string name="tailscale_network">नेटवर्क</string>
     <string name="tailscale_hostname">होस्टनेम</string>
-    <string name="tailscale_open_auth_url">ऑथ URL खोलें</string>
-    <string name="tailscale_open_auth_url_qr_code">ऑथ URL का QR कोड दिखाएँ</string>
     <string name="tailscale_this_device">यह डिवाइस</string>
     <string name="tailscale_logout">लॉग आउट करें</string>
     <string name="tailscale_reauthenticate">फिर से प्रमाणित करें</string>
@@ -716,9 +714,14 @@
     <string name="endpoints">एंडपॉइंट</string>
     <string name="endpoint_status">स्टेटस</string>
     <string name="endpoint_state">स्थिति</string>
+    <string name="endpoint_last_error">पिछली त्रुटि</string>
     <string name="endpoint_authentication">प्रमाणीकरण</string>
     <string name="endpoint_open_auth_url">ऑथ URL खोलें</string>
     <string name="endpoint_open_auth_url_qr_code">ऑथ URL का QR कोड दिखाएँ</string>
+    <string name="endpoint_request_device_code">डिवाइस कोड पाएँ</string>
+    <string name="endpoint_open_verification_page">सत्यापन पेज खोलें</string>
+    <string name="endpoint_auth_code">कोड</string>
+    <string name="endpoint_local_login">जिस डिवाइस पर sing-box चल रहा है, उस पर लॉग इन पेज खोलें।</string>
     <string name="endpoint_server">सर्वर</string>
     <string name="endpoint_network">नेटवर्क</string>
     <string name="endpoint_cipher">साइफ़र</string>
@@ -734,4 +737,11 @@
     <string name="endpoint_browser_cookie_missing">ब्राउज़र प्रमाणीकरण ज़रूरी VPN कुकी के बिना पूरा हुआ।</string>
     <string name="endpoint_browser_navigation_failed">ब्राउज़र नेविगेशन विफल: %1$s</string>
     <string name="endpoint_browser_unavailable">इस डिवाइस पर ब्राउज़र प्रमाणीकरण उपलब्ध नहीं है।</string>
+
+    <string name="netbird_devices">डिवाइस</string>
+    <string name="netbird_networks">नेटवर्क</string>
+    <string name="netbird_addresses">NetBird पते</string>
+    <string name="netbird_idle">निष्क्रिय</string>
+    <string name="netbird_relayed">रिले कनेक्शन</string>
+    <string name="netbird_relay_server">रिले सर्वर</string>
 </resources>

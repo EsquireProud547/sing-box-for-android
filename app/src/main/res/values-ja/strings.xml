@@ -472,8 +472,6 @@
     <string name="tailscale_state">状態</string>
     <string name="tailscale_network">ネットワーク</string>
     <string name="tailscale_hostname">ホスト名</string>
-    <string name="tailscale_open_auth_url">認証URLを開く</string>
-    <string name="tailscale_open_auth_url_qr_code">認証URLのQRコードを表示</string>
     <string name="tailscale_this_device">このデバイス</string>
     <string name="tailscale_logout">ログアウト</string>
     <string name="tailscale_reauthenticate">再認証</string>
@@ -710,9 +708,14 @@
     <string name="endpoints">エンドポイント</string>
     <string name="endpoint_status">ステータス</string>
     <string name="endpoint_state">状態</string>
+    <string name="endpoint_last_error">直近のエラー</string>
     <string name="endpoint_authentication">認証</string>
     <string name="endpoint_open_auth_url">認証URLを開く</string>
     <string name="endpoint_open_auth_url_qr_code">認証URLのQRコードを表示</string>
+    <string name="endpoint_request_device_code">デバイスコードを取得</string>
+    <string name="endpoint_open_verification_page">確認ページを開く</string>
+    <string name="endpoint_auth_code">コード</string>
+    <string name="endpoint_local_login">sing-boxを実行しているデバイスでログインページを開いてください。</string>
     <string name="endpoint_server">サーバ</string>
     <string name="endpoint_network">ネットワーク</string>
     <string name="endpoint_cipher">暗号方式</string>
@@ -728,4 +731,11 @@
     <string name="endpoint_browser_cookie_missing">ブラウザ認証は完了しましたが、必要なVPN Cookieがありません。</string>
     <string name="endpoint_browser_navigation_failed">ブラウザのナビゲーションに失敗しました: %1$s</string>
     <string name="endpoint_browser_unavailable">このデバイスではブラウザ認証を利用できません。</string>
+
+    <string name="netbird_devices">デバイス</string>
+    <string name="netbird_networks">ネットワーク</string>
+    <string name="netbird_addresses">NetBirdアドレス</string>
+    <string name="netbird_idle">アイドル</string>
+    <string name="netbird_relayed">中継接続</string>
+    <string name="netbird_relay_server">中継サーバー</string>
 </resources>

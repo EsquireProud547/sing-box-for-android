@@ -481,8 +481,6 @@
     <string name="tailscale_network">Network</string>
     <string name="tailscale_magic_dns" translatable="false">MagicDNS</string>
     <string name="tailscale_hostname">Hostname</string>
-    <string name="tailscale_open_auth_url">Open Auth URL</string>
-    <string name="tailscale_open_auth_url_qr_code">Show Auth URL QR Code</string>
     <string name="tailscale_this_device">This Device</string>
     <string name="tailscale_logout">Log out</string>
     <string name="tailscale_reauthenticate">Reauthenticate</string>
@@ -728,9 +726,14 @@
     <string name="endpoints">Endpoints</string>
     <string name="endpoint_status">Status</string>
     <string name="endpoint_state">State</string>
+    <string name="endpoint_last_error">Last Error</string>
     <string name="endpoint_authentication">Authentication</string>
     <string name="endpoint_open_auth_url">Open Auth URL</string>
     <string name="endpoint_open_auth_url_qr_code">Show Auth URL QR Code</string>
+    <string name="endpoint_request_device_code">Get Device Code</string>
+    <string name="endpoint_open_verification_page">Open Verification Page</string>
+    <string name="endpoint_auth_code">Code</string>
+    <string name="endpoint_local_login">Open the login page on the device running sing-box.</string>
     <string name="endpoint_server">Server</string>
     <string name="endpoint_network">Network</string>
     <string name="endpoint_cipher">Cipher</string>
@@ -750,6 +753,13 @@
     <string name="endpoint_browser_cookie_missing">Browser authentication completed without the required VPN cookie.</string>
     <string name="endpoint_browser_navigation_failed">Browser navigation failed: %1$s</string>
     <string name="endpoint_browser_unavailable">Browser authentication is unavailable on this device.</string>
+    <string name="netbird_devices">Devices</string>
+    <string name="netbird_networks">Networks</string>
+    <string name="netbird_addresses">NetBird Addresses</string>
+    <string name="netbird_fqdn" translatable="false">FQDN</string>
+    <string name="netbird_idle">Idle</string>
+    <string name="netbird_relayed">Relayed connection</string>
+    <string name="netbird_relay_server">Relay server</string>
 
     <!-- NaraBox P0 -->
     <string name="run_mode">Run mode</string>

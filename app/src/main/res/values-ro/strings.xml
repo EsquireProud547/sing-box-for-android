@@ -480,8 +480,6 @@
     <string name="tailscale_state">Stare</string>
     <string name="tailscale_network">Rețea</string>
     <string name="tailscale_hostname">Nume gazdă</string>
-    <string name="tailscale_open_auth_url">Deschideți URL-ul de autentificare</string>
-    <string name="tailscale_open_auth_url_qr_code">Afișați codul QR al URL-ului de autentificare</string>
     <string name="tailscale_this_device">Acest dispozitiv</string>
     <string name="tailscale_logout">Deconectați-vă</string>
     <string name="tailscale_reauthenticate">Reautentificați-vă</string>
@@ -722,9 +720,14 @@
     <string name="endpoints">Puncte finale</string>
     <string name="endpoint_status">Status</string>
     <string name="endpoint_state">Stare</string>
+    <string name="endpoint_last_error">Ultima eroare</string>
     <string name="endpoint_authentication">Autentificare</string>
     <string name="endpoint_open_auth_url">Deschideți URL-ul de autentificare</string>
     <string name="endpoint_open_auth_url_qr_code">Afișați codul QR al URL-ului de autentificare</string>
+    <string name="endpoint_request_device_code">Obțineți codul dispozitivului</string>
+    <string name="endpoint_open_verification_page">Deschideți pagina de verificare</string>
+    <string name="endpoint_auth_code">Cod</string>
+    <string name="endpoint_local_login">Deschideți pagina de autentificare pe dispozitivul pe care rulează sing-box.</string>
     <string name="endpoint_server">Server</string>
     <string name="endpoint_network">Rețea</string>
     <string name="endpoint_cipher">Cifru</string>
@@ -740,4 +743,11 @@
     <string name="endpoint_browser_cookie_missing">Autentificarea prin browser s-a încheiat fără cookie-ul VPN necesar.</string>
     <string name="endpoint_browser_navigation_failed">Navigarea în browser nu a reușit: %1$s</string>
     <string name="endpoint_browser_unavailable">Autentificarea prin browser nu este disponibilă pe acest dispozitiv.</string>
+
+    <string name="netbird_devices">Dispozitive</string>
+    <string name="netbird_networks">Rețele</string>
+    <string name="netbird_addresses">Adrese NetBird</string>
+    <string name="netbird_idle">Inactiv</string>
+    <string name="netbird_relayed">Conexiune retransmisă</string>
+    <string name="netbird_relay_server">Server releu</string>
 </resources>

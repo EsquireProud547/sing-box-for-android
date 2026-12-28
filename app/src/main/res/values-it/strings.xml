@@ -480,8 +480,6 @@
     <string name="tailscale_state">Condizione</string>
     <string name="tailscale_network">Rete</string>
     <string name="tailscale_hostname">Nome host</string>
-    <string name="tailscale_open_auth_url">Apri URL di autenticazione</string>
-    <string name="tailscale_open_auth_url_qr_code">Mostra codice QR dell’URL di autenticazione</string>
     <string name="tailscale_this_device">Questo dispositivo</string>
     <string name="tailscale_logout">Esci</string>
     <string name="tailscale_reauthenticate">Ripeti autenticazione</string>
@@ -722,9 +720,14 @@
     <string name="endpoints">Endpoint</string>
     <string name="endpoint_status">Stato</string>
     <string name="endpoint_state">Condizione</string>
+    <string name="endpoint_last_error">Ultimo errore</string>
     <string name="endpoint_authentication">Autenticazione</string>
     <string name="endpoint_open_auth_url">Apri URL di autenticazione</string>
     <string name="endpoint_open_auth_url_qr_code">Mostra codice QR dell’URL di autenticazione</string>
+    <string name="endpoint_request_device_code">Ottieni codice dispositivo</string>
+    <string name="endpoint_open_verification_page">Apri pagina di verifica</string>
+    <string name="endpoint_auth_code">Codice</string>
+    <string name="endpoint_local_login">Apri la pagina di accesso sul dispositivo su cui è in esecuzione sing-box.</string>
     <string name="endpoint_server">Server</string>
     <string name="endpoint_network">Rete</string>
     <string name="endpoint_cipher">Cifratura</string>
@@ -740,4 +743,11 @@
     <string name="endpoint_browser_cookie_missing">L’autenticazione tramite browser è terminata senza il cookie VPN richiesto.</string>
     <string name="endpoint_browser_navigation_failed">Navigazione del browser non riuscita: %1$s</string>
     <string name="endpoint_browser_unavailable">L’autenticazione tramite browser non è disponibile su questo dispositivo.</string>
+
+    <string name="netbird_devices">Dispositivi</string>
+    <string name="netbird_networks">Reti</string>
+    <string name="netbird_addresses">Indirizzi NetBird</string>
+    <string name="netbird_idle">Inattivo</string>
+    <string name="netbird_relayed">Connessione inoltrata</string>
+    <string name="netbird_relay_server">Server di inoltro</string>
 </resources>

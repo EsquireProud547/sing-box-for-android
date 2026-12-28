@@ -476,8 +476,6 @@
     <string name="tailscale_state">స్థితి</string>
     <string name="tailscale_network">నెట్‌వర్క్</string>
     <string name="tailscale_hostname">హోస్ట్‌నేమ్</string>
-    <string name="tailscale_open_auth_url">ప్రామాణీకరణ URLను తెరవండి</string>
-    <string name="tailscale_open_auth_url_qr_code">ప్రామాణీకరణ URL QR కోడ్‌ను చూపండి</string>
     <string name="tailscale_this_device">ఈ డివైజ్</string>
     <string name="tailscale_logout">లాగ్ అవుట్ చేయండి</string>
     <string name="tailscale_reauthenticate">మళ్లీ ప్రామాణీకరించండి</string>
@@ -716,9 +714,14 @@
     <string name="endpoints">ఎండ్‌పాయింట్‌లు</string>
     <string name="endpoint_status">స్టేటస్</string>
     <string name="endpoint_state">స్థితి</string>
+    <string name="endpoint_last_error">చివరి ఎర్రర్</string>
     <string name="endpoint_authentication">ప్రామాణీకరణ</string>
     <string name="endpoint_open_auth_url">ప్రామాణీకరణ URLను తెరవండి</string>
     <string name="endpoint_open_auth_url_qr_code">ప్రామాణీకరణ URL QR కోడ్‌ను చూపండి</string>
+    <string name="endpoint_request_device_code">డివైజ్ కోడ్‌ను పొందండి</string>
+    <string name="endpoint_open_verification_page">ధృవీకరణ పేజీని తెరవండి</string>
+    <string name="endpoint_auth_code">కోడ్</string>
+    <string name="endpoint_local_login">sing-box రన్ అవుతున్న డివైజ్‌లో లాగిన్ పేజీని తెరవండి.</string>
     <string name="endpoint_server">సర్వర్</string>
     <string name="endpoint_network">నెట్‌వర్క్</string>
     <string name="endpoint_cipher">సైఫర్</string>
@@ -734,4 +737,11 @@
     <string name="endpoint_browser_cookie_missing">అవసరమైన VPN కుకీ లేకుండానే బ్రౌజర్ ప్రామాణీకరణ పూర్తయింది.</string>
     <string name="endpoint_browser_navigation_failed">బ్రౌజర్ నావిగేషన్ విఫలమైంది: %1$s</string>
     <string name="endpoint_browser_unavailable">ఈ డివైజ్‌లో బ్రౌజర్ ప్రామాణీకరణ అందుబాటులో లేదు.</string>
+
+    <string name="netbird_devices">డివైజ్‌లు</string>
+    <string name="netbird_networks">నెట్‌వర్క్‌లు</string>
+    <string name="netbird_addresses">NetBird అడ్రస్‌లు</string>
+    <string name="netbird_idle">ఐడిల్</string>
+    <string name="netbird_relayed">రిలే కనెక్షన్</string>
+    <string name="netbird_relay_server">రిలే సర్వర్</string>
 </resources>

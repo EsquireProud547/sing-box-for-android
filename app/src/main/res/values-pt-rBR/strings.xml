@@ -480,8 +480,6 @@
     <string name="tailscale_state">Estado</string>
     <string name="tailscale_network">Rede</string>
     <string name="tailscale_hostname">Nome do host</string>
-    <string name="tailscale_open_auth_url">Abrir URL de autenticação</string>
-    <string name="tailscale_open_auth_url_qr_code">Mostrar QR code do URL de autenticação</string>
     <string name="tailscale_this_device">Este dispositivo</string>
     <string name="tailscale_logout">Sair</string>
     <string name="tailscale_reauthenticate">Autenticar novamente</string>
@@ -722,9 +720,14 @@
     <string name="endpoints">Endpoints</string>
     <string name="endpoint_status">Status</string>
     <string name="endpoint_state">Estado</string>
+    <string name="endpoint_last_error">Último erro</string>
     <string name="endpoint_authentication">Autenticação</string>
     <string name="endpoint_open_auth_url">Abrir URL de autenticação</string>
     <string name="endpoint_open_auth_url_qr_code">Mostrar QR code do URL de autenticação</string>
+    <string name="endpoint_request_device_code">Obter código do dispositivo</string>
+    <string name="endpoint_open_verification_page">Abrir página de verificação</string>
+    <string name="endpoint_auth_code">Código</string>
+    <string name="endpoint_local_login">Abra a página de login no dispositivo que está executando o sing-box.</string>
     <string name="endpoint_server">Servidor</string>
     <string name="endpoint_network">Rede</string>
     <string name="endpoint_cipher">Cifra</string>
@@ -740,4 +743,11 @@
     <string name="endpoint_browser_cookie_missing">A autenticação pelo navegador foi concluída sem o cookie de VPN necessário.</string>
     <string name="endpoint_browser_navigation_failed">Falha na navegação do navegador: %1$s</string>
     <string name="endpoint_browser_unavailable">A autenticação pelo navegador não está disponível neste dispositivo.</string>
+
+    <string name="netbird_devices">Dispositivos</string>
+    <string name="netbird_networks">Redes</string>
+    <string name="netbird_addresses">Endereços do NetBird</string>
+    <string name="netbird_idle">Ocioso</string>
+    <string name="netbird_relayed">Conexão retransmitida</string>
+    <string name="netbird_relay_server">Servidor de retransmissão</string>
 </resources>

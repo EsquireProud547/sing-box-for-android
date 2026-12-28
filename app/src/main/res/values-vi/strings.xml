@@ -472,8 +472,6 @@
     <string name="tailscale_state">Tình trạng</string>
     <string name="tailscale_network">Mạng</string>
     <string name="tailscale_hostname">Tên máy chủ</string>
-    <string name="tailscale_open_auth_url">Mở URL xác thực</string>
-    <string name="tailscale_open_auth_url_qr_code">Hiển thị mã QR của URL xác thực</string>
     <string name="tailscale_this_device">Thiết bị này</string>
     <string name="tailscale_logout">Đăng xuất</string>
     <string name="tailscale_reauthenticate">Xác thực lại</string>
@@ -710,9 +708,14 @@
     <string name="endpoints">Endpoint</string>
     <string name="endpoint_status">Trạng thái</string>
     <string name="endpoint_state">Tình trạng</string>
+    <string name="endpoint_last_error">Lỗi gần nhất</string>
     <string name="endpoint_authentication">Xác thực</string>
     <string name="endpoint_open_auth_url">Mở URL xác thực</string>
     <string name="endpoint_open_auth_url_qr_code">Hiển thị mã QR của URL xác thực</string>
+    <string name="endpoint_request_device_code">Lấy mã thiết bị</string>
+    <string name="endpoint_open_verification_page">Mở trang xác minh</string>
+    <string name="endpoint_auth_code">Mã</string>
+    <string name="endpoint_local_login">Mở trang đăng nhập trên thiết bị đang chạy sing-box.</string>
     <string name="endpoint_server">Máy chủ</string>
     <string name="endpoint_network">Mạng</string>
     <string name="endpoint_cipher">Thuật toán mã hóa</string>
@@ -728,4 +731,11 @@
     <string name="endpoint_browser_cookie_missing">Xác thực qua trình duyệt đã hoàn tất nhưng thiếu cookie VPN cần thiết.</string>
     <string name="endpoint_browser_navigation_failed">Điều hướng trình duyệt thất bại: %1$s</string>
     <string name="endpoint_browser_unavailable">Xác thực qua trình duyệt không khả dụng trên thiết bị này.</string>
+
+    <string name="netbird_devices">Thiết bị</string>
+    <string name="netbird_networks">Mạng</string>
+    <string name="netbird_addresses">Địa chỉ NetBird</string>
+    <string name="netbird_idle">Rảnh</string>
+    <string name="netbird_relayed">Kết nối chuyển tiếp</string>
+    <string name="netbird_relay_server">Máy chủ chuyển tiếp</string>
 </resources>

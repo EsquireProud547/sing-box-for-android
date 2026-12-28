@@ -472,8 +472,6 @@
     <string name="tailscale_state">Keadaan</string>
     <string name="tailscale_network">Jaringan</string>
     <string name="tailscale_hostname">Nama Host</string>
-    <string name="tailscale_open_auth_url">Buka URL Autentikasi</string>
-    <string name="tailscale_open_auth_url_qr_code">Tampilkan Kode QR URL Autentikasi</string>
     <string name="tailscale_this_device">Perangkat Ini</string>
     <string name="tailscale_logout">Keluar</string>
     <string name="tailscale_reauthenticate">Autentikasi Ulang</string>
@@ -710,9 +708,14 @@
     <string name="endpoints">Endpoint</string>
     <string name="endpoint_status">Status</string>
     <string name="endpoint_state">Keadaan</string>
+    <string name="endpoint_last_error">Kesalahan Terakhir</string>
     <string name="endpoint_authentication">Autentikasi</string>
     <string name="endpoint_open_auth_url">Buka URL Autentikasi</string>
     <string name="endpoint_open_auth_url_qr_code">Tampilkan Kode QR URL Autentikasi</string>
+    <string name="endpoint_request_device_code">Dapatkan Kode Perangkat</string>
+    <string name="endpoint_open_verification_page">Buka Halaman Verifikasi</string>
+    <string name="endpoint_auth_code">Kode</string>
+    <string name="endpoint_local_login">Buka halaman masuk di perangkat yang menjalankan sing-box.</string>
     <string name="endpoint_server">Server</string>
     <string name="endpoint_network">Jaringan</string>
     <string name="endpoint_cipher">Cipher</string>
@@ -728,4 +731,11 @@
     <string name="endpoint_browser_cookie_missing">Autentikasi browser selesai tanpa cookie VPN yang diperlukan.</string>
     <string name="endpoint_browser_navigation_failed">Navigasi browser gagal: %1$s</string>
     <string name="endpoint_browser_unavailable">Autentikasi browser tidak tersedia di perangkat ini.</string>
+
+    <string name="netbird_devices">Perangkat</string>
+    <string name="netbird_networks">Jaringan</string>
+    <string name="netbird_addresses">Alamat NetBird</string>
+    <string name="netbird_idle">Siaga</string>
+    <string name="netbird_relayed">Koneksi melalui relai</string>
+    <string name="netbird_relay_server">Server relai</string>
 </resources>

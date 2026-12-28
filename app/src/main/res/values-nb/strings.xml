@@ -476,8 +476,6 @@
     <string name="tailscale_state">Tilstand</string>
     <string name="tailscale_network">Nettverk</string>
     <string name="tailscale_hostname">Vertsnavn</string>
-    <string name="tailscale_open_auth_url">Åpne autentiserings-URL</string>
-    <string name="tailscale_open_auth_url_qr_code">Vis QR-kode for autentiserings-URL</string>
     <string name="tailscale_this_device">Denne enheten</string>
     <string name="tailscale_logout">Logg ut</string>
     <string name="tailscale_reauthenticate">Autentiser på nytt</string>
@@ -716,9 +714,14 @@
     <string name="endpoints">Endepunkter</string>
     <string name="endpoint_status">Status</string>
     <string name="endpoint_state">Tilstand</string>
+    <string name="endpoint_last_error">Siste feil</string>
     <string name="endpoint_authentication">Autentisering</string>
     <string name="endpoint_open_auth_url">Åpne autentiserings-URL</string>
     <string name="endpoint_open_auth_url_qr_code">Vis QR-kode for autentiserings-URL</string>
+    <string name="endpoint_request_device_code">Hent enhetskode</string>
+    <string name="endpoint_open_verification_page">Åpne bekreftelsessiden</string>
+    <string name="endpoint_auth_code">Kode</string>
+    <string name="endpoint_local_login">Åpne påloggingssiden på enheten som kjører sing-box.</string>
     <string name="endpoint_server">Server</string>
     <string name="endpoint_network">Nettverk</string>
     <string name="endpoint_cipher">Chiffer</string>
@@ -734,4 +737,11 @@
     <string name="endpoint_browser_cookie_missing">Autentiseringen i nettleseren ble fullført uten den nødvendige VPN-informasjonskapselen.</string>
     <string name="endpoint_browser_navigation_failed">Navigeringen i nettleseren mislyktes: %1$s</string>
     <string name="endpoint_browser_unavailable">Autentisering i nettleser er ikke tilgjengelig på denne enheten.</string>
+
+    <string name="netbird_devices">Enheter</string>
+    <string name="netbird_networks">Nettverk</string>
+    <string name="netbird_addresses">NetBird-adresser</string>
+    <string name="netbird_idle">Inaktiv</string>
+    <string name="netbird_relayed">Tilkobling via relé</string>
+    <string name="netbird_relay_server">Reléserver</string>
 </resources>

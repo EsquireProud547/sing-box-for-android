@@ -476,8 +476,6 @@
     <string name="tailscale_state">நிலை</string>
     <string name="tailscale_network">நெட்வொர்க்</string>
     <string name="tailscale_hostname">ஹோஸ்ட்பெயர்</string>
-    <string name="tailscale_open_auth_url">அங்கீகரிப்பு URL-ஐத் திற</string>
-    <string name="tailscale_open_auth_url_qr_code">அங்கீகரிப்பு URL QR குறியீட்டைக் காட்டு</string>
     <string name="tailscale_this_device">இந்தச் சாதனம்</string>
     <string name="tailscale_logout">வெளியேறு</string>
     <string name="tailscale_reauthenticate">மீண்டும் அங்கீகரி</string>
@@ -716,9 +714,14 @@
     <string name="endpoints">எண்ட்பாயிண்ட்கள்</string>
     <string name="endpoint_status">நிலை</string>
     <string name="endpoint_state">நிலை</string>
+    <string name="endpoint_last_error">கடைசிப் பிழை</string>
     <string name="endpoint_authentication">அங்கீகரிப்பு</string>
     <string name="endpoint_open_auth_url">அங்கீகரிப்பு URL-ஐத் திற</string>
     <string name="endpoint_open_auth_url_qr_code">அங்கீகரிப்பு URL QR குறியீட்டைக் காட்டு</string>
+    <string name="endpoint_request_device_code">சாதனக் குறியீட்டைப் பெறு</string>
+    <string name="endpoint_open_verification_page">சரிபார்ப்புப் பக்கத்தைத் திற</string>
+    <string name="endpoint_auth_code">குறியீடு</string>
+    <string name="endpoint_local_login">sing-box இயங்கும் சாதனத்தில் உள்நுழைவுப் பக்கத்தைத் திறக்கவும்.</string>
     <string name="endpoint_server">சேவையகம்</string>
     <string name="endpoint_network">நெட்வொர்க்</string>
     <string name="endpoint_cipher">சைஃபர்</string>
@@ -734,4 +737,11 @@
     <string name="endpoint_browser_cookie_missing">உலாவி அங்கீகரிப்பு முடிந்தது. ஆனால் தேவையான VPN குக்கீ கிடைக்கவில்லை.</string>
     <string name="endpoint_browser_navigation_failed">உலாவி வழிசெலுத்தல் தோல்வியடைந்தது: %1$s</string>
     <string name="endpoint_browser_unavailable">இந்தச் சாதனத்தில் உலாவி அங்கீகரிப்பு கிடைக்கவில்லை.</string>
+
+    <string name="netbird_devices">சாதனங்கள்</string>
+    <string name="netbird_networks">நெட்வொர்க்குகள்</string>
+    <string name="netbird_addresses">NetBird முகவரிகள்</string>
+    <string name="netbird_idle">செயலற்றது</string>
+    <string name="netbird_relayed">ரிலே இணைப்பு</string>
+    <string name="netbird_relay_server">ரிலே சர்வர்</string>
 </resources>
