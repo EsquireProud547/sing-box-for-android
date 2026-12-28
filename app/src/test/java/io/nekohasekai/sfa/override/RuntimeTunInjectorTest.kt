@@ -436,12 +436,23 @@ class RuntimeTunInjectorTest {
         val tun = out["inbounds"]!!.jsonArray[0].jsonObject
         assertEquals(listOf("172.19.0.1/30"), tun["address"]!!.jsonArray.map { it.jsonPrimitive.content })
         assertEquals(listOf("172.19.0.2"), tun["dns_address"]!!.jsonArray.map { it.jsonPrimitive.content })
-        val excludes = tun["route_exclude_address"]!!.jsonArray.map { it.jsonPrimitive.content }
-        assertTrue("198.51.100.0/24" in excludes)
-        assertTrue("10.0.0.0/8" in excludes)
+        val excludesElem = tun["route_exclude_address"]!!
+        val excludes = when (excludesElem) {
+            is kotlinx.serialization.json.JsonArray -> excludesElem.map { it.jsonPrimitive.content }
+            else -> listOf(excludesElem.jsonPrimitive.content)
+        }
+        assertEquals(listOf("198.51.100.0/24"), excludes)
         val excludeUids = tun["exclude_uid"]!!.jsonArray.map { it.jsonPrimitive.int }
         assertEquals(listOf(10050, 10234), excludeUids)
         val route = out["route"]!!.jsonObject
+        val routeRules = route["rules"]!!.jsonArray
+        assertTrue(
+            routeRules.any { elem ->
+                val obj = elem.jsonObject
+                obj["ip_is_private"]?.jsonPrimitive?.boolean == true &&
+                    obj["action"]?.jsonPrimitive?.content == "bypass"
+            },
+        )
         assertNull(route["default_mark"])
         val direct = out["outbounds"]!!.jsonArray[0].jsonObject
         assertNull(direct["routing_mark"])

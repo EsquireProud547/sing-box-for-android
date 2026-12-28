@@ -947,7 +947,7 @@
     <string name="tuning_dns_reverse_mapping">Reverse mapping</string>
     <string name="tuning_dns_reverse_mapping_desc">Restore domain names from DNS responses</string>
     <string name="tuning_dns_disable_cache">Disable DNS cache</string>
-    <string name="tuning_dns_disable_cache_desc">Bypass DNS cache for troubleshooting</string>
+    <string name="tuning_dns_disable_cache_desc">Debug only: forces every connection to re-resolve node domains and increases latency</string>
     <string name="tuning_dns_client_subnet">Client subnet (ECS)</string>
     <string name="tuning_dns_client_subnet_hint">e.g. 1.2.3.0/24 or 1.2.3.4</string>
     <string name="tuning_dns_client_subnet_invalid">Invalid IP or CIDR: %1$s</string>

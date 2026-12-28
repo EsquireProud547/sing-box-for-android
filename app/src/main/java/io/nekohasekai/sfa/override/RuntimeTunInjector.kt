@@ -364,16 +364,28 @@ object RuntimeTunInjector {
             }
 
             if (params.bypassPrivateNetwork) {
-                val existingExcludes = asStringList(tunMap["route_exclude_address"]).toMutableList()
-                for (cidr in privateIpv4Cidrs) {
-                    if (cidr !in existingExcludes) existingExcludes.add(cidr)
-                }
-                if (params.ipv6Enabled) {
-                    for (cidr in privateIpv6Cidrs) {
+                if (params.runMode == ServiceMode.ROOT_TUN && params.autoRedirect) {
+                    // Under ROOT_TUN + auto_redirect, sing-tun already bypasses local interface
+                    // subnets after DNS hijack rules. Injecting broad private CIDRs (including
+                    // 172.16.0.0/12 and fc00::/7, which cover TUN 172.19.0.1/30 and fdfe:.../126,
+                    // plus 192.168.0.0/16 and fe80::/10) into route_exclude_address conflicts with
+                    // auto_redirect DNS hijack & table 2022. Use a rule-level ip_is_private bypass
+                    // after sniff/hijack-dns instead.
+                    if (ensurePrivateIpBypassRule(routeObj)) {
+                        routeModified = true
+                    }
+                } else {
+                    val existingExcludes = asStringList(tunMap["route_exclude_address"]).toMutableList()
+                    for (cidr in privateIpv4Cidrs) {
                         if (cidr !in existingExcludes) existingExcludes.add(cidr)
                     }
+                    if (params.ipv6Enabled) {
+                        for (cidr in privateIpv6Cidrs) {
+                            if (cidr !in existingExcludes) existingExcludes.add(cidr)
+                        }
+                    }
+                    tunMap["route_exclude_address"] = JsonArray(existingExcludes.map { JsonPrimitive(it) })
                 }
-                tunMap["route_exclude_address"] = JsonArray(existingExcludes.map { JsonPrimitive(it) })
             }
 
             if (params.runMode == ServiceMode.VPN) {
@@ -915,6 +927,35 @@ object RuntimeTunInjector {
         httpProxyObj["server_port"] = JsonPrimitive(port)
         platformObj["http_proxy"] = JsonObject(httpProxyObj)
         tunMap["platform"] = JsonObject(platformObj)
+    }
+
+    private fun ensurePrivateIpBypassRule(routeObj: LinkedHashMap<String, JsonElement>): Boolean {
+        val rules = (routeObj["rules"] as? JsonArray)?.toMutableList() ?: mutableListOf()
+        val hasPrivateRule = rules.any { elem ->
+            val obj = elem as? JsonObject ?: return@any false
+            (obj["ip_is_private"] as? JsonPrimitive)?.booleanOrNull == true
+        }
+        if (hasPrivateRule) return false
+        var insertAt = 0
+        while (insertAt < rules.size) {
+            val action = ((rules[insertAt] as? JsonObject)?.get("action") as? JsonPrimitive)?.contentOrNull
+            if (action == "sniff" || action == "hijack-dns") {
+                insertAt++
+            } else {
+                break
+            }
+        }
+        rules.add(
+            insertAt,
+            JsonObject(
+                mapOf(
+                    "ip_is_private" to JsonPrimitive(true),
+                    "action" to JsonPrimitive("bypass"),
+                ),
+            ),
+        )
+        routeObj["rules"] = JsonArray(rules)
+        return true
     }
 
     private fun applyRootBypassDirect(

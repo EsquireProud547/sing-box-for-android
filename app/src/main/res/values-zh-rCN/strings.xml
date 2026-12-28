@@ -922,7 +922,7 @@
     <string name="tuning_dns_reverse_mapping">反向域名映射</string>
     <string name="tuning_dns_reverse_mapping_desc">从 DNS 响应还原连接域名</string>
     <string name="tuning_dns_disable_cache">禁用 DNS 缓存</string>
-    <string name="tuning_dns_disable_cache_desc">排障时跳过缓存直接查询</string>
+    <string name="tuning_dns_disable_cache_desc">仅短期排障使用：开启后每次建连都会重新解析节点域名并显著拖慢速度</string>
     <string name="tuning_dns_client_subnet">客户端子网（ECS）</string>
     <string name="tuning_dns_client_subnet_hint">如 1.2.3.0/24 或 1.2.3.4</string>
     <string name="tuning_dns_client_subnet_invalid">无效的 IP 或 CIDR：%1$s</string>
