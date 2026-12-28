@@ -2,6 +2,7 @@ package io.nekohasekai.sfa.compose.base
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import io.nekohasekai.sfa.utils.DiagnosticRedaction
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -53,7 +54,7 @@ abstract class BaseViewModel<State, Event> : ViewModel() {
      * This is a convenience method for the common error handling case.
      */
     protected fun sendErrorMessage(message: String) {
-        sendGlobalEvent(UiEvent.ErrorMessage(message))
+        sendGlobalEvent(UiEvent.ErrorMessage(DiagnosticRedaction.redact(message)))
     }
 
     protected fun launch(onError: ((Throwable) -> Unit)? = null, block: suspend CoroutineScope.() -> Unit) {
@@ -69,6 +70,6 @@ abstract class BaseViewModel<State, Event> : ViewModel() {
      * Convenience method to handle exceptions with a custom fallback message
      */
     protected fun sendError(throwable: Throwable) {
-        sendErrorMessage(throwable.message ?: "An unknown error occurred")
+        sendErrorMessage(DiagnosticRedaction.formatThrowable(throwable))
     }
 }

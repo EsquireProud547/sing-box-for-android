@@ -195,6 +195,8 @@ fun DashboardScreen(
                                 uiState = uiState,
                                 onClashModeSelected = viewModel::selectClashMode,
                                 onSystemProxyToggle = viewModel::toggleSystemProxy,
+                                onToggleHideExitIp = viewModel::toggleHideExitIp,
+                                onRefreshExitInfo = { viewModel.refreshExitInfo(forceRefresh = true) },
                                 // Profile card specific props
                                 profiles = uiState.profiles,
                                 selectedProfileId = uiState.selectedProfileId,
@@ -232,6 +234,8 @@ fun DashboardScreen(
                             serviceStatus = serviceStatus,
                             onClashModeSelected = viewModel::selectClashMode,
                             onSystemProxyToggle = viewModel::toggleSystemProxy,
+                            onToggleHideExitIp = viewModel::toggleHideExitIp,
+                            onRefreshExitInfo = { viewModel.refreshExitInfo(forceRefresh = true) },
                             // Profile card specific props
                             profiles = uiState.profiles,
                             selectedProfileId = uiState.selectedProfileId,
@@ -306,6 +310,7 @@ fun processCardsForRendering(
  * Note: Profiles card is always available and should not use this function.
  */
 fun isCardAvailableWhenServiceRunning(cardGroup: CardGroup, uiState: DashboardUiState): Boolean = when (cardGroup) {
+    CardGroup.RouteExit -> uiState.hasGroups || uiState.exitInfo != null || uiState.exitInfoLoading || uiState.isStatusVisible
     CardGroup.ClashMode -> uiState.clashModeVisible
     CardGroup.UploadTraffic -> uiState.trafficVisible
     CardGroup.DownloadTraffic -> uiState.trafficVisible

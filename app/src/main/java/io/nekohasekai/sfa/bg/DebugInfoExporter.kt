@@ -2,6 +2,7 @@ package io.nekohasekai.sfa.bg
 
 import android.content.Context
 import android.util.Log
+import io.nekohasekai.sfa.utils.DiagnosticRedaction
 import io.nekohasekai.sfa.utils.HookErrorClient
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
@@ -60,7 +61,7 @@ object DebugInfoExporter {
                 entriesAdded += systemCount
                 Log.i(TAG, "added $systemCount system entries")
                 if (warnings.isNotEmpty()) {
-                    addTextEntry(zip, "logs/debug_export.txt", warnings.joinToString("\n"))
+                    addTextEntry(zip, "logs/debug_export.txt", DiagnosticRedaction.redact(warnings.joinToString("\n")))
                     entriesAdded++
                 }
             }
@@ -121,11 +122,11 @@ object DebugInfoExporter {
 
     private fun addLogEntries(zip: ZipOutputStream, warnings: MutableList<String>, context: Context): Int {
         var count = 0
-        if (streamCommandToZip(zip, "logs/logcat.txt", warnings, listOf("logcat", "-d", "-b", "all")) != null) count++
-        if (streamCommandToZip(zip, "logs/dmesg.txt", warnings, listOf("dmesg")) != null) count++
+        if (streamCommandToZip(zip, "logs/logcat.txt", warnings, listOf("logcat", "-d", "-b", "all"), redactLines = true) != null) count++
+        if (streamCommandToZip(zip, "logs/dmesg.txt", warnings, listOf("dmesg"), redactLines = true) != null) count++
         val serviceLogsResult = HookErrorClient.query(context)
         if (serviceLogsResult.logs.isNotEmpty()) {
-            val formatted = formatLogEntries(serviceLogsResult.logs)
+            val formatted = DiagnosticRedaction.redact(formatLogEntries(serviceLogsResult.logs))
             addTextEntry(zip, "logs/service_logs.txt", formatted)
             count++
         } else if (serviceLogsResult.failure != null) {
@@ -255,17 +256,29 @@ object DebugInfoExporter {
         entryName: String,
         warnings: MutableList<String>,
         command: List<String>,
+        redactLines: Boolean = false,
     ): CommandResult? = try {
         val process = ProcessBuilder(command).redirectErrorStream(true).start()
         zip.putNextEntry(ZipEntry(entryName))
         var bytes = 0L
-        process.inputStream.use { input ->
-            val buffer = ByteArray(BUFFER_SIZE)
-            while (true) {
-                val read = input.read(buffer)
-                if (read <= 0) break
-                zip.write(buffer, 0, read)
-                bytes += read
+        if (redactLines) {
+            process.inputStream.bufferedReader().use { reader ->
+                while (true) {
+                    val line = reader.readLine() ?: break
+                    val encoded = (DiagnosticRedaction.redact(line) + "\n").toByteArray()
+                    zip.write(encoded)
+                    bytes += encoded.size
+                }
+            }
+        } else {
+            process.inputStream.use { input ->
+                val buffer = ByteArray(BUFFER_SIZE)
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read <= 0) break
+                    zip.write(buffer, 0, read)
+                    bytes += read
+                }
             }
         }
         zip.closeEntry()
@@ -275,7 +288,7 @@ object DebugInfoExporter {
         }
         CommandResult(code, bytes)
     } catch (e: Throwable) {
-        warnings.add("command failed (${command.joinToString(" ")}): ${e.message}")
+        warnings.add("command failed (${command.joinToString(" ")}): ${DiagnosticRedaction.formatThrowable(e)}")
         runCatching { zip.closeEntry() }
         null
     }
@@ -284,21 +297,21 @@ object DebugInfoExporter {
         val sb = StringBuilder()
         sb.append("stage=").append(stage).append('\n')
         if (!outputPath.isNullOrBlank()) {
-            sb.append("output=").append(outputPath).append('\n')
+            sb.append("output=").append(DiagnosticRedaction.redact(outputPath)).append('\n')
         }
         if (detail.isNotBlank()) {
-            sb.append("detail=").append(detail).append('\n')
+            sb.append("detail=").append(DiagnosticRedaction.redact(detail)).append('\n')
         }
         if (throwable != null) {
             sb.append("exception=").append(throwable.javaClass.name)
-                .append(": ").append(throwable.message ?: "").append('\n')
+                .append(": ").append(DiagnosticRedaction.formatThrowable(throwable)).append('\n')
             val sw = StringWriter()
             throwable.printStackTrace(PrintWriter(sw))
-            sb.append(sw.toString())
+            sb.append(DiagnosticRedaction.redact(sw.toString()))
         }
         if (warnings.isNotEmpty()) {
             if (!sb.endsWith('\n')) sb.append('\n')
-            sb.append("warnings:\n").append(warnings.joinToString("\n"))
+            sb.append("warnings:\n").append(DiagnosticRedaction.redact(warnings.joinToString("\n")))
         }
         return sb.toString().trimEnd()
     }

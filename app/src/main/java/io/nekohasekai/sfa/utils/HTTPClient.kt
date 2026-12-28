@@ -11,6 +11,7 @@ import io.nekohasekai.sfa.database.Settings
 import io.nekohasekai.sfa.override.RuntimeConfigHelper
 import java.io.ByteArrayOutputStream
 import java.io.Closeable
+import java.io.EOFException
 import java.io.File
 import java.io.InputStream
 import java.net.HttpURLConnection
@@ -18,7 +19,13 @@ import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.URL
 import java.nio.charset.StandardCharsets
+import java.text.SimpleDateFormat
 import java.util.Locale
+import java.util.TimeZone
+import java.util.zip.GZIPInputStream
+import java.util.zip.InflaterInputStream
+import java.util.zip.ZipException
+import kotlin.math.abs
 
 data class SubscriptionUserInfo(
     val upload: Long = -1L,
@@ -35,7 +42,9 @@ data class HttpFetchResult(
 class HTTPClient : Closeable {
     companion object {
         private const val DEFAULT_MAX_BYTES = 16 * 1024 * 1024
+        internal const val MAX_DECOMPRESSED_BYTES = 64 * 1024 * 1024
         private const val MAX_REDIRECTS = 5
+        internal const val METERED_EXPIRE_TOLERANCE_SECONDS = 30L
         private val coreVersion by lazy { version() }
 
         val defaultUserAgent: String
@@ -51,7 +60,34 @@ class HTTPClient : Closeable {
         val userAgent: String
             get() = Settings.customUserAgent.takeIf { it.isNotBlank() } ?: defaultUserAgent
 
-        fun parseSubscriptionUserInfo(header: String?): SubscriptionUserInfo? {
+        internal fun parseHttpDateEpochSeconds(dateHeader: String?): Long? {
+            if (dateHeader.isNullOrBlank()) return null
+            val patterns = arrayOf(
+                "EEE, dd MMM yyyy HH:mm:ss zzz",
+                "EEEE, dd-MMM-yy HH:mm:ss zzz",
+                "EEE MMM d HH:mm:ss yyyy",
+            )
+            for (pattern in patterns) {
+                runCatching {
+                    val fmt = SimpleDateFormat(pattern, Locale.US).apply {
+                        timeZone = TimeZone.getTimeZone("GMT")
+                    }
+                    fmt.parse(dateHeader.trim())?.time?.div(1000L)
+                }.getOrNull()?.let { return it }
+            }
+            return null
+        }
+
+        /**
+         * Parses `subscription-userinfo`. If [responseDateEpochSeconds] is available and `expire`
+         * is within ±30 seconds of the server `Date` header (a common pay-as-you-go / metered
+         * airport convention), normalizes `total = 0` and `expire = 0` so the UI does not falsely
+         * display the subscription as expired.
+         */
+        fun parseSubscriptionUserInfo(
+            header: String?,
+            responseDateEpochSeconds: Long? = null,
+        ): SubscriptionUserInfo? {
             if (header.isNullOrBlank()) return null
             var upload = -1L
             var download = -1L
@@ -70,7 +106,32 @@ class HTTPClient : Closeable {
                 }
             }
             if (upload < 0 && download < 0 && total < 0 && expire < 0) return null
+            if (
+                expire > 0L &&
+                responseDateEpochSeconds != null &&
+                abs(expire - responseDateEpochSeconds) <= METERED_EXPIRE_TOLERANCE_SECONDS
+            ) {
+                total = 0L
+                expire = 0L
+            }
             return SubscriptionUserInfo(upload, download, total, expire)
+        }
+
+        /** Rejects obvious HTML error/captive pages before overwriting a profile on disk. */
+        internal fun validateNonHtmlPayload(body: String) {
+            val trimmed = body.trimStart()
+            if (trimmed.isEmpty()) {
+                throw IllegalArgumentException("Empty subscription response")
+            }
+            val head = trimmed.take(256).lowercase(Locale.US)
+            if (
+                head.startsWith("<!doctype html") ||
+                head.startsWith("<html") ||
+                head.startsWith("<head>") ||
+                (head.startsWith("<!--") && head.contains("<html"))
+            ) {
+                throw IllegalArgumentException("Subscription returned an HTML page instead of a configuration")
+            }
         }
 
         internal fun validateInitialUrl(url: String): URL {
@@ -104,6 +165,9 @@ class HTTPClient : Closeable {
             }
             activeProfilePath?.takeIf { it.isNotBlank() }?.let { add(File(it)) }
         }
+
+        /** Best-effort lookup of an active local unauthenticated HTTP/mixed proxy endpoint. */
+        internal fun resolveOptionalLocalProxyEndpoint(explicitPort: Int? = null): Pair<String, Int>? = runCatching { resolveLocalProxyEndpoint(explicitPort) }.getOrNull()
 
         private fun resolveLocalProxyEndpoint(explicitPort: Int?): Pair<String, Int> {
             if (explicitPort != null && explicitPort in 1..65535) {
@@ -185,15 +249,53 @@ class HTTPClient : Closeable {
         }
         val (host, port) = resolveLocalProxyEndpoint(proxyPort)
         val effectiveProxy = Proxy(Proxy.Type.HTTP, InetSocketAddress(host, port))
+        return try {
+            fetchViaProxy(
+                initialUrl = currentUrl,
+                proxy = effectiveProxy,
+                ua = ua,
+                maxBytes = maxBytes,
+                forceIdentityEncoding = false,
+            )
+        } catch (e: ZipException) {
+            fetchViaProxy(
+                initialUrl = currentUrl,
+                proxy = effectiveProxy,
+                ua = ua,
+                maxBytes = maxBytes,
+                forceIdentityEncoding = true,
+            )
+        } catch (e: EOFException) {
+            fetchViaProxy(
+                initialUrl = currentUrl,
+                proxy = effectiveProxy,
+                ua = ua,
+                maxBytes = maxBytes,
+                forceIdentityEncoding = true,
+            )
+        }
+    }
 
+    private fun fetchViaProxy(
+        initialUrl: URL,
+        proxy: Proxy,
+        ua: String,
+        maxBytes: Int,
+        forceIdentityEncoding: Boolean,
+    ): HttpFetchResult {
+        var currentUrl = initialUrl
         var redirects = 0
         while (true) {
-            val connection = currentUrl.openConnection(effectiveProxy) as HttpURLConnection
+            val connection = currentUrl.openConnection(proxy) as HttpURLConnection
             try {
                 connection.connectTimeout = 15_000
                 connection.readTimeout = 20_000
                 connection.instanceFollowRedirects = false
                 connection.setRequestProperty("User-Agent", ua)
+                connection.setRequestProperty(
+                    "Accept-Encoding",
+                    if (forceIdentityEncoding) "identity" else "gzip, deflate",
+                )
                 connection.connect()
                 val code = connection.responseCode
                 if (code in listOf(301, 302, 303, 307, 308)) {
@@ -206,16 +308,26 @@ class HTTPClient : Closeable {
                     currentUrl = validateRedirectUrl(currentUrl, location)
                     continue
                 }
-                val stream = if (code in 200..299) connection.inputStream else connection.errorStream
-                val body = stream?.use { readStreamLimited(it, maxBytes) } ?: ""
+                val rawStream = if (code in 200..299) connection.inputStream else connection.errorStream
+                val encoding = connection.contentEncoding?.trim()?.lowercase(Locale.US).orEmpty()
+                val effectiveLimit = minOf(maxBytes, MAX_DECOMPRESSED_BYTES)
+                val body = rawStream?.use { stream ->
+                    val decoded = when (encoding) {
+                        "gzip" -> GZIPInputStream(stream)
+                        "deflate" -> InflaterInputStream(stream)
+                        else -> stream
+                    }
+                    decoded.use { readStreamLimited(it, effectiveLimit) }
+                } ?: ""
                 if (code !in 200..299) {
-                    error("HTTP $code: ${body.take(200)}")
+                    error("HTTP $code: ${DiagnosticRedaction.redact(body.take(200))}")
                 }
                 val headerVal = connection.getHeaderField("subscription-userinfo")
                     ?: connection.getHeaderField("Subscription-Userinfo")
+                val dateEpoch = parseHttpDateEpochSeconds(connection.getHeaderField("Date"))
                 return HttpFetchResult(
                     body = body,
-                    userInfo = parseSubscriptionUserInfo(headerVal),
+                    userInfo = parseSubscriptionUserInfo(headerVal, dateEpoch),
                 )
             } finally {
                 connection.disconnect()

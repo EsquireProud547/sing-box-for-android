@@ -25,6 +25,7 @@ import io.nekohasekai.sfa.database.Settings
 import io.nekohasekai.sfa.override.ConfigCompiler
 import io.nekohasekai.sfa.override.OverrideEntry
 import io.nekohasekai.sfa.override.RuntimeConfigHelper
+import io.nekohasekai.sfa.utils.DiagnosticRedaction
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -103,6 +104,7 @@ class RootTunService : Service() {
     @Volatile
     private var activeLaunchGeneration = 0L
     private val serviceSessionSeq = AtomicLong(0L)
+    private val failureDeduplicator = RootFailureDeduplicator()
     private val stopInProgress = AtomicBoolean(false)
     private var receiverRegistered = false
     private var lastProfileName = ""
@@ -164,6 +166,7 @@ class RootTunService : Service() {
         }
         // Reset on every start: a bound Service instance stays alive after stopSelf().
         val sessionId = serviceSessionSeq.incrementAndGet()
+        failureDeduplicator.resetSession(sessionId)
         stoppedIntentionally = false
         startedBySelf = true
         setServiceStatus(Status.Starting)
@@ -187,9 +190,9 @@ class RootTunService : Service() {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                Log.e(TAG, "root tun start failed", e)
+                DiagnosticRedaction.logError(TAG, "root tun start failed", e)
                 if (currentCoroutineContext().isActive && status.value == Status.Starting && serviceSessionSeq.get() == sessionId) {
-                    runCatching { stopAndAlert(Alert.StartService, e.message ?: e.toString(), sessionId) }
+                    runCatching { stopAndAlert(Alert.StartService, DiagnosticRedaction.formatThrowable(e), sessionId) }
                 }
             }
         }
@@ -420,9 +423,10 @@ class RootTunService : Service() {
                     if (status.value != Status.Started || stoppedIntentionally) return@withLock
                     val compileResult = compileActiveProfile()
                     val (profileName, compiledJson) = compileResult.getOrElse { err ->
-                        Log.e(TAG, "Reload compile failed: ${err.message}")
+                        val safeMsg = DiagnosticRedaction.formatThrowable(err)
+                        DiagnosticRedaction.logError(TAG, "Reload compile failed", err)
                         if (status.value == Status.Started && !stoppedIntentionally) {
-                            binder.broadcast { it.onServiceAlert(Alert.CreateService.ordinal, err.message) }
+                            binder.broadcast { it.onServiceAlert(Alert.CreateService.ordinal, safeMsg) }
                         }
                         return@withLock
                     }
@@ -430,8 +434,9 @@ class RootTunService : Service() {
                     val reloadRes = RootDaemonController.reload(compiledJson)
                     if (status.value != Status.Started || stoppedIntentionally) return@withLock
                     if (reloadRes.isFailure) {
-                        val msg = reloadRes.exceptionOrNull()?.message
-                        Log.e(TAG, "Reload failed: $msg")
+                        val err = reloadRes.exceptionOrNull()
+                        val msg = err?.let { DiagnosticRedaction.formatThrowable(it) }
+                        DiagnosticRedaction.logError(TAG, "Reload failed", err)
                         binder.broadcast { it.onServiceAlert(Alert.StartService.ordinal, msg) }
                     } else {
                         withContext(Dispatchers.Main) {
@@ -503,6 +508,8 @@ class RootTunService : Service() {
 
     private suspend fun stopAndAlert(type: Alert, message: String? = null, sessionId: Long) {
         stoppedIntentionally = true
+        val safeMessage = message?.let { DiagnosticRedaction.redact(it) }
+        val shouldBroadcast = failureDeduplicator.shouldDeliver(sessionId, safeMessage)
         withContext(NonCancellable) {
             val expectedGen = activeLaunchGeneration.takeIf { it > 0L }
                 ?: RootDaemonController.currentGeneration().takeIf { it > 0L }
@@ -510,8 +517,10 @@ class RootTunService : Service() {
             Settings.dataStore.flush()
             RootDaemonController.stop(expectedGeneration = expectedGen)
             withContext(Dispatchers.Main) {
-                binder.broadcast { callback ->
-                    callback.onServiceAlert(type.ordinal, message)
+                if (shouldBroadcast) {
+                    binder.broadcast { callback ->
+                        callback.onServiceAlert(type.ordinal, safeMessage)
+                    }
                 }
                 // If stopService() already took ownership (Status.Stopping) or a newer start session
                 // has begun, do not prematurely flip to Stopped / call stopSelf() and break awaitStopped().

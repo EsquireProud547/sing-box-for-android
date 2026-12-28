@@ -31,6 +31,7 @@ import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.Cable
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Route
 import androidx.compose.material.icons.outlined.SettingsEthernet
 import androidx.compose.material.icons.outlined.Upload
@@ -158,6 +159,7 @@ fun DashboardSettingsBottomSheet(
                     onClick = {
                         val defaultOrder =
                             listOfNotNull(
+                                CardGroup.RouteExit,
                                 CardGroup.UploadTraffic,
                                 CardGroup.DownloadTraffic,
                                 CardGroup.Debug,
@@ -168,6 +170,7 @@ fun DashboardSettingsBottomSheet(
                             )
                         val allCardsEnabled =
                             setOfNotNull(
+                                CardGroup.RouteExit,
                                 CardGroup.ClashMode,
                                 CardGroup.UploadTraffic,
                                 CardGroup.DownloadTraffic,
@@ -381,6 +384,7 @@ fun DashboardItemCard(
             Icon(
                 imageVector =
                 when (cardGroup) {
+                    CardGroup.RouteExit -> Icons.Outlined.Public
                     CardGroup.Debug -> Icons.Outlined.BugReport
                     CardGroup.Connections -> Icons.Outlined.Cable
                     CardGroup.UploadTraffic -> Icons.Outlined.Upload
@@ -412,6 +416,7 @@ fun DashboardItemCard(
                 Text(
                     text =
                     when (cardGroup) {
+                        CardGroup.RouteExit -> stringResource(R.string.dashboard_route_exit_title)
                         CardGroup.Debug -> stringResource(R.string.title_debug)
                         CardGroup.Connections -> stringResource(R.string.title_connections)
                         CardGroup.UploadTraffic -> stringResource(R.string.upload)

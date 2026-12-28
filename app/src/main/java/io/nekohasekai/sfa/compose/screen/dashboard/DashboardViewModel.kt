@@ -9,6 +9,8 @@ import io.nekohasekai.sfa.Application
 import io.nekohasekai.sfa.R
 import io.nekohasekai.sfa.bg.BoxService
 import io.nekohasekai.sfa.bg.ServiceTransitions
+import io.nekohasekai.sfa.bg.SubscriptionCommitStatus
+import io.nekohasekai.sfa.bg.SubscriptionUpdateCoordinator
 import io.nekohasekai.sfa.compose.base.BaseViewModel
 import io.nekohasekai.sfa.compose.base.UiEvent
 import io.nekohasekai.sfa.constant.ServiceMode
@@ -17,12 +19,12 @@ import io.nekohasekai.sfa.database.Profile
 import io.nekohasekai.sfa.database.ProfileManager
 import io.nekohasekai.sfa.database.Settings
 import io.nekohasekai.sfa.database.TypedProfile
-import io.nekohasekai.sfa.ktx.writeTextAtomically
-import io.nekohasekai.sfa.override.RuntimeConfigHelper
 import io.nekohasekai.sfa.utils.AppLifecycleObserver
 import io.nekohasekai.sfa.utils.CommandClient
 import io.nekohasekai.sfa.utils.CommandTarget
-import io.nekohasekai.sfa.utils.HTTPClient
+import io.nekohasekai.sfa.utils.DiagnosticRedaction
+import io.nekohasekai.sfa.utils.ExitInfoClient
+import io.nekohasekai.sfa.utils.ExitNetworkInfo
 import io.nekohasekai.sfa.utils.RemoteControlManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -37,11 +39,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONException
-import java.io.File
 import java.util.Collections
-import java.util.Date
 
 enum class CardGroup(val pairGroup: CardPairGroup? = null) {
+    RouteExit,
     ClashMode,
     UploadTraffic(CardPairGroup.Traffic),
     DownloadTraffic(CardPairGroup.Traffic),
@@ -90,6 +91,12 @@ data class DashboardUiState(
     val clashModeVisible: Boolean = false,
     val clashModes: List<String> = emptyList(),
     val selectedClashMode: String = "",
+    // Route Breadcrumbs & Observed Exit ASN
+    val routeBreadcrumbs: RouteBreadcrumbSummary = RouteBreadcrumbSummary(),
+    val exitInfo: ExitNetworkInfo? = null,
+    val exitInfoLoading: Boolean = false,
+    val exitInfoError: String? = null,
+    val hideExitIp: Boolean = false,
     // System Proxy
     val systemProxyVisible: Boolean = false,
     val systemProxyEnabled: Boolean = false,
@@ -97,6 +104,7 @@ data class DashboardUiState(
     // Card visibility settings
     val visibleCards: Set<CardGroup> =
         setOf(
+            CardGroup.RouteExit,
             CardGroup.ClashMode,
             CardGroup.UploadTraffic,
             CardGroup.DownloadTraffic,
@@ -107,6 +115,7 @@ data class DashboardUiState(
         ),
     val cardOrder: List<CardGroup> =
         listOf(
+            CardGroup.RouteExit,
             CardGroup.UploadTraffic,
             CardGroup.DownloadTraffic,
             CardGroup.Debug,
@@ -129,6 +138,7 @@ class DashboardViewModel :
     private val _serviceStatus = MutableStateFlow(Status.Stopped)
     val serviceStatus: StateFlow<Status> = _serviceStatus.asStateFlow()
     private var reloadStartedAtJob: Job? = null
+    private var exitInfoJob: Job? = null
 
     internal val commandClient =
         CommandClient(
@@ -176,6 +186,13 @@ class DashboardViewModel :
                     commandClient.connect()
                 } else {
                     commandClient.disconnect()
+                }
+            }
+        }
+        viewModelScope.launch {
+            ExitInfoClient.cachedInfo.collect { info ->
+                if (info != null && _serviceStatus.value == Status.Started) {
+                    updateState { copy(exitInfo = info, exitInfoError = null) }
                 }
             }
         }
@@ -359,53 +376,24 @@ class DashboardViewModel :
         if (profile.typed.type != TypedProfile.Type.Remote) return
 
         viewModelScope.launch(Dispatchers.IO) {
-            // Set updating state
             withContext(Dispatchers.Main) {
                 updateState { copy(updatingProfileId = profile.id) }
             }
 
             try {
-                // Fetch remote config
-                val fetchRes = HTTPClient().use {
-                    it.getWithHeaders(
-                        url = profile.typed.remoteURL,
-                        customUserAgent = profile.typed.customUserAgent,
-                        useProxy = profile.typed.updateViaProxy,
-                    )
-                }
-                val content = fetchRes.body
-                RuntimeConfigHelper.validateRemoteProfileContent(profile.id, content)
-
-                // Re-read the latest profile row after network I/O so concurrent deletions are
-                // not resurrected on disk and concurrent edits (name/URL/options) are not clobbered.
-                val latest = ProfileManager.get(profile.id)
-                if (latest == null) {
+                val outcome = SubscriptionUpdateCoordinator.updateProfile(profile = profile)
+                if (
+                    outcome.status == SubscriptionCommitStatus.DELETED_SKIPPED ||
+                    outcome.status == SubscriptionCommitStatus.STALE_SKIPPED
+                ) {
+                    loadProfiles()
                     withContext(Dispatchers.Main) {
                         updateState { copy(updatingProfileId = null) }
                     }
                     return@launch
                 }
 
-                // Check if content changed
-                val file = File(latest.typed.path)
-                var contentChanged = false
-                if (!file.exists() || file.readText() != content) {
-                    file.writeTextAtomically(content)
-                    contentChanged = true
-                }
-
-                fetchRes.userInfo?.let { info ->
-                    latest.typed.subscriptionUpload = info.upload
-                    latest.typed.subscriptionDownload = info.download
-                    latest.typed.subscriptionTotal = info.total
-                    latest.typed.subscriptionExpire = info.expire
-                }
-
-                // Update last updated time
-                latest.typed.lastUpdated = Date()
-                ProfileManager.update(latest)
-
-                if (contentChanged && latest.id == Settings.selectedProfile) {
+                if (outcome.contentChanged && profile.id == Settings.selectedProfile) {
                     try {
                         applySelectedProfile()
                     } catch (e: CancellationException) {
@@ -415,15 +403,12 @@ class DashboardViewModel :
                     }
                 }
 
-                // Reload profiles
                 loadProfiles()
 
-                // Show success state
                 withContext(Dispatchers.Main) {
                     updateState { copy(updatingProfileId = null, updatedProfileId = profile.id) }
                 }
 
-                // Clear success state after delay
                 withContext(Dispatchers.Main) {
                     delay(1500)
                     updateState { copy(updatedProfileId = null) }
@@ -431,8 +416,12 @@ class DashboardViewModel :
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                sendErrorMessage(Application.application.getString(R.string.failed_update_profile, e.message))
-                // Clear updating state on error
+                sendErrorMessage(
+                    Application.application.getString(
+                        R.string.failed_update_profile,
+                        DiagnosticRedaction.formatThrowable(e),
+                    ),
+                )
                 withContext(Dispatchers.Main) {
                     updateState { copy(updatingProfileId = null) }
                 }
@@ -509,11 +498,17 @@ class DashboardViewModel :
                 }
                 reloadSystemProxyStatus()
                 reloadStartedAt()
+                if (CardGroup.RouteExit in currentState.visibleCards) {
+                    refreshExitInfo(forceRefresh = false, initialDelayMs = 800L)
+                }
             }
 
             Status.Stopped -> {
                 reloadStartedAtJob?.cancel()
                 reloadStartedAtJob = null
+                exitInfoJob?.cancel()
+                exitInfoJob = null
+                ExitInfoClient.clearCache()
                 if (isRemote) {
                     return
                 }
@@ -524,6 +519,10 @@ class DashboardViewModel :
                         connectionsCount = 0,
                         serviceStartTime = null,
                         clashModeVisible = false,
+                        routeBreadcrumbs = RouteBreadcrumbSummary(),
+                        exitInfo = null,
+                        exitInfoLoading = false,
+                        exitInfoError = null,
                         systemProxyVisible = false,
                         trafficVisible = false,
                         memory = "",
@@ -708,11 +707,56 @@ class DashboardViewModel :
         }
     }
 
+    fun toggleHideExitIp() {
+        updateState { copy(hideExitIp = !hideExitIp) }
+    }
+
+    fun refreshExitInfo(forceRefresh: Boolean = true, initialDelayMs: Long = 0L) {
+        if (RemoteControlManager.remoteServer.value != null) return
+        exitInfoJob?.cancel()
+        exitInfoJob = viewModelScope.launch(Dispatchers.IO) {
+            if (initialDelayMs > 0L) {
+                delay(initialDelayMs)
+            }
+            if (_serviceStatus.value != Status.Started) return@launch
+            withContext(Dispatchers.Main) {
+                updateState { copy(exitInfoLoading = true, exitInfoError = null) }
+            }
+            val result = ExitInfoClient.fetchExitInfo(forceRefresh = forceRefresh)
+            withContext(Dispatchers.Main) {
+                if (_serviceStatus.value != Status.Started) {
+                    updateState { copy(exitInfoLoading = false) }
+                    return@withContext
+                }
+                result.onSuccess { info ->
+                    updateState { copy(exitInfo = info, exitInfoLoading = false, exitInfoError = null) }
+                }.onFailure { err ->
+                    updateState {
+                        copy(
+                            exitInfoLoading = false,
+                            exitInfoError = DiagnosticRedaction.formatThrowable(err),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
     override fun updateGroups(newGroups: MutableList<OutboundGroup>) {
+        val breadcrumbs = newGroups.toRouteBreadcrumbSummary()
+        val hasGroups = newGroups.isNotEmpty()
+        val count = newGroups.size
         viewModelScope.launch(Dispatchers.Main) {
-            val hasGroups = newGroups.isNotEmpty()
             updateState {
-                copy(hasGroups = hasGroups, groupsCount = newGroups.size)
+                if (hasGroups == this.hasGroups && count == this.groupsCount && breadcrumbs == this.routeBreadcrumbs) {
+                    this
+                } else {
+                    copy(
+                        hasGroups = hasGroups,
+                        groupsCount = count,
+                        routeBreadcrumbs = breadcrumbs,
+                    )
+                }
             }
         }
     }
@@ -774,6 +818,7 @@ class DashboardViewModel :
 
     // Helper functions for serialization
     private fun getDefaultItemOrder() = listOf(
+        CardGroup.RouteExit,
         CardGroup.UploadTraffic,
         CardGroup.DownloadTraffic,
         CardGroup.Debug,

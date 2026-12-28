@@ -8,14 +8,14 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import io.nekohasekai.sfa.R
 import io.nekohasekai.sfa.bg.BoxService
+import io.nekohasekai.sfa.bg.SubscriptionCommitStatus
+import io.nekohasekai.sfa.bg.SubscriptionUpdateCoordinator
 import io.nekohasekai.sfa.constant.ServiceMode
 import io.nekohasekai.sfa.database.Profile
 import io.nekohasekai.sfa.database.ProfileManager
 import io.nekohasekai.sfa.database.Settings
 import io.nekohasekai.sfa.database.TypedProfile
-import io.nekohasekai.sfa.ktx.writeTextAtomically
-import io.nekohasekai.sfa.override.RuntimeConfigHelper
-import io.nekohasekai.sfa.utils.HTTPClient
+import io.nekohasekai.sfa.utils.DiagnosticRedaction
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -275,7 +275,7 @@ class EditProfileViewModel(application: Application) : AndroidViewModel(applicat
                 _uiState.update {
                     it.copy(
                         isSaving = false,
-                        errorMessage = e.message,
+                        errorMessage = DiagnosticRedaction.formatThrowable(e),
                     )
                 }
             }
@@ -292,50 +292,26 @@ class EditProfileViewModel(application: Application) : AndroidViewModel(applicat
             _uiState.update { it.copy(isUpdating = true) }
 
             try {
-                var selectedProfileUpdated = false
-
                 // Fetch remote config using current visible UI values so editing UA/proxy/URL
                 // and tapping Update immediately honors the user's changes.
                 val effectiveUrl = state.remoteUrl.ifBlank { profile.typed.remoteURL }
                 val effectiveUa = state.customUserAgent.trim()
                 val effectiveUseProxy = state.updateViaProxy
-                val fetchRes = HTTPClient().use {
-                    it.getWithHeaders(
-                        url = effectiveUrl,
-                        customUserAgent = effectiveUa,
-                        useProxy = effectiveUseProxy,
-                    )
-                }
-                val content = fetchRes.body
-                RuntimeConfigHelper.validateRemoteProfileContent(profile.id, content)
-
-                // Re-read latest DB row after network I/O to avoid resurrecting a deleted profile
-                // or overwriting concurrent edits made outside this screen.
-                val latest = ProfileManager.get(profile.id)
-                if (latest == null) {
+                val outcome = SubscriptionUpdateCoordinator.updateProfile(
+                    profile = profile,
+                    overrideUrl = effectiveUrl,
+                    overrideUserAgent = effectiveUa,
+                    overrideUseProxy = effectiveUseProxy,
+                )
+                val latest = outcome.profile
+                if (
+                    latest == null ||
+                    outcome.status == SubscriptionCommitStatus.DELETED_SKIPPED ||
+                    outcome.status == SubscriptionCommitStatus.STALE_SKIPPED
+                ) {
                     _uiState.update { it.copy(isUpdating = false) }
                     return@launch
                 }
-
-                // Check if content changed
-                val file = File(latest.typed.path)
-                if (!file.exists() || file.readText() != content) {
-                    file.writeTextAtomically(content)
-                    if (latest.id == Settings.selectedProfile) {
-                        selectedProfileUpdated = true
-                    }
-                }
-
-                fetchRes.userInfo?.let { info ->
-                    latest.typed.subscriptionUpload = info.upload
-                    latest.typed.subscriptionDownload = info.download
-                    latest.typed.subscriptionTotal = info.total
-                    latest.typed.subscriptionExpire = info.expire
-                }
-
-                // Update last updated time
-                latest.typed.lastUpdated = Date()
-                ProfileManager.update(latest)
 
                 // Update UI state with success indicator while preserving unsaved form fields
                 _uiState.update {
@@ -348,12 +324,12 @@ class EditProfileViewModel(application: Application) : AndroidViewModel(applicat
                 }
 
                 // Reload service if needed
-                if (selectedProfileUpdated) {
+                if (outcome.contentChanged && latest.id == Settings.selectedProfile) {
                     try {
                         BoxService.reload()
                     } catch (e: CancellationException) {
                         throw e
-                    } catch (e: Exception) {
+                    } catch (_: Exception) {
                         // Service reload errors are not critical
                     }
                 }
@@ -363,7 +339,7 @@ class EditProfileViewModel(application: Application) : AndroidViewModel(applicat
                 _uiState.update {
                     it.copy(
                         isUpdating = false,
-                        errorMessage = e.message,
+                        errorMessage = DiagnosticRedaction.formatThrowable(e),
                     )
                 }
             }

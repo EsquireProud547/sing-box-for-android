@@ -2,6 +2,7 @@ package io.nekohasekai.sfa.compose
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.ActivityManager
 import android.content.ContentResolver
 import android.content.Intent
 import android.net.Uri
@@ -150,6 +151,7 @@ import io.nekohasekai.sfa.ktx.hasPermission
 import io.nekohasekai.sfa.ktx.launchCustomTab
 import io.nekohasekai.sfa.update.UpdateState
 import io.nekohasekai.sfa.utils.AppLanguage
+import io.nekohasekai.sfa.utils.DiagnosticRedaction
 import io.nekohasekai.sfa.utils.RemoteControlManager
 import io.nekohasekai.sfa.vendor.Vendor
 import kotlinx.coroutines.CancellationException
@@ -238,6 +240,7 @@ class MainActivity :
 
         lifecycleScope.launch {
             Settings.dataStore.initialize()
+            applyExcludeFromRecents(Settings.excludeFromRecents)
             connection.reconnect()
             RemoteControlManager.restore()
 
@@ -260,6 +263,29 @@ class MainActivity :
                     App()
                 }
             }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        lifecycleScope.launch {
+            Settings.dataStore.initialize()
+            applyExcludeFromRecents(Settings.excludeFromRecents)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    fun applyExcludeFromRecents(exclude: Boolean) {
+        try {
+            val am = getSystemService(ActivityManager::class.java) ?: return
+            val currentTaskId = taskId
+            val task = am.appTasks.firstOrNull { appTask ->
+                val info = appTask.taskInfo ?: return@firstOrNull false
+                val id = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) info.taskId else info.id
+                id == currentTaskId
+            }
+            task?.setExcludeFromRecents(exclude)
+        } catch (_: Throwable) {
         }
     }
 
@@ -529,7 +555,7 @@ class MainActivity :
         currentAlert?.let { (alertType, message) ->
             ServiceAlertDialog(
                 alertType = alertType,
-                message = message,
+                message = message?.let { DiagnosticRedaction.redact(it) },
                 onDismiss = { currentAlert = null },
             )
         }
@@ -538,7 +564,7 @@ class MainActivity :
         if (showErrorDialog) {
             SelectableMessageDialog(
                 title = stringResource(R.string.error_title),
-                message = errorMessage,
+                message = DiagnosticRedaction.redact(errorMessage),
                 onDismiss = { showErrorDialog = false },
             )
         }

@@ -927,4 +927,26 @@
     <string name="tuning_dns_client_subnet_hint">如 1.2.3.0/24 或 1.2.3.4</string>
     <string name="tuning_dns_client_subnet_invalid">无效的 IP 或 CIDR：%1$s</string>
     <string name="tun_rule_set_overlap">接管与绕过规则集存在重叠：%1$s</string>
+    <string name="privacy_settings">隐私</string>
+    <string name="hide_from_recents">隐藏后台卡片</string>
+    <string name="hide_from_recents_summary">在系统最近任务列表中隐藏本应用卡片以保护隐私</string>
+    <string name="dashboard_route_exit_title">当前路由与出口</string>
+    <string name="dashboard_exit_ip_toggle_mask">隐藏或显示出口 IP</string>
+    <string name="dashboard_exit_ip_refresh">刷新出口 IP 与 ASN</string>
+    <string name="dashboard_exit_ip_probing">正在探测出口 IP 与 ASN…</string>
+    <string name="dashboard_exit_ip_tap_refresh">点击探测当前出口 IP 与运营商 ASN</string>
+    <string name="title_diagnostics">网络诊断</string>
+    <string name="diagnostics_entry_summary">出口 ASN、DNS/FakeIP、连通性与 FCM 诊断</string>
+    <string name="diagnostics_exit_asn_title">出口 IP 与 ASN</string>
+    <string name="diagnostics_dns_lookup_title">DNS 与 FakeIP 检测</string>
+    <string name="diagnostics_dns_domain_label">域名</string>
+    <string name="diagnostics_action_query">查询</string>
+    <string name="diagnostics_dns_elapsed">已解析 %1$s（耗时 %2$d ms）</string>
+    <string name="diagnostics_dns_empty">未返回任何 DNS 记录</string>
+    <string name="diagnostics_connectivity_title">常用服务连通性</string>
+    <string name="diagnostics_action_test_all">测试</string>
+    <string name="diagnostics_failed">失败</string>
+    <string name="diagnostics_fcm_title">FCM 推送诊断</string>
+    <string name="diagnostics_fcm_summary">打开 Google Play 服务 GCM/FCM 连接诊断页</string>
+    <string name="diagnostics_fcm_unavailable">当前设备无法打开 Google Play 服务 FCM 诊断页</string>
 </resources>

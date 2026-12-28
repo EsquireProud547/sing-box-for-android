@@ -14,6 +14,8 @@ fun DashboardCardRenderer(
     serviceStatus: Status = Status.Stopped,
     onClashModeSelected: (String) -> Unit,
     onSystemProxyToggle: (Boolean) -> Unit,
+    onToggleHideExitIp: () -> Unit = {},
+    onRefreshExitInfo: () -> Unit = {},
     // Profile card specific props
     profiles: List<Profile> = emptyList(),
     selectedProfileId: Long = -1L,
@@ -38,6 +40,22 @@ fun DashboardCardRenderer(
     modifier: Modifier = Modifier,
 ) {
     when (cardGroup) {
+        CardGroup.RouteExit -> {
+            if (uiState.isStatusVisible) {
+                RouteExitCard(
+                    breadcrumbs = uiState.routeBreadcrumbs,
+                    clashMode = uiState.selectedClashMode,
+                    exitInfo = uiState.exitInfo,
+                    exitInfoLoading = uiState.exitInfoLoading,
+                    exitInfoError = uiState.exitInfoError,
+                    hideExitIp = uiState.hideExitIp,
+                    onToggleHideExitIp = onToggleHideExitIp,
+                    onRefreshExitInfo = onRefreshExitInfo,
+                    modifier = modifier,
+                )
+            }
+        }
+
         CardGroup.ClashMode -> {
             if (uiState.clashModeVisible) {
                 ClashModeCard(

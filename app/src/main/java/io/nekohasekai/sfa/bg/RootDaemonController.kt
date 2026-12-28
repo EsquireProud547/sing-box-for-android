@@ -10,6 +10,7 @@ import io.nekohasekai.sfa.Application
 import io.nekohasekai.sfa.database.Settings
 import io.nekohasekai.sfa.ktx.writeTextAtomically
 import io.nekohasekai.sfa.override.YamlJsonCodec
+import io.nekohasekai.sfa.utils.DiagnosticRedaction
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -367,9 +368,10 @@ object RootDaemonController {
                     oomMemoryLimitMB = Settings.oomMemoryLimitMB,
                 )
 
-                val launchRes = LibsuConfig.job(cmd).exec()
+                val launchRes = runCancellableRootCommand(cmd)
                 if (!launchRes.isSuccess) {
-                    error("Failed to launch narabox-root: ${launchRes.err.joinToString("\n")}")
+                    val sanitizedErr = DiagnosticRedaction.sanitizeRootOutput(launchRes.err.joinToString("\n"))
+                    error("Failed to launch narabox-root: $sanitizedErr")
                 }
                 val pid = launchRes.out.lastOrNull { it.trim().toIntOrNull() != null }?.trim()?.toInt()
                     ?: error("Failed to capture narabox-root PID")
@@ -403,7 +405,7 @@ object RootDaemonController {
                             }
                         }
                         if (ticks <= 0L) {
-                            val tail = readLogTail(logFile)
+                            val tail = DiagnosticRedaction.sanitizeRootOutput(readLogTail(logFile))
                             stopInternal(fallbackPid = trackedPid)
                             error("Failed to record narabox-root process start time\n$tail")
                         }
@@ -419,13 +421,13 @@ object RootDaemonController {
                             state = DaemonState(trackedPid, ticks)
                             writeState(state)
                         } else if (refreshed == null || refreshed.state == 'Z') {
-                            val tail = readLogTail(logFile)
+                            val tail = DiagnosticRedaction.sanitizeRootOutput(readLogTail(logFile))
                             stopInternal(fallbackPid = trackedPid)
                             error("narabox-root exited early:\n$tail")
                         }
                     } else if (pollCount % 4 == 3) {
                         if (!isProcessAlive(state)) {
-                            val tail = readLogTail(logFile)
+                            val tail = DiagnosticRedaction.sanitizeRootOutput(readLogTail(logFile))
                             stopInternal(fallbackPid = trackedPid)
                             error("narabox-root exited early:\n$tail")
                         }
@@ -433,7 +435,7 @@ object RootDaemonController {
                     pollCount++
                     delay(100L)
                 }
-                val tail = readLogTail(logFile)
+                val tail = DiagnosticRedaction.sanitizeRootOutput(readLogTail(logFile))
                 stopInternal(fallbackPid = trackedPid)
                 error("Timed out waiting for narabox-root command.sock\n$tail")
             } catch (e: CancellationException) {

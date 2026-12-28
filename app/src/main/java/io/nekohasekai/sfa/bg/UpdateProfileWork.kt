@@ -17,12 +17,8 @@ import io.nekohasekai.sfa.database.OverrideManager
 import io.nekohasekai.sfa.database.ProfileManager
 import io.nekohasekai.sfa.database.Settings
 import io.nekohasekai.sfa.database.TypedProfile
-import io.nekohasekai.sfa.ktx.writeTextAtomically
-import io.nekohasekai.sfa.override.RuntimeConfigHelper
-import io.nekohasekai.sfa.utils.HTTPClient
+import io.nekohasekai.sfa.utils.DiagnosticRedaction
 import kotlinx.coroutines.CancellationException
-import java.io.File
-import java.util.Date
 import java.util.concurrent.TimeUnit
 
 class UpdateProfileWork {
@@ -112,37 +108,17 @@ class UpdateProfileWork {
                     continue
                 }
                 try {
-                    val fetchRes = HTTPClient().use {
-                        it.getWithHeaders(
-                            url = profile.typed.remoteURL,
-                            customUserAgent = profile.typed.customUserAgent,
-                            useProxy = profile.typed.updateViaProxy,
-                        )
+                    val outcome = SubscriptionUpdateCoordinator.updateProfile(
+                        profile = profile,
+                        requireAutoUpdate = true,
+                    )
+                    if (outcome.contentChanged && profile.id == selectedProfile) {
+                        needsReload = true
                     }
-                    val content = fetchRes.body
-                    RuntimeConfigHelper.validateRemoteProfileContent(profile.id, content)
-                    // Re-read the latest profile row so we never recreate a deleted profile's
-                    // file or clobber concurrent user edits made while the download was in flight.
-                    val latest = ProfileManager.get(profile.id) ?: continue
-                    val file = File(latest.typed.path)
-                    if (!file.exists() || file.readText() != content) {
-                        file.writeTextAtomically(content)
-                        if (latest.id == selectedProfile) {
-                            needsReload = true
-                        }
-                    }
-                    fetchRes.userInfo?.let { info ->
-                        latest.typed.subscriptionUpload = info.upload
-                        latest.typed.subscriptionDownload = info.download
-                        latest.typed.subscriptionTotal = info.total
-                        latest.typed.subscriptionExpire = info.expire
-                    }
-                    latest.typed.lastUpdated = Date()
-                    ProfileManager.update(latest)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    Log.e(TAG, "update profile ${profile.name}", e)
+                    DiagnosticRedaction.logError(TAG, "update profile ${profile.name}", e)
                     success = false
                 }
             }
@@ -178,14 +154,12 @@ class UpdateProfileWork {
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    Log.e(TAG, "update override ${item.name}", e)
+                    DiagnosticRedaction.logError(TAG, "update override ${item.name}", e)
                     success = false
                 }
             }
             if (needsReload) {
-                runCatching {
-                    BoxService.reload()
-                }
+                SubscriptionUpdateCoordinator.executeReloadNow()
             }
             return if (success) {
                 Result.success()

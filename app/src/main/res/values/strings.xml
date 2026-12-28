@@ -952,4 +952,26 @@
     <string name="tuning_dns_client_subnet_hint">e.g. 1.2.3.0/24 or 1.2.3.4</string>
     <string name="tuning_dns_client_subnet_invalid">Invalid IP or CIDR: %1$s</string>
     <string name="tun_rule_set_overlap">Overlapping rule-sets in route and bypass: %1$s</string>
+    <string name="privacy_settings">Privacy</string>
+    <string name="hide_from_recents">Hide from Recents</string>
+    <string name="hide_from_recents_summary">Hide the app card in system Recents to protect your privacy</string>
+    <string name="dashboard_route_exit_title">Route &amp; Exit</string>
+    <string name="dashboard_exit_ip_toggle_mask">Toggle exit IP mask</string>
+    <string name="dashboard_exit_ip_refresh">Refresh exit IP &amp; ASN</string>
+    <string name="dashboard_exit_ip_probing">Probing exit IP &amp; ASN…</string>
+    <string name="dashboard_exit_ip_tap_refresh">Tap to check observed exit IP &amp; ASN</string>
+    <string name="title_diagnostics">Diagnostics</string>
+    <string name="diagnostics_entry_summary">Exit ASN, DNS/FakeIP, connectivity &amp; FCM</string>
+    <string name="diagnostics_exit_asn_title">Exit IP &amp; ASN</string>
+    <string name="diagnostics_dns_lookup_title">DNS &amp; FakeIP Lookup</string>
+    <string name="diagnostics_dns_domain_label">Domain</string>
+    <string name="diagnostics_action_query">Query</string>
+    <string name="diagnostics_dns_elapsed">Resolved %1$s in %2$d ms</string>
+    <string name="diagnostics_dns_empty">No DNS records returned</string>
+    <string name="diagnostics_connectivity_title">Quick Connectivity</string>
+    <string name="diagnostics_action_test_all">Test</string>
+    <string name="diagnostics_failed">Failed</string>
+    <string name="diagnostics_fcm_title">FCM Push Diagnostics</string>
+    <string name="diagnostics_fcm_summary">Open Google Play Services GCM/FCM diagnostics</string>
+    <string name="diagnostics_fcm_unavailable">Google Play Services FCM diagnostics is unavailable on this device</string>
 </resources>
