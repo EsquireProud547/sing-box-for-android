@@ -92,6 +92,8 @@ class BoxService(private val service: Service, private val platformInterface: Pl
 
         fun isActiveOrStarting(): Boolean = activeServiceStatus.value == Status.Started || activeServiceStatus.value == Status.Starting
 
+        fun isStarted(): Boolean = activeServiceStatus.value == Status.Started
+
         /** Waits until any active BoxService (VPN/NORMAL) finishes stopping and reaches Stopped. */
         suspend fun awaitStopped(timeoutMs: Long = 10_000L) {
             if (activeServiceStatus.value == Status.Stopped) return
@@ -810,7 +812,8 @@ class BoxService(private val service: Service, private val platformInterface: Pl
         if (result.error != null) {
             error(result.error)
         }
-        val localEndpoint = RuntimeConfigHelper.extractLocalProxyEndpoint(result.compiledJson)
+        val localEndpoint = result.compiledObject?.let(RuntimeConfigHelper::extractLocalProxyEndpoint)
+            ?: RuntimeConfigHelper.extractLocalProxyEndpoint(result.compiledJson)
         if (effectiveRunMode == ServiceMode.NORMAL) {
             activeNormalHttpProxy = localEndpoint
         } else {

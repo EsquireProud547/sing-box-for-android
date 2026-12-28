@@ -18,6 +18,7 @@ internal data class OverrideDraft(
     val type: String = OverrideItem.TYPE_JS,
     val remoteUrl: String = "",
     val updateViaProxy: Boolean = false,
+    val fetchedAtMs: Long = 0L,
     val content: String? = null,
 )
 

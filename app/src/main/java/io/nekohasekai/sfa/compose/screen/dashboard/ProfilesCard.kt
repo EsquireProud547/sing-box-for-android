@@ -66,7 +66,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import io.nekohasekai.libbox.checkConfig
 import io.nekohasekai.libbox.formatBytes
 import io.nekohasekai.libbox.generateRemoteProfileImportLink
 import io.nekohasekai.sfa.R
@@ -88,6 +87,7 @@ import io.nekohasekai.sfa.ktx.shareProfile
 import io.nekohasekai.sfa.ktx.shareProfileAsJson
 import io.nekohasekai.sfa.ktx.writeTextAtomically
 import io.nekohasekai.sfa.override.ProfileMerger
+import io.nekohasekai.sfa.override.RuntimeConfigHelper
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -734,7 +734,7 @@ fun ProfilesCard(
                             try {
                                 val inputs = toMerge.map { it.name to File(it.typed.path).readText() }
                                 val mergedJson = ProfileMerger.merge(inputs, addPrefix = addPrefix, deduplicate = deduplicate)
-                                checkConfig(mergedJson)
+                                RuntimeConfigHelper.validateRemoteProfileContent(null, mergedJson)
                                 val nextId = ProfileManager.nextFileID()
                                 val configDir = File(appContext.filesDir, "configs").apply { mkdirs() }
                                 val outFile = File(configDir, "$nextId.json")

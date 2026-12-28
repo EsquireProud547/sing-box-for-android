@@ -169,29 +169,34 @@ object RuntimeConfigHelper {
         }
     }
 
-    fun extractLocalProxyEndpoint(rawContent: String): Pair<String, Int>? {
-        if (!hasLocalProxyInbound(rawContent)) return null
-        return runCatching {
-            val obj = YamlJsonCodec.parseConfigToJsonObject(rawContent)
-            val inbounds = obj["inbounds"] as? JsonArray ?: return@runCatching null
-            inbounds.firstNotNullOfOrNull { elem ->
-                val inb = elem as? JsonObject ?: return@firstNotNullOfOrNull null
-                val type = (inb["type"] as? JsonPrimitive)?.contentOrNull
-                val listenPort = (inb["listen_port"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull() ?: 0
-                val usersElem = inb["users"]
-                val hasUsers = (usersElem as? JsonArray)?.isNotEmpty() == true || usersElem is JsonObject
-                val tlsEnabled = ((inb["tls"] as? JsonObject)?.get("enabled") as? JsonPrimitive)?.booleanOrNull == true
-                if ((type == "mixed" || type == "http") && listenPort in 1..65535 && !hasUsers && !tlsEnabled) {
-                    val rawListen = (inb["listen"] as? JsonPrimitive)?.contentOrNull.orEmpty().trim()
-                    val host = when (rawListen) {
-                        "", "0.0.0.0", "::", "[::]" -> "127.0.0.1"
-                        else -> rawListen.removeSurrounding("[", "]")
-                    }
-                    host to listenPort
-                } else {
-                    null
+    fun extractLocalProxyEndpoint(config: JsonObject): Pair<String, Int>? {
+        val inbounds = config["inbounds"] as? JsonArray ?: return null
+        return inbounds.firstNotNullOfOrNull { elem ->
+            val inb = elem as? JsonObject ?: return@firstNotNullOfOrNull null
+            val type = (inb["type"] as? JsonPrimitive)?.contentOrNull
+            val listenPort = (inb["listen_port"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull() ?: 0
+            val usersElem = inb["users"]
+            val hasUsers = (usersElem as? JsonArray)?.isNotEmpty() == true || usersElem is JsonObject
+            val tlsEnabled = ((inb["tls"] as? JsonObject)?.get("enabled") as? JsonPrimitive)?.booleanOrNull == true
+            if ((type == "mixed" || type == "http") && listenPort in 1..65535 && !hasUsers && !tlsEnabled) {
+                val rawListen = (inb["listen"] as? JsonPrimitive)?.contentOrNull.orEmpty().trim()
+                val host = when (rawListen) {
+                    "", "0.0.0.0", "::", "[::]" -> "127.0.0.1"
+                    else -> rawListen.removeSurrounding("[", "]")
                 }
+                host to listenPort
+            } else {
+                null
             }
+        }
+    }
+
+    fun extractLocalProxyEndpoint(rawContent: String): Pair<String, Int>? {
+        // Lightweight keyword pre-check avoids parsing profiles with no mixed/http inbound,
+        // and parses the DOM at most once (instead of parsing twice via hasLocalProxyInbound).
+        if (!rawContent.contains("mixed") && !rawContent.contains("http")) return null
+        return runCatching {
+            extractLocalProxyEndpoint(YamlJsonCodec.parseConfigToJsonObject(rawContent))
         }.getOrNull()
     }
 
@@ -259,9 +264,10 @@ object RuntimeConfigHelper {
         } catch (_: Exception) {
             null
         }
-        val parsed = compiled?.compiledJson?.takeIf { it.isNotBlank() }?.let {
-            runCatching { YamlJsonCodec.parseConfigToJsonObject(it) }.getOrNull()
-        } ?: runCatching { YamlJsonCodec.parseConfigToJsonObject(raw) }.getOrNull()
+        val parsed = compiled?.compiledObject
+            ?: compiled?.compiledJson?.takeIf { it.isNotBlank() }?.let {
+                runCatching { YamlJsonCodec.parseConfigToJsonObject(it) }.getOrNull()
+            } ?: runCatching { YamlJsonCodec.parseConfigToJsonObject(raw) }.getOrNull()
             ?: return emptyList()
         return extractRuleSetTagsFromConfig(parsed)
     }

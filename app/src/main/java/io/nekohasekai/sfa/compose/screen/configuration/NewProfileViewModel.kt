@@ -4,12 +4,13 @@ import android.app.Application
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import io.nekohasekai.libbox.checkConfig
 import io.nekohasekai.libbox.decodeProfileContent
 import io.nekohasekai.sfa.R
 import io.nekohasekai.sfa.database.Profile
 import io.nekohasekai.sfa.database.ProfileManager
 import io.nekohasekai.sfa.database.TypedProfile
+import io.nekohasekai.sfa.ktx.writeTextAtomically
+import io.nekohasekai.sfa.override.RuntimeConfigHelper
 import io.nekohasekai.sfa.utils.HTTPClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -267,9 +268,9 @@ class NewProfileViewModel(application: Application) : AndroidViewModel(applicati
                 }
             }
 
-        // Validate config
-        checkConfig(configContent)
-        configFile.writeText(configContent)
+        // Validate config (fast-paths libbox checkConfig, falls back to ConfigCompiler for YAML/legacy stack)
+        RuntimeConfigHelper.validateRemoteProfileContent(null, configContent)
+        configFile.writeTextAtomically(configContent)
 
         // Create profile in database and select it
         ProfileManager.create(profile, andSelect = true)
@@ -300,10 +301,10 @@ class NewProfileViewModel(application: Application) : AndroidViewModel(applicati
 
         // Fetch initial config - this MUST succeed for remote profiles
         val content = HTTPClient().use { it.getString(state.remoteUrl) }
-        checkConfig(content)
+        RuntimeConfigHelper.validateRemoteProfileContent(null, content)
         val configContent = content
 
-        configFile.writeText(configContent)
+        configFile.writeTextAtomically(configContent)
 
         // Create profile in database and select it
         ProfileManager.create(profile, andSelect = true)

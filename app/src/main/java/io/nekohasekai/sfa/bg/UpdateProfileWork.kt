@@ -30,6 +30,25 @@ class UpdateProfileWork {
         private const val WORK_NAME = "UpdateProfile"
         private const val TAG = "UpdateProfileWork"
         internal const val OVERRIDE_AUTO_UPDATE_INTERVAL_MINUTES = 60L
+        internal const val MIN_SCHEDULE_LEAD_MS = 60_000L
+
+        internal fun computeNextScheduleTime(
+            nowMs: Long,
+            profileSchedules: List<Pair<Long, Long>>,
+            overrideLastUpdatedMs: List<Long>,
+        ): Long {
+            val profileNextTime = profileSchedules.minOfOrNull { (lastUpdatedMs, intervalMinutes) ->
+                val intervalMs = TimeUnit.MINUTES.toMillis(intervalMinutes.coerceAtLeast(15L))
+                if (lastUpdatedMs <= 0L) nowMs + MIN_SCHEDULE_LEAD_MS else lastUpdatedMs + intervalMs
+            }
+            val overrideIntervalMs = TimeUnit.MINUTES.toMillis(OVERRIDE_AUTO_UPDATE_INTERVAL_MINUTES)
+            val overrideNextTime = overrideLastUpdatedMs.minOfOrNull { lastUpdatedMs ->
+                if (lastUpdatedMs <= 0L) nowMs + MIN_SCHEDULE_LEAD_MS else lastUpdatedMs + overrideIntervalMs
+            }
+            val earliest = listOfNotNull(profileNextTime, overrideNextTime).minOrNull()
+                ?: (nowMs + overrideIntervalMs)
+            return earliest.coerceAtLeast(nowMs + MIN_SCHEDULE_LEAD_MS)
+        }
 
         suspend fun reconfigureUpdater() {
             runCatching {
@@ -55,13 +74,11 @@ class UpdateProfileWork {
             val overrideInterval = if (remoteOverrides.isNotEmpty()) OVERRIDE_AUTO_UPDATE_INTERVAL_MINUTES else null
             val updateInterval = listOfNotNull(profileMinInterval, overrideInterval).min().coerceAtLeast(15L)
 
-            val profileNextTime = remoteProfiles.minOfOrNull {
-                it.typed.lastUpdated.time + TimeUnit.MINUTES.toMillis(it.typed.autoUpdateInterval.toLong())
-            }
-            val overrideNextTime = remoteOverrides.minOfOrNull {
-                it.lastUpdated + TimeUnit.MINUTES.toMillis(OVERRIDE_AUTO_UPDATE_INTERVAL_MINUTES)
-            }
-            val nextUpdateTime = listOfNotNull(profileNextTime, overrideNextTime).min()
+            val nextUpdateTime = computeNextScheduleTime(
+                nowMs = System.currentTimeMillis(),
+                profileSchedules = remoteProfiles.map { it.typed.lastUpdated.time to it.typed.autoUpdateInterval.toLong() },
+                overrideLastUpdatedMs = remoteOverrides.map { it.lastUpdated },
+            )
 
             WorkManager.getInstance(Application.application).enqueueUniquePeriodicWork(
                 WORK_NAME,

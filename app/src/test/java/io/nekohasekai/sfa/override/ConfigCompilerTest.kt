@@ -225,4 +225,34 @@ class ConfigCompilerTest {
         } catch (_: CancellationException) {
         }
     }
+
+    @Test
+    fun `compile exposes compiledObject so callers can extract local proxy without reparsing`() = runTest {
+        val raw = """
+            {
+              "inbounds": [
+                { "type": "tun", "tag": "tun-in", "address": ["172.19.0.1/30"], "auto_route": true }
+              ],
+              "outbounds": [
+                { "type": "direct", "tag": "direct" }
+              ]
+            }
+        """.trimIndent()
+        val compiled = ConfigCompiler.compile(
+            rawConfig = raw,
+            overrides = emptyList(),
+            tunParams = RuntimeTunParams(runMode = ServiceMode.NORMAL),
+            prettyPrint = false,
+        )
+        assertNull(compiled.error)
+        assertNotNull(compiled.compiledObject)
+        assertEquals(
+            "127.0.0.1" to 2080,
+            RuntimeConfigHelper.extractLocalProxyEndpoint(compiled.compiledObject!!),
+        )
+        assertEquals(
+            "127.0.0.1" to 2080,
+            RuntimeConfigHelper.extractLocalProxyEndpoint(compiled.compiledJson),
+        )
+    }
 }

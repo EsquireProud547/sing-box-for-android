@@ -142,6 +142,7 @@ fun EditOverrideScreen(
     var remoteUrl by rememberSaveable(overrideId) { mutableStateOf("") }
     var autoUpdate by rememberSaveable(overrideId) { mutableStateOf(false) }
     var updateViaProxy by rememberSaveable(overrideId) { mutableStateOf(false) }
+    var draftFetchedAtMs by rememberSaveable(overrideId) { mutableLongStateOf(0L) }
     var initialized by remember(overrideId) { mutableStateOf(editorState.initialized) }
     var profiles by remember { mutableStateOf<List<Profile>>(emptyList()) }
     var scopeExpanded by remember { mutableStateOf(false) }
@@ -199,6 +200,7 @@ fun EditOverrideScreen(
                 type = draft.type
                 remoteUrl = draft.remoteUrl
                 updateViaProxy = draft.updateViaProxy
+                draftFetchedAtMs = draft.fetchedAtMs
             }
             editorState.codeText = loadedContent
             editorState.pendingDraft = null
@@ -261,6 +263,7 @@ fun EditOverrideScreen(
                         remoteUrl = targetRemoteUrl,
                         autoUpdate = targetAutoUpdate,
                         updateViaProxy = targetUpdateViaProxy,
+                        lastUpdated = if (targetRemoteUrl.isNotEmpty()) draftFetchedAtMs else 0L,
                     )
                     createdId = OverrideManager.create(newItem, code).id
                 } else {

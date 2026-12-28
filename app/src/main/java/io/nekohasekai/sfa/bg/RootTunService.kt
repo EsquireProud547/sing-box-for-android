@@ -58,6 +58,8 @@ class RootTunService : Service() {
 
         fun isActiveOrStarting(): Boolean = activeServiceStatus.value == Status.Started || activeServiceStatus.value == Status.Starting
 
+        fun isStarted(): Boolean = activeServiceStatus.value == Status.Started
+
         /** Waits until any active RootTunService instance finishes stopping and reaches Stopped. */
         suspend fun awaitStopped(timeoutMs: Long = 10_000L) {
             if (activeServiceStatus.value == Status.Stopped) return

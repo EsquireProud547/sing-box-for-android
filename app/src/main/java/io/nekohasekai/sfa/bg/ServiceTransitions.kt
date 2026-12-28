@@ -14,7 +14,11 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import java.util.concurrent.Executors
+import java.util.concurrent.SynchronousQueue
+import java.util.concurrent.ThreadFactory
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -25,7 +29,18 @@ import kotlin.coroutines.resumeWithException
 object ServiceTransitions {
     internal const val STOP_EVERYTHING_TIMEOUT_MS = 40_000L
     private val transitionMutex = Mutex()
-    private val probeExecutor = Executors.newCachedThreadPool()
+    private val probeThreadSeq = AtomicInteger(0)
+    private val probeExecutor = ThreadPoolExecutor(
+        0,
+        4,
+        15L,
+        TimeUnit.SECONDS,
+        SynchronousQueue(),
+        ThreadFactory { r ->
+            Thread(r, "narabox-probe-${probeThreadSeq.incrementAndGet()}").apply { isDaemon = true }
+        },
+        ThreadPoolExecutor.CallerRunsPolicy(),
+    )
     private val _isSwitchingMode = MutableStateFlow(false)
 
     /** Global mode-switch guard shared across recompositions and navigation away from Settings. */
@@ -42,6 +57,9 @@ object ServiceTransitions {
 
     /** Live check across both Root TUN and VPN/NORMAL services, immune to stale Compose snapshots. */
     fun isAnyServiceActive(): Boolean = RootTunService.isActiveOrStarting() || BoxService.isActiveOrStarting()
+
+    /** Live check for whether either Root TUN or VPN/NORMAL service is currently Started. */
+    fun isAnyServiceStarted(): Boolean = RootTunService.isStarted() || BoxService.isStarted()
 
     /** Waits only if a service is currently in Status.Stopping so rapid stop->start is not dropped. */
     suspend fun awaitStoppingFinished(timeoutMs: Long = 10_000L) {

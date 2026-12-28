@@ -137,6 +137,12 @@ class HTTPClient : Closeable {
                 }.getOrNull()
                 if (endpoint != null) return endpoint
             }
+            if (Settings.serviceMode == ServiceMode.ROOT_TUN) {
+                error(
+                    "No local unauthenticated mixed/http inbound found for proxy update; " +
+                        "enable Local loopback proxy in Service settings or save and reload the service",
+                )
+            }
             error("No local unauthenticated mixed/http inbound found for proxy update")
         }
     }

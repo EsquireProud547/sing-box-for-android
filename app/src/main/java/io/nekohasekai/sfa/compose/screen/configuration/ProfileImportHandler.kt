@@ -7,13 +7,15 @@ import io.nekohasekai.libbox.ProfileContent
 import io.nekohasekai.libbox.ProfileTypeLocal
 import io.nekohasekai.libbox.ProfileTypeRemote
 import io.nekohasekai.libbox.ProfileTypeiCloud
-import io.nekohasekai.libbox.checkConfig
 import io.nekohasekai.libbox.decodeProfileContent
 import io.nekohasekai.libbox.parseRemoteProfileImportLink
 import io.nekohasekai.sfa.R
 import io.nekohasekai.sfa.database.Profile
 import io.nekohasekai.sfa.database.ProfileManager
 import io.nekohasekai.sfa.database.TypedProfile
+import io.nekohasekai.sfa.ktx.writeTextAtomically
+import io.nekohasekai.sfa.override.RuntimeConfigHelper
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -241,7 +243,7 @@ class ProfileImportHandler(private val context: Context) {
         val fileID = ProfileManager.nextFileID()
         val configDirectory = File(context.filesDir, "configs").also { it.mkdirs() }
         val configFile = File(configDirectory, "$fileID.json")
-        configFile.writeText(content.config)
+        configFile.writeTextAtomically(content.config)
         typedProfile.path = configFile.path
 
         // Create profile in database and select it
@@ -269,7 +271,7 @@ class ProfileImportHandler(private val context: Context) {
         val fileID = ProfileManager.nextFileID()
         val configDirectory = File(context.filesDir, "configs").also { it.mkdirs() }
         val configFile = File(configDirectory, "$fileID.json")
-        configFile.writeText("{}")
+        configFile.writeTextAtomically("{}")
         typedProfile.path = configFile.path
 
         // Create profile in database and select it
@@ -327,10 +329,11 @@ class ProfileImportHandler(private val context: Context) {
 
     private suspend fun importJsonConfiguration(jsonContent: String, profileName: String): ImportResult {
         return try {
-            // Validate the JSON configuration using sing-box
+            // Validate the configuration (supports YAML/JSONC/legacy stack via ConfigCompiler fallback)
             try {
-                // Try to check the configuration
-                checkConfig(jsonContent)
+                RuntimeConfigHelper.validateRemoteProfileContent(null, jsonContent)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 // Configuration validation failed
                 return ImportResult.Error(
@@ -352,11 +355,11 @@ class ProfileImportHandler(private val context: Context) {
                     userOrder = ProfileManager.nextOrder()
                 }
 
-            // Save the configuration file
+            // Save the configuration file atomically
             val fileID = ProfileManager.nextFileID()
             val configDirectory = File(context.filesDir, "configs").also { it.mkdirs() }
             val configFile = File(configDirectory, "$fileID.json")
-            configFile.writeText(jsonContent)
+            configFile.writeTextAtomically(jsonContent)
             typedProfile.path = configFile.path
 
             // Create profile in database and select it

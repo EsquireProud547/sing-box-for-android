@@ -728,6 +728,7 @@ fun OverrideListScreen(
                                                 type = detectedType,
                                                 remoteUrl = trimmed,
                                                 updateViaProxy = useProxy,
+                                                fetchedAtMs = System.currentTimeMillis(),
                                                 content = body,
                                             ),
                                         )

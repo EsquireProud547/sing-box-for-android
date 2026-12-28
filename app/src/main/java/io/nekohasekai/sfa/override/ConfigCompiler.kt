@@ -11,6 +11,7 @@ data class OverrideEntry(
 
 data class CompileResult(
     val compiledJson: String,
+    val compiledObject: JsonObject? = null,
     val logs: List<ScriptLogEntry> = emptyList(),
     val appliedOverrideNames: List<String> = emptyList(),
     val error: String? = null,
@@ -108,6 +109,7 @@ object ConfigCompiler {
 
         return CompileResult(
             compiledJson = compiledJson,
+            compiledObject = currentObj,
             logs = allLogs,
             appliedOverrideNames = appliedNames,
             error = validationErr,

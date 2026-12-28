@@ -30,8 +30,12 @@ import kotlinx.serialization.json.contentOrNull
 import java.io.File
 import java.io.RandomAccessFile
 import java.nio.charset.StandardCharsets
-import java.util.concurrent.Executors
+import java.util.concurrent.SynchronousQueue
+import java.util.concurrent.ThreadFactory
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -54,7 +58,18 @@ object RootDaemonController {
     private val _isSyncingBootScript = MutableStateFlow(false)
     val isSyncingBootScript: StateFlow<Boolean> = _isSyncingBootScript.asStateFlow()
     private val launchGeneration = AtomicLong(0L)
-    private val rpcExecutor = Executors.newCachedThreadPool()
+    private val rpcThreadSeq = AtomicInteger(0)
+    private val rpcExecutor = ThreadPoolExecutor(
+        0,
+        4,
+        15L,
+        TimeUnit.SECONDS,
+        SynchronousQueue(),
+        ThreadFactory { r ->
+            Thread(r, "narabox-root-rpc-${rpcThreadSeq.incrementAndGet()}").apply { isDaemon = true }
+        },
+        ThreadPoolExecutor.CallerRunsPolicy(),
+    )
     private val WHITESPACE_REGEX = Regex("\\s+")
 
     fun currentGeneration(): Long = launchGeneration.get()
@@ -234,9 +249,8 @@ object RootDaemonController {
             // here in case VPN auto_redirect is active). Persist a shared-dirty marker so the next
             // stopInternal() / ServiceTransitions pass still cleans crashed sing-tun chains & routes.
             if (hasNaraboxLeftoverArtifacts()) {
-                val extraTables = extractConfiguredRouteTables(configFile())
+                val (extraTables, extraRuleIndexes) = extractConfiguredTunRouting(configFile())
                 val mergedTables = parseSharedDirtyTables(sharedDirtyFile()) + extraTables
-                val extraRuleIndexes = extractConfiguredRuleIndexes(configFile())
                 val mergedRuleIndexes = parseSharedDirtyRuleIndexes(sharedDirtyFile()) + extraRuleIndexes
                 runCatching {
                     sharedDirtyFile().writeTextAtomically(formatSharedDirtyMarker(mergedTables, mergedRuleIndexes))
@@ -656,33 +670,30 @@ object RootDaemonController {
         """.trimIndent()
     }
 
-    internal fun extractConfiguredRouteTables(cfg: File): Set<Int> {
-        if (!cfg.exists()) return emptySet()
+    internal fun extractConfiguredTunRouting(cfg: File): Pair<Set<Int>, Set<Int>> {
+        if (!cfg.exists()) return emptySet<Int>() to emptySet()
         return runCatching {
             val obj = YamlJsonCodec.parseConfigToJsonObject(cfg.readText())
-            val inbounds = obj["inbounds"] as? JsonArray ?: return@runCatching emptySet()
-            inbounds.mapNotNull { elem ->
-                val inb = elem as? JsonObject ?: return@mapNotNull null
-                if ((inb["type"] as? JsonPrimitive)?.contentOrNull != "tun") return@mapNotNull null
+            val inbounds = obj["inbounds"] as? JsonArray ?: return@runCatching emptySet<Int>() to emptySet()
+            val tables = LinkedHashSet<Int>()
+            val ruleIndexes = LinkedHashSet<Int>()
+            for (elem in inbounds) {
+                val inb = elem as? JsonObject ?: continue
+                if ((inb["type"] as? JsonPrimitive)?.contentOrNull != "tun") continue
                 (inb["iproute2_table_index"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull()
                     ?.takeIf { it > 0 && it != 2022 }
-            }.toSet()
-        }.getOrDefault(emptySet())
-    }
-
-    internal fun extractConfiguredRuleIndexes(cfg: File): Set<Int> {
-        if (!cfg.exists()) return emptySet()
-        return runCatching {
-            val obj = YamlJsonCodec.parseConfigToJsonObject(cfg.readText())
-            val inbounds = obj["inbounds"] as? JsonArray ?: return@runCatching emptySet()
-            inbounds.mapNotNull { elem ->
-                val inb = elem as? JsonObject ?: return@mapNotNull null
-                if ((inb["type"] as? JsonPrimitive)?.contentOrNull != "tun") return@mapNotNull null
+                    ?.let(tables::add)
                 (inb["iproute2_rule_index"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull()
                     ?.takeIf { it > 0 && it != 9000 }
-            }.toSet()
-        }.getOrDefault(emptySet())
+                    ?.let(ruleIndexes::add)
+            }
+            tables.toSet() to ruleIndexes.toSet()
+        }.getOrDefault(emptySet<Int>() to emptySet())
     }
+
+    internal fun extractConfiguredRouteTables(cfg: File): Set<Int> = extractConfiguredTunRouting(cfg).first
+
+    internal fun extractConfiguredRuleIndexes(cfg: File): Set<Int> = extractConfiguredTunRouting(cfg).second
 
     /**
      * Signals SIGTERM to the running daemon without deleting files or touching shared iptables,
@@ -722,8 +733,9 @@ object RootDaemonController {
         applyCommandSocketPath(false)
         val hadLeftovers = hasLeftoverState()
         val hadSharedDirty = sharedDirtyFile().exists()
-        val extraTables = extractConfiguredRouteTables(configFile()) + parseSharedDirtyTables(sharedDirtyFile())
-        val extraRuleIndexes = extractConfiguredRuleIndexes(configFile()) + parseSharedDirtyRuleIndexes(sharedDirtyFile())
+        val (cfgTables, cfgRuleIndexes) = extractConfiguredTunRouting(configFile())
+        val extraTables = cfgTables + parseSharedDirtyTables(sharedDirtyFile())
+        val extraRuleIndexes = cfgRuleIndexes + parseSharedDirtyRuleIndexes(sharedDirtyFile())
         var target: DaemonState? = null
         var exitedCleanlyOnTerm = false
         var needsResidualCleanup = false
