@@ -639,7 +639,7 @@ object ProfileMerger {
             }
         }
         val sectionNestedDialers = mapOf(
-            "endpoints" to listOf("derp_dialer", "wireguard_dialer"),
+            "endpoints" to listOf("derp_dialer", "wireguard_dialer", "relay_dialer"),
             "http_clients" to emptyList(),
             "certificate_providers" to listOf("http_client"),
         )
@@ -1013,7 +1013,7 @@ object ProfileMerger {
             }
         }
         val sectionNestedDialers = mapOf(
-            "endpoints" to listOf("derp_dialer", "wireguard_dialer"),
+            "endpoints" to listOf("derp_dialer", "wireguard_dialer", "relay_dialer"),
             "http_clients" to emptyList(),
             "certificate_providers" to listOf("http_client"),
         )

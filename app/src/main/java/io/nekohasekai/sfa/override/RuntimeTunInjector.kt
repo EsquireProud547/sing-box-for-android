@@ -1416,7 +1416,7 @@ object RuntimeTunInjector {
     private fun stripRoutingMarks(root: LinkedHashMap<String, JsonElement>) {
         val arraySections = mapOf(
             "outbounds" to listOf("http_client"),
-            "endpoints" to listOf("derp_dialer", "wireguard_dialer"),
+            "endpoints" to listOf("derp_dialer", "wireguard_dialer", "relay_dialer"),
             "http_clients" to emptyList(),
             "certificate_providers" to listOf("http_client"),
             "services" to listOf("control_dialer", "tunnel_dialer"),

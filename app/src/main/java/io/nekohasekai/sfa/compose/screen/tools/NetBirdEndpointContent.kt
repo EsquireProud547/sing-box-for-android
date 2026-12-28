@@ -120,11 +120,11 @@ private fun EndpointItem(
         leadingContent = { Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
         supportingContent = value?.let { { Text(it, maxLines = 1) } },
         trailingContent =
-            if (value != null) {
-                { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, modifier = Modifier.size(20.dp)) }
-            } else {
-                null
-            },
+        if (value != null) {
+            { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, modifier = Modifier.size(20.dp)) }
+        } else {
+            null
+        },
         modifier = Modifier.clickable(onClick = onClick),
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
     )
