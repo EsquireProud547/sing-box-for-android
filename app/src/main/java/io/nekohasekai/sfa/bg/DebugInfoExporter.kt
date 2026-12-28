@@ -1,6 +1,7 @@
 package io.nekohasekai.sfa.bg
 
 import android.content.Context
+import android.os.Build
 import android.util.Log
 import io.nekohasekai.sfa.utils.DiagnosticRedaction
 import io.nekohasekai.sfa.utils.HookErrorClient
@@ -14,6 +15,7 @@ import java.io.StringWriter
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.TimeUnit
 import java.util.zip.Deflater
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
@@ -23,17 +25,18 @@ object DebugInfoExporter {
     private const val BUFFER_SIZE = 128 * 1024
 
     fun export(context: Context, outputPath: String, packageName: String): String {
-        Log.i(TAG, "export start: output=$outputPath, package=$packageName")
+        val redactedOutput = DiagnosticRedaction.redact(outputPath)
+        Log.i(TAG, "export start: output=$redactedOutput, package=$packageName")
         val outFile = File(outputPath)
         if (!outFile.name.lowercase(Locale.US).endsWith(".zip")) {
             Log.e(TAG, "export failed: output path must end with .zip")
             throw IllegalArgumentException("output path must end with .zip")
         }
-        val parent = outFile.parentFile!!
-        if (!parent.exists()) {
-            Log.i(TAG, "creating output directory: ${parent.path}")
+        val parent = outFile.parentFile
+        if (parent != null && !parent.exists()) {
+            Log.i(TAG, "creating output directory: ${DiagnosticRedaction.redact(parent.path)}")
             if (!parent.mkdirs()) {
-                Log.e(TAG, "export failed: failed to create output directory: ${parent.path}")
+                Log.e(TAG, "export failed: failed to create output directory: ${DiagnosticRedaction.redact(parent.path)}")
                 throw IllegalStateException("failed to create output directory")
             }
         }
@@ -69,7 +72,7 @@ object DebugInfoExporter {
         } catch (e: Throwable) {
             outFile.delete()
             val error = buildError("zip", "export failed", e, warnings, outputPath)
-            Log.e(TAG, error, e)
+            Log.e(TAG, error)
             throw e
         }
         if (outFile.length() == 0L) {
@@ -82,7 +85,7 @@ object DebugInfoExporter {
         if (warnings.isNotEmpty()) {
             Log.w(TAG, "export finished with ${warnings.size} warnings, output size: ${outFile.length()}")
         } else {
-            Log.i(TAG, "export finished: output=$outputPath, size=${outFile.length()}")
+            Log.i(TAG, "export finished: output=$redactedOutput, size=${outFile.length()}")
         }
         return outFile.absolutePath
     }
@@ -137,7 +140,7 @@ object DebugInfoExporter {
             val files = lspdDir.listFiles() ?: emptyArray()
             for (file in files) {
                 if (!file.isFile) continue
-                if (addFileEntry(zip, file, "logs/lspd/${file.name}", warnings)) count++
+                if (addFileEntry(zip, file, "logs/lspd/${file.name}", warnings, redactLines = true)) count++
             }
         } else {
             warnings.add("lspd logs not found: /data/adb/lspd/log")
@@ -215,27 +218,45 @@ object DebugInfoExporter {
         entryName: String,
         warnings: MutableList<String>,
         noCompression: Boolean = false,
+        redactLines: Boolean = false,
     ): Boolean {
         if (!file.isFile) {
             warnings.add("missing file: ${file.path}")
             return false
         }
+        var entryOpened = false
         try {
-            if (noCompression) zip.setLevel(Deflater.NO_COMPRESSION)
-            zip.putNextEntry(ZipEntry(entryName))
-            BufferedInputStream(FileInputStream(file)).use { input ->
-                val buffer = ByteArray(BUFFER_SIZE)
-                while (true) {
-                    val read = input.read(buffer)
-                    if (read <= 0) break
-                    zip.write(buffer, 0, read)
+            FileInputStream(file).use { rawInput ->
+                if (noCompression) zip.setLevel(Deflater.NO_COMPRESSION)
+                zip.putNextEntry(ZipEntry(entryName))
+                entryOpened = true
+                if (redactLines) {
+                    rawInput.bufferedReader().use { reader ->
+                        while (true) {
+                            val line = reader.readLine() ?: break
+                            zip.write((DiagnosticRedaction.redact(line) + "\n").toByteArray())
+                        }
+                    }
+                } else {
+                    BufferedInputStream(rawInput).use { input ->
+                        val buffer = ByteArray(BUFFER_SIZE)
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read <= 0) break
+                            zip.write(buffer, 0, read)
+                        }
+                    }
                 }
+                zip.closeEntry()
+                entryOpened = false
             }
-            zip.closeEntry()
             if (noCompression) zip.setLevel(Deflater.DEFAULT_COMPRESSION)
             return true
-        } catch (e: Throwable) {
-            warnings.add("zip failed ${file.path}: ${e.message}")
+        } catch (e: Exception) {
+            if (entryOpened) {
+                runCatching { zip.closeEntry() }
+            }
+            warnings.add("zip failed ${DiagnosticRedaction.redact(file.path)}: ${DiagnosticRedaction.formatThrowable(e)}")
             if (noCompression) zip.setLevel(Deflater.DEFAULT_COMPRESSION)
             return false
         }
@@ -257,40 +278,70 @@ object DebugInfoExporter {
         warnings: MutableList<String>,
         command: List<String>,
         redactLines: Boolean = false,
-    ): CommandResult? = try {
-        val process = ProcessBuilder(command).redirectErrorStream(true).start()
-        zip.putNextEntry(ZipEntry(entryName))
-        var bytes = 0L
-        if (redactLines) {
-            process.inputStream.bufferedReader().use { reader ->
-                while (true) {
-                    val line = reader.readLine() ?: break
-                    val encoded = (DiagnosticRedaction.redact(line) + "\n").toByteArray()
-                    zip.write(encoded)
-                    bytes += encoded.size
+    ): CommandResult? {
+        var process: Process? = null
+        var entryOpened = false
+        return try {
+            val proc = ProcessBuilder(command).redirectErrorStream(true).start()
+            process = proc
+            runCatching { proc.outputStream.close() }
+            zip.putNextEntry(ZipEntry(entryName))
+            entryOpened = true
+            var bytes = 0L
+            if (redactLines) {
+                proc.inputStream.bufferedReader().use { reader ->
+                    while (true) {
+                        val line = reader.readLine() ?: break
+                        val encoded = (DiagnosticRedaction.redact(line) + "\n").toByteArray()
+                        zip.write(encoded)
+                        bytes += encoded.size
+                    }
+                }
+            } else {
+                proc.inputStream.use { input ->
+                    val buffer = ByteArray(BUFFER_SIZE)
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read <= 0) break
+                        zip.write(buffer, 0, read)
+                        bytes += read
+                    }
                 }
             }
+            zip.closeEntry()
+            entryOpened = false
+            val finished = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                proc.waitFor(15, TimeUnit.SECONDS)
+            } else {
+                proc.waitFor()
+                true
+            }
+            if (!finished) {
+                destroyProcess(proc)
+                warnings.add("command timed out (${command.joinToString(" ")})")
+                return CommandResult(-1, bytes)
+            }
+            val code = proc.exitValue()
+            if (code != 0) {
+                warnings.add("command failed (${command.joinToString(" ")}): exit=$code")
+            }
+            CommandResult(code, bytes)
+        } catch (e: Exception) {
+            process?.let(::destroyProcess)
+            warnings.add("command failed (${command.joinToString(" ")}): ${DiagnosticRedaction.formatThrowable(e)}")
+            if (entryOpened) {
+                runCatching { zip.closeEntry() }
+            }
+            null
+        }
+    }
+
+    private fun destroyProcess(proc: Process) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            proc.destroyForcibly()
         } else {
-            process.inputStream.use { input ->
-                val buffer = ByteArray(BUFFER_SIZE)
-                while (true) {
-                    val read = input.read(buffer)
-                    if (read <= 0) break
-                    zip.write(buffer, 0, read)
-                    bytes += read
-                }
-            }
+            proc.destroy()
         }
-        zip.closeEntry()
-        val code = process.waitFor()
-        if (code != 0) {
-            warnings.add("command failed (${command.joinToString(" ")}): exit=$code")
-        }
-        CommandResult(code, bytes)
-    } catch (e: Throwable) {
-        warnings.add("command failed (${command.joinToString(" ")}): ${DiagnosticRedaction.formatThrowable(e)}")
-        runCatching { zip.closeEntry() }
-        null
     }
 
     private fun buildError(stage: String, detail: String, throwable: Throwable?, warnings: List<String>, outputPath: String?): String {

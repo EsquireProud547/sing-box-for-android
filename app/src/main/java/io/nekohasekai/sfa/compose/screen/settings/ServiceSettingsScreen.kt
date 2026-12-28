@@ -95,6 +95,7 @@ import io.nekohasekai.sfa.override.EffectivePreviewResult
 import io.nekohasekai.sfa.override.RuntimeConfigHelper
 import io.nekohasekai.sfa.override.RuntimeTunInjector
 import io.nekohasekai.sfa.override.RuntimeTunParams
+import io.nekohasekai.sfa.utils.DiagnosticRedaction
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -853,9 +854,9 @@ fun ServiceSettingsScreen(
                         trailingContent = {
                             Switch(
                                 checked = rootBootScript,
-                                enabled = !isSyncingBootScript,
+                                enabled = !isSyncingBootScript && !isSwitchingMode,
                                 onCheckedChange = { checked ->
-                                    if (isSyncingBootScript) return@Switch
+                                    if (isSyncingBootScript || isSwitchingMode) return@Switch
                                     val appContext = context.applicationContext
                                     // Run on ServiceTransitions.scope so backing out mid-su never leaves
                                     // the Magisk boot script out-of-sync with Settings.rootBootScriptEnabled.
@@ -874,10 +875,13 @@ fun ServiceSettingsScreen(
                                                 }
                                             }
                                         } else {
+                                            val errText = res.exceptionOrNull()
+                                                ?.let { DiagnosticRedaction.formatThrowable(it) }
+                                                ?: "Failed"
                                             withContext(Dispatchers.Main) {
                                                 Toast.makeText(
                                                     appContext,
-                                                    res.exceptionOrNull()?.message ?: "Failed",
+                                                    errText,
                                                     Toast.LENGTH_LONG,
                                                 ).show()
                                             }

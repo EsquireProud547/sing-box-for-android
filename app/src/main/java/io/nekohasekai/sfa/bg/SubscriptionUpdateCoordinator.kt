@@ -220,14 +220,19 @@ object SubscriptionUpdateCoordinator {
             if (!ServiceTransitions.isAnyServiceActive()) return@withLock
             try {
                 if (needsRestart) {
+                    // Capture startedByUser BEFORE stopEverything() clears it during teardown.
+                    val wasStartedByUser = Settings.startedByUser
                     val stopped = ServiceTransitions.stopEverything()
-                    if (stopped && Settings.startedByUser) {
+                    if (stopped && wasStartedByUser) {
                         BoxService.start()
                     }
                 } else {
                     BoxService.reload()
                 }
             } catch (e: CancellationException) {
+                if (needsRestart) {
+                    restartRequired.set(true)
+                }
                 throw e
             } catch (e: Throwable) {
                 DiagnosticRedaction.logError(TAG, "Coalesced reload failed", e)

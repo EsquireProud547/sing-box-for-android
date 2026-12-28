@@ -1,5 +1,6 @@
 package io.nekohasekai.sfa.bg
 
+import android.Manifest
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -10,7 +11,9 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.os.PowerManager
 import android.os.Process
@@ -76,12 +79,10 @@ import kotlinx.serialization.json.contentOrNull
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 class BoxService(private val service: Service, private val platformInterface: PlatformInterface) : CommandServerHandler {
     companion object {
-        private const val PROFILE_UPDATE_INTERVAL = 15L * 60 * 1000 // 15 minutes in milliseconds
-        private const val TAG = "BoxService"
-
         @Volatile
         var activeNormalHttpProxy: Pair<String, Int>? = null
 
@@ -186,12 +187,17 @@ class BoxService(private val service: Service, private val platformInterface: Pl
         }
     }
 
-    @Volatile
-    var fileDescriptor: ParcelFileDescriptor? = null
+    private val fileDescriptorRef = AtomicReference<ParcelFileDescriptor?>(null)
+
+    internal fun replaceFileDescriptor(pfd: ParcelFileDescriptor?) {
+        val previous = fileDescriptorRef.getAndSet(pfd)
+        if (previous != null && previous !== pfd) {
+            runCatching { previous.close() }
+        }
+    }
 
     private fun closeFileDescriptor() {
-        val pfd = fileDescriptor
-        fileDescriptor = null
+        val pfd = fileDescriptorRef.getAndSet(null)
         if (pfd != null) {
             runCatching { pfd.close() }
         }
@@ -337,9 +343,9 @@ class BoxService(private val service: Service, private val platformInterface: Pl
             if (server.needWIFIState()) {
                 val wifiPermission =
                     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-                        android.Manifest.permission.ACCESS_FINE_LOCATION
+                        Manifest.permission.ACCESS_FINE_LOCATION
                     } else {
-                        android.Manifest.permission.ACCESS_BACKGROUND_LOCATION
+                        Manifest.permission.ACCESS_BACKGROUND_LOCATION
                     }
                 if (!service.hasPermission(wifiPermission)) {
                     stopAndAlert(Alert.RequestLocationPermission, sessionId = sessionId)
@@ -359,11 +365,13 @@ class BoxService(private val service: Service, private val platformInterface: Pl
             if (!transitioned) {
                 // Stopped/cancelled while startOrReloadService was in flight: close only if this
                 // session still owns the resources so a newer session cannot be torn down.
-                if (serviceSessionSeq.get() == sessionId) {
-                    closeFileDescriptor()
-                    clearActiveHttpProxy()
-                    DefaultNetworkMonitor.stop()
-                    closeCommandServer()
+                withContext(NonCancellable) {
+                    if (serviceSessionSeq.get() == sessionId) {
+                        closeFileDescriptor()
+                        clearActiveHttpProxy()
+                        DefaultNetworkMonitor.stop()
+                        closeCommandServer()
+                    }
                 }
                 return
             }
@@ -382,11 +390,11 @@ class BoxService(private val service: Service, private val platformInterface: Pl
     }
 
     override fun serviceStop() {
-        notification.close()
-        activeServiceStatus.value = Status.Starting
-        status.postValue(Status.Starting)
-        closeFileDescriptor()
-        synchronized(commandServerLock) { commandServer }?.let(::closeService)
+        // Trigger full async teardown on Main so the gRPC StopService handler can return cleanly
+        // without deadlocking on commandServer.goClose() or leaving status wedged in Starting.
+        Handler(Looper.getMainLooper()).post {
+            stopService()
+        }
     }
 
     override fun serviceReload() {
@@ -455,9 +463,9 @@ class BoxService(private val service: Service, private val platformInterface: Pl
         if (server.needWIFIState()) {
             val wifiPermission =
                 if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-                    android.Manifest.permission.ACCESS_FINE_LOCATION
+                    Manifest.permission.ACCESS_FINE_LOCATION
                 } else {
-                    android.Manifest.permission.ACCESS_BACKGROUND_LOCATION
+                    Manifest.permission.ACCESS_BACKGROUND_LOCATION
                 }
             if (!service.hasPermission(wifiPermission)) {
                 stopAndAlert(Alert.RequestLocationPermission)
@@ -549,23 +557,27 @@ class BoxService(private val service: Service, private val platformInterface: Pl
     }
 
     private suspend fun closeCommandServer() {
-        val updates: Channel<Boolean>?
-        val job: Job?
-        val server: CommandServer?
-        synchronized(commandServerLock) {
-            updates = idleModeUpdates
-            idleModeUpdates = null
-            job = idleModeJob
-            idleModeJob = null
-            server = commandServer
-            commandServer = null
-        }
-        updates?.cancel()
-        job?.cancelAndJoin()
-        if (server != null) {
-            closeService(server)
-            server.use {
-                it.goClose()
+        // Run under NonCancellable so an already-cancelled startup coroutine never clears
+        // commandServer to null and then aborts at cancelAndJoin() before closing the server.
+        withContext(NonCancellable) {
+            val updates: Channel<Boolean>?
+            val job: Job?
+            val server: CommandServer?
+            synchronized(commandServerLock) {
+                updates = idleModeUpdates
+                idleModeUpdates = null
+                job = idleModeJob
+                idleModeJob = null
+                server = commandServer
+                commandServer = null
+            }
+            updates?.cancel()
+            job?.cancelAndJoin()
+            if (server != null) {
+                closeService(server)
+                server.use {
+                    it.goClose()
+                }
             }
         }
     }
@@ -674,14 +686,32 @@ class BoxService(private val service: Service, private val platformInterface: Pl
     internal fun onBind(): IBinder = binder
 
     internal fun onDestroy() {
+        if (receiverRegistered) {
+            runCatching { service.unregisterReceiver(receiver) }
+            receiverRegistered = false
+        }
         val updates = synchronized(commandServerLock) {
             idleModeUpdates.also { idleModeUpdates = null }
         }
         updates?.cancel()
         idleModeScope.cancel()
         serviceScope.cancel()
-        if (status.value != Status.Stopped && !stopInProgress.get()) {
-            activeServiceStatus.value = Status.Stopped
+        if (!stopInProgress.get()) {
+            notification.close()
+            closeFileDescriptor()
+            clearActiveHttpProxy()
+            val hasServer = synchronized(commandServerLock) { commandServer != null }
+            if (hasServer || status.value != Status.Stopped) {
+                ServiceTransitions.scope.launch {
+                    lifecycleMutex.withLock {
+                        DefaultNetworkMonitor.stop()
+                        closeCommandServer()
+                    }
+                }
+            }
+            if (status.value != Status.Stopped) {
+                activeServiceStatus.value = Status.Stopped
+            }
         }
         if (service is VPNService) {
             activeVpnLocalHttpProxy = null

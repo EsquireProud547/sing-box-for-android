@@ -8,7 +8,7 @@ import org.junit.Test
 
 class StreamingRootProcessAndDedupTest {
     @Test
-    fun streamingCommandWrapsAndExtractsPid() {
+    fun `streaming command wraps script and extracts child pid`() {
         val cmd = StreamingRootCommand.create("nohup /bin/true & echo \$!", marker = "__pid__:")
         assertTrue(cmd.shellCommand.startsWith("sh -c "))
         assertTrue(cmd.shellCommand.contains("exec sh -c "))
@@ -19,7 +19,7 @@ class StreamingRootProcessAndDedupTest {
     }
 
     @Test
-    fun lifetimeCancelAfterPublishTerminatesOnce() {
+    fun `lifetime cancel after publish terminates process once`() {
         val killed = mutableListOf<Long>()
         val lifetime = StreamingProcessLifetime { killed.add(it) }
         lifetime.publishProcessId(1001L)
@@ -30,7 +30,7 @@ class StreamingRootProcessAndDedupTest {
     }
 
     @Test
-    fun lifetimeCancelBeforePublishTerminatesUponPublish() {
+    fun `lifetime cancel before publish terminates upon publish`() {
         val killed = mutableListOf<Long>()
         val lifetime = StreamingProcessLifetime { killed.add(it) }
         lifetime.cancel()
@@ -40,7 +40,7 @@ class StreamingRootProcessAndDedupTest {
     }
 
     @Test
-    fun deduplicatorBlocksDuplicateAlertsForSameSessionAndWindow() {
+    fun `deduplicator blocks duplicate alerts for same session and window`() {
         val dedup = RootFailureDeduplicator()
         assertTrue(dedup.shouldDeliver(sessionId = 1L, rawMessage = "err https://a.com", nowMs = 1_000L))
         // Same session blocked even with a different message

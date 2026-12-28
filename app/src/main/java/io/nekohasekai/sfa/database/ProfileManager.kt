@@ -7,11 +7,17 @@ import io.nekohasekai.sfa.constant.Path
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.GlobalScope
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.io.File
 
 @Suppress("RedundantSuspendModifier")
 object ProfileManager {
     private val callbacks = mutableListOf<() -> Unit>()
+    private val mutationMutex = Mutex()
 
     fun registerCallback(callback: () -> Unit) {
         synchronized(callbacks) {
@@ -55,58 +61,100 @@ object ProfileManager {
     fun getBlocking(id: Long): Profile? = instance.profileDao().get(id)
 
     suspend fun create(profile: Profile, andSelect: Boolean = false): Profile {
-        profile.id = instance.profileDao().insert(profile)
-        if (andSelect) {
-            Settings.selectedProfile = profile.id
+        val created = mutationMutex.withLock {
+            profile.id = instance.profileDao().insert(profile)
+            if (andSelect) {
+                Settings.selectedProfile = profile.id
+            }
+            profile
         }
         onProfilesChanged()
-        return profile
+        return created
     }
 
     suspend fun update(profile: Profile): Int {
-        try {
-            return instance.profileDao().update(profile)
-        } finally {
+        val res = mutationMutex.withLock {
+            instance.profileDao().update(profile)
+        }
+        if (res > 0) {
             onProfilesChanged()
         }
+        return res
     }
 
     suspend fun update(profiles: List<Profile>): Int {
-        try {
-            return instance.profileDao().update(profiles)
-        } finally {
+        val res = mutationMutex.withLock {
+            instance.profileDao().update(profiles)
+        }
+        if (res > 0) {
             onProfilesChanged()
         }
+        return res
     }
 
     suspend fun delete(profile: Profile): Int {
-        try {
-            val res = instance.profileDao().delete(profile)
-            try {
-                OverrideManager.deleteByScopeProfileIds(listOf(profile.id))
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Throwable) {
+        val res = mutationMutex.withLock {
+            val existing = instance.profileDao().get(profile.id)
+            val deleted = instance.profileDao().delete(profile)
+            if (deleted > 0) {
+                if (Settings.selectedProfile == profile.id) {
+                    Settings.selectedProfile = -1L
+                }
+                val paths = linkedSetOf<String>()
+                if (!existing?.typed?.path.isNullOrBlank()) paths.add(existing.typed.path)
+                if (profile.typed.path.isNotBlank()) paths.add(profile.typed.path)
+                for (path in paths) {
+                    runCatching { File(path).delete() }
+                }
             }
-            return res
-        } finally {
-            onProfilesChanged()
+            deleted
         }
+        if (res > 0) {
+            withContext(NonCancellable) {
+                try {
+                    OverrideManager.deleteByScopeProfileIds(listOf(profile.id))
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                }
+                onProfilesChanged()
+            }
+        }
+        return res
     }
 
     suspend fun delete(profiles: List<Profile>): Int {
-        try {
-            val res = instance.profileDao().delete(profiles)
-            try {
-                OverrideManager.deleteByScopeProfileIds(profiles.map { it.id })
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Throwable) {
+        val deletedProfiles = mutationMutex.withLock {
+            val deletedList = mutableListOf<Profile>()
+            for (profile in profiles) {
+                val existing = instance.profileDao().get(profile.id)
+                if (instance.profileDao().delete(profile) > 0) {
+                    deletedList.add(existing ?: profile)
+                    if (Settings.selectedProfile == profile.id) {
+                        Settings.selectedProfile = -1L
+                    }
+                    val paths = linkedSetOf<String>()
+                    if (!existing?.typed?.path.isNullOrBlank()) paths.add(existing.typed.path)
+                    if (profile.typed.path.isNotBlank()) paths.add(profile.typed.path)
+                    for (path in paths) {
+                        runCatching { File(path).delete() }
+                    }
+                }
             }
-            return res
-        } finally {
-            onProfilesChanged()
+            deletedList
         }
+        if (deletedProfiles.isNotEmpty()) {
+            withContext(NonCancellable) {
+                try {
+                    OverrideManager.deleteByScopeProfileIds(deletedProfiles.map { it.id })
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                }
+                onProfilesChanged()
+            }
+        }
+        return deletedProfiles.size
     }
 
     suspend fun list(): List<Profile> = instance.profileDao().list()

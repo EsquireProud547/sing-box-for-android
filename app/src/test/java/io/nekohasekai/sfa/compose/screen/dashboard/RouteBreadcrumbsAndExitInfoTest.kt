@@ -12,7 +12,7 @@ import java.net.InetAddress
 
 class RouteBreadcrumbsAndExitInfoTest {
     @Test
-    fun buildRouteBreadcrumbsWalksChainWithDelayAndMiddleEllipsis() {
+    fun `buildRouteBreadcrumbs walks chain with delay and middle ellipsis`() {
         val groups = listOf(
             RouteGroupNode("Proxy", selectable = true, selected = "Region", itemDelays = mapOf("Region" to 0)),
             RouteGroupNode("Region", selectable = true, selected = "HK", itemDelays = mapOf("HK" to 0)),
@@ -27,7 +27,7 @@ class RouteBreadcrumbsAndExitInfoTest {
     }
 
     @Test
-    fun buildRouteBreadcrumbsGuardsCycles() {
+    fun `buildRouteBreadcrumbs guards cycles`() {
         val groups = listOf(
             RouteGroupNode("A", selectable = true, selected = "B"),
             RouteGroupNode("B", selectable = true, selected = "A"),
@@ -38,7 +38,7 @@ class RouteBreadcrumbsAndExitInfoTest {
     }
 
     @Test
-    fun exitInfoClientParsesMultipleProvidersAndMasksIp() {
+    fun `ExitInfoClient parses multiple providers and masks IP`() {
         val ipSb = ExitInfoClient.parseExitInfoJson(
             """{"ip":"1.2.3.4","asn":13335,"asn_organization":"Cloudflare, Inc.","country":"United States","country_code":"US"}""",
         )
@@ -68,7 +68,7 @@ class RouteBreadcrumbsAndExitInfoTest {
     }
 
     @Test
-    fun fakeIpDetectionMatchesSingBoxRangesOnly() {
+    fun `fakeip detection matches sing-box ranges only`() {
         assertTrue(DiagnosticsViewModel.isFakeIpAddress(InetAddress.getByName("198.18.0.1")))
         assertTrue(DiagnosticsViewModel.isFakeIpAddress(InetAddress.getByName("198.19.255.254")))
         assertTrue(DiagnosticsViewModel.isFakeIpAddress(InetAddress.getByName("2001:2::1")))

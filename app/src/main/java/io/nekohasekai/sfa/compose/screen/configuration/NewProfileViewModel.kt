@@ -11,7 +11,9 @@ import io.nekohasekai.sfa.database.ProfileManager
 import io.nekohasekai.sfa.database.TypedProfile
 import io.nekohasekai.sfa.ktx.writeTextAtomically
 import io.nekohasekai.sfa.override.RuntimeConfigHelper
+import io.nekohasekai.sfa.utils.DiagnosticRedaction
 import io.nekohasekai.sfa.utils.HTTPClient
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -19,8 +21,10 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
+import java.nio.charset.StandardCharsets
 import java.util.Date
 
 data class NewProfileUiState(
@@ -147,6 +151,7 @@ class NewProfileViewModel(application: Application) : AndroidViewModel(applicati
 
     fun validateAndCreateProfile(): Boolean {
         val state = _uiState.value
+        if (state.isSaving) return false
         val context = getApplication<Application>()
 
         // Clear previous errors
@@ -212,19 +217,71 @@ class NewProfileViewModel(application: Application) : AndroidViewModel(applicati
                         createdProfile = profile,
                     )
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _uiState.update {
                     it.copy(
                         isSaving = false,
-                        errorMessage = e.message ?: "Unknown error",
+                        errorMessage = DiagnosticRedaction.formatThrowable(e),
                     )
                 }
             }
         }
     }
 
+    private fun readStreamLimited(input: InputStream, maxBytes: Int = 16 * 1024 * 1024): ByteArray {
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        var total = 0
+        while (true) {
+            val read = input.read(buf)
+            if (read < 0) break
+            total += read
+            if (total > maxBytes) {
+                throw IllegalArgumentException("Configuration file exceeds maximum size limit ($maxBytes bytes)")
+            }
+            out.write(buf, 0, read)
+        }
+        return out.toByteArray()
+    }
+
     private suspend fun createLocalProfile(state: NewProfileUiState): Profile {
         val context = getApplication<Application>()
+        // Get config content first before allocating file ID or touching disk.
+        val configContent =
+            when (state.profileSource) {
+                ProfileSource.CreateNew -> "{}"
+                ProfileSource.Import -> {
+                    if (state.qrsData != null) {
+                        decodeProfileContent(state.qrsData).config
+                    } else {
+                        state.importUri?.let { uri ->
+                            val sourceURL = uri.toString()
+                            when {
+                                sourceURL.startsWith("content://") -> {
+                                    val inputStream = context.contentResolver.openInputStream(uri)
+                                        ?: throw IllegalArgumentException("Unable to open selected file")
+                                    inputStream.use { String(readStreamLimited(it), StandardCharsets.UTF_8) }
+                                }
+                                sourceURL.startsWith("file://") -> {
+                                    val filePath = Uri.parse(sourceURL).path
+                                        ?: throw IllegalArgumentException("Invalid file URI")
+                                    File(filePath).inputStream().use { String(readStreamLimited(it), StandardCharsets.UTF_8) }
+                                }
+                                sourceURL.startsWith("http://") || sourceURL.startsWith("https://") -> {
+                                    HTTPClient().use { it.getString(sourceURL) }
+                                }
+                                else -> throw IllegalArgumentException("Unsupported source: $sourceURL")
+                            }
+                        } ?: "{}"
+                    }
+                }
+            }
+
+        // Validate config (fast-paths libbox checkConfig, falls back to ConfigCompiler for YAML/legacy stack)
+        RuntimeConfigHelper.validateRemoteProfileContent(null, configContent)
+
         val typedProfile =
             TypedProfile().apply {
                 type = TypedProfile.Type.Local
@@ -240,46 +297,25 @@ class NewProfileViewModel(application: Application) : AndroidViewModel(applicati
         val configFile = File(configDirectory, "$fileID.json")
         typedProfile.path = configFile.path
 
-        // Get config content
-        val configContent =
-            when (state.profileSource) {
-                ProfileSource.CreateNew -> "{}"
-                ProfileSource.Import -> {
-                    if (state.qrsData != null) {
-                        decodeProfileContent(state.qrsData).config
-                    } else {
-                        state.importUri?.let { uri ->
-                            val sourceURL = uri.toString()
-                            when {
-                                sourceURL.startsWith("content://") -> {
-                                    val inputStream = context.contentResolver.openInputStream(uri) as InputStream
-                                    inputStream.use { it.bufferedReader().readText() }
-                                }
-                                sourceURL.startsWith("file://") -> {
-                                    File(Uri.parse(sourceURL).path!!).readText()
-                                }
-                                sourceURL.startsWith("http://") || sourceURL.startsWith("https://") -> {
-                                    HTTPClient().use { it.getString(sourceURL) }
-                                }
-                                else -> throw Exception("Unsupported source: $sourceURL")
-                            }
-                        } ?: "{}"
-                    }
-                }
-            }
-
-        // Validate config (fast-paths libbox checkConfig, falls back to ConfigCompiler for YAML/legacy stack)
-        RuntimeConfigHelper.validateRemoteProfileContent(null, configContent)
         configFile.writeTextAtomically(configContent)
-
-        // Create profile in database and select it
-        ProfileManager.create(profile, andSelect = true)
+        try {
+            // Create profile in database and select it
+            ProfileManager.create(profile, andSelect = true)
+        } catch (e: Throwable) {
+            runCatching { configFile.delete() }
+            throw e
+        }
 
         return profile
     }
 
     private suspend fun createRemoteProfile(state: NewProfileUiState): Profile {
         val context = getApplication<Application>()
+        // Fetch and validate BEFORE allocating fileID / touching disk so concurrent creates cannot collide.
+        val content = HTTPClient().use { it.getString(state.remoteUrl) }
+        HTTPClient.validateNonHtmlPayload(content)
+        RuntimeConfigHelper.validateRemoteProfileContent(null, content)
+
         val typedProfile =
             TypedProfile().apply {
                 type = TypedProfile.Type.Remote
@@ -299,15 +335,14 @@ class NewProfileViewModel(application: Application) : AndroidViewModel(applicati
         val configFile = File(configDirectory, "$fileID.json")
         typedProfile.path = configFile.path
 
-        // Fetch initial config - this MUST succeed for remote profiles
-        val content = HTTPClient().use { it.getString(state.remoteUrl) }
-        RuntimeConfigHelper.validateRemoteProfileContent(null, content)
-        val configContent = content
-
-        configFile.writeTextAtomically(configContent)
-
-        // Create profile in database and select it
-        ProfileManager.create(profile, andSelect = true)
+        configFile.writeTextAtomically(content)
+        try {
+            // Create profile in database and select it
+            ProfileManager.create(profile, andSelect = true)
+        } catch (e: Throwable) {
+            runCatching { configFile.delete() }
+            throw e
+        }
 
         return profile
     }

@@ -90,20 +90,6 @@ object RootPackageResolver {
     }
 
     /**
-     * Strict resolution for starting/reloading root TUN: always queries a fresh package list
-     * and fails loudly if the shell query fails or any requested package/user cannot be resolved.
-     */
-    suspend fun resolveUidsStrict(specs: Set<String>): List<Int> {
-        if (specs.isEmpty()) return emptyList()
-        val parsed = queryFreshPackages()
-        val (uids, missing) = mapSpecsToUids(parsed, specs)
-        require(missing.isEmpty()) {
-            "Cannot resolve UIDs for per-app packages (uninstalled for user or unavailable): ${missing.joinToString(", ")}"
-        }
-        return uids
-    }
-
-    /**
      * Mode-aware resolution for starting/reloading Root TUN:
      * - Fails loudly if the package query shell itself fails or returns empty (avoids silent bypass/inversion).
      * - In EXCLUDE mode, uninstalled packages cannot generate traffic and are skipped with a warning

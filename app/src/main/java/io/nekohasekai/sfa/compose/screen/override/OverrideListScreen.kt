@@ -87,6 +87,7 @@ import io.nekohasekai.sfa.database.Profile
 import io.nekohasekai.sfa.database.ProfileManager
 import io.nekohasekai.sfa.database.Settings
 import io.nekohasekai.sfa.ktx.clipboardText
+import io.nekohasekai.sfa.utils.DiagnosticRedaction
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -94,6 +95,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.atomic.AtomicReference
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -181,7 +183,7 @@ fun OverrideListScreen(
                 withContext(Dispatchers.Main) {
                     Toast.makeText(
                         context,
-                        err.message ?: context.getString(R.string.override_fetch_failed),
+                        DiagnosticRedaction.formatThrowable(err),
                         Toast.LENGTH_LONG,
                     ).show()
                 }
@@ -189,11 +191,10 @@ fun OverrideListScreen(
         }
     }
 
-    var reloadJob by remember { mutableStateOf<Job?>(null) }
+    val reloadJobRef = remember { AtomicReference<Job?>(null) }
 
     fun reloadList() {
-        reloadJob?.cancel()
-        reloadJob = scope.launch(Dispatchers.IO) {
+        val nextJob = scope.launch(Dispatchers.IO) {
             val list = OverrideManager.list()
             val profs = ProfileManager.list().associateBy { it.id }
             withContext(Dispatchers.Main) {
@@ -201,6 +202,7 @@ fun OverrideListScreen(
                 profilesMap = profs
             }
         }
+        reloadJobRef.getAndSet(nextJob)?.cancel()
     }
 
     LaunchedEffect(Unit) { reloadList() }
@@ -692,18 +694,25 @@ fun OverrideListScreen(
                         errorText = null
                         scope.launch(Dispatchers.IO) {
                             val res = try {
-                                Result.success(
-                                    fetchRemoteOverrideBody(
-                                        url = trimmed,
-                                        preferProxy = useProxy,
-                                        allowProxyFallback = !useProxy &&
-                                            serviceStatus == Status.Started &&
-                                            (
-                                                Settings.serviceMode == ServiceMode.ROOT_TUN ||
-                                                    Settings.serviceMode == ServiceMode.NORMAL
-                                                ),
-                                    ),
+                                val fetched = fetchRemoteOverrideBody(
+                                    url = trimmed,
+                                    preferProxy = useProxy,
+                                    allowProxyFallback = !useProxy &&
+                                        serviceStatus == Status.Started &&
+                                        (
+                                            Settings.serviceMode == ServiceMode.ROOT_TUN ||
+                                                Settings.serviceMode == ServiceMode.NORMAL
+                                            ),
                                 )
+                                val detectedType = detectOverrideType(trimmed, fetched)
+                                validateRemoteOverrideBody(
+                                    body = fetched,
+                                    type = detectedType,
+                                    emptyMessage = context.getString(R.string.override_import_empty),
+                                    tooLargeMessage = context.getString(R.string.override_import_too_large),
+                                    htmlErrorMessage = context.getString(R.string.override_fetch_failed),
+                                )
+                                Result.success(fetched to detectedType)
                             } catch (e: CancellationException) {
                                 throw e
                             } catch (err: Throwable) {
@@ -711,32 +720,22 @@ fun OverrideListScreen(
                             }
                             withContext(Dispatchers.Main) {
                                 isLoading = false
-                                res.onSuccess { body ->
-                                    val trimmedStart = body.removePrefix("\uFEFF").trimStart().lowercase()
-                                    if (body.isBlank()) {
-                                        errorText = context.getString(R.string.override_import_empty)
-                                    } else if (body.toByteArray(StandardCharsets.UTF_8).size > MAX_OVERRIDE_IMPORT_BYTES) {
-                                        errorText = context.getString(R.string.override_import_too_large)
-                                    } else if (trimmedStart.startsWith("<!doctype html") || trimmedStart.startsWith("<html")) {
-                                        errorText = context.getString(R.string.override_fetch_failed)
-                                    } else {
-                                        val name = extractOverrideNameFromUrl(trimmed)
-                                        val detectedType = detectOverrideType(trimmed, body)
-                                        OverrideDraftStore.put(
-                                            OverrideDraft(
-                                                name = name,
-                                                type = detectedType,
-                                                remoteUrl = trimmed,
-                                                updateViaProxy = useProxy,
-                                                fetchedAtMs = System.currentTimeMillis(),
-                                                content = body,
-                                            ),
-                                        )
-                                        showUrlImportDialog = false
-                                        navController.navigate("settings/overrides/edit/-1?type=$detectedType")
-                                    }
+                                res.onSuccess { (body, detectedType) ->
+                                    val name = extractOverrideNameFromUrl(trimmed)
+                                    OverrideDraftStore.put(
+                                        OverrideDraft(
+                                            name = name,
+                                            type = detectedType,
+                                            remoteUrl = trimmed,
+                                            updateViaProxy = useProxy,
+                                            fetchedAtMs = System.currentTimeMillis(),
+                                            content = body,
+                                        ),
+                                    )
+                                    showUrlImportDialog = false
+                                    navController.navigate("settings/overrides/edit/-1?type=$detectedType")
                                 }.onFailure { err ->
-                                    errorText = err.message ?: context.getString(R.string.override_fetch_failed)
+                                    errorText = DiagnosticRedaction.formatThrowable(err)
                                 }
                             }
                         }

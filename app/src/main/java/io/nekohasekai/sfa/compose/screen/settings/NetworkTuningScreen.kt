@@ -59,7 +59,11 @@ import io.nekohasekai.sfa.database.Settings
 import io.nekohasekai.sfa.override.RuntimeTunInjector
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+
+private val networkTuningSaveMutex = Mutex()
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -108,7 +112,9 @@ fun NetworkTuningScreen(
 
     fun saveAndReload(block: () -> Unit) {
         ServiceTransitions.scope.launch {
-            block()
+            networkTuningSaveMutex.withLock {
+                block()
+            }
             withContext(Dispatchers.Main) {
                 notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload)
             }

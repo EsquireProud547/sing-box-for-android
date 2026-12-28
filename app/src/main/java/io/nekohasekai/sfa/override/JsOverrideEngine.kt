@@ -3,8 +3,7 @@ package io.nekohasekai.sfa.override
 import com.dokar.quickjs.quickJs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.TimeoutCancellationException
-import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -46,19 +45,16 @@ object QuickJsRuntime : JsRuntime {
         // quickJs(dispatcher, block) is a non-suspend block; coroutine withTimeout alone cannot
         // preempt a blocking native JS_Eval. Setting native evaluationTimeoutMillis makes QuickJS's
         // own interrupt handler abort runaway scripts on the engine thread.
-        val result = try {
-            withTimeout(timeoutMs + 1_000L) {
-                quickJs(Dispatchers.Default) {
-                    memoryLimit = 64L * 1024L * 1024L
-                    maxStackSize = 512L * 1024L
-                    evaluationTimeoutMillis = timeoutMs
-                    evaluate<String>(script)
-                }
+        // Use withTimeoutOrNull instead of catching TimeoutCancellationException so an outer
+        // coroutine timeout is never swallowed or converted to IllegalStateException.
+        return withTimeoutOrNull(timeoutMs + 1_000L) {
+            quickJs(Dispatchers.Default) {
+                memoryLimit = 64L * 1024L * 1024L
+                maxStackSize = 512L * 1024L
+                evaluationTimeoutMillis = timeoutMs
+                evaluate<String>(script)
             }
-        } catch (e: TimeoutCancellationException) {
-            throw IllegalStateException("JavaScript override execution timed out (${timeoutMs}ms)", e)
-        }
-        return result
+        } ?: throw IllegalStateException("JavaScript override execution timed out (${timeoutMs}ms)")
     }
 }
 

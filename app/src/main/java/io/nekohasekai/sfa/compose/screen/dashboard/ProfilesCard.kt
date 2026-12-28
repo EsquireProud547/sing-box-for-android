@@ -88,6 +88,7 @@ import io.nekohasekai.sfa.ktx.shareProfileAsJson
 import io.nekohasekai.sfa.ktx.writeTextAtomically
 import io.nekohasekai.sfa.override.ProfileMerger
 import io.nekohasekai.sfa.override.RuntimeConfigHelper
+import io.nekohasekai.sfa.utils.DiagnosticRedaction
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -170,24 +171,27 @@ fun ProfilesCard(
         if (uri != null) {
             val selectedProfile = profiles.find { it.id == selectedProfileId }
             if (selectedProfile != null) {
-                coroutineScope.launch(Dispatchers.IO) {
+                val appContext = context.applicationContext
+                ServiceTransitions.scope.launch(Dispatchers.IO) {
                     try {
                         val profileData = selectedProfile.encodeContent()
-                        context.contentResolver.openOutputStream(uri)?.use { outputStream ->
+                        appContext.contentResolver.openOutputStream(uri)?.use { outputStream ->
                             outputStream.write(profileData)
                         }
                         withContext(Dispatchers.Main) {
                             Toast.makeText(
-                                context,
-                                context.getString(R.string.success_profile_saved),
+                                appContext,
+                                appContext.getString(R.string.success_profile_saved),
                                 Toast.LENGTH_SHORT,
                             ).show()
                         }
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         withContext(Dispatchers.Main) {
                             Toast.makeText(
-                                context,
-                                context.getString(R.string.failed_save_profile, e.message),
+                                appContext,
+                                appContext.getString(R.string.failed_save_profile, DiagnosticRedaction.formatThrowable(e)),
                                 Toast.LENGTH_SHORT,
                             ).show()
                         }
@@ -203,24 +207,27 @@ fun ProfilesCard(
         if (uri != null) {
             val selectedProfile = profiles.find { it.id == selectedProfileId }
             if (selectedProfile != null) {
-                coroutineScope.launch(Dispatchers.IO) {
+                val appContext = context.applicationContext
+                ServiceTransitions.scope.launch(Dispatchers.IO) {
                     try {
                         val jsonContent = File(selectedProfile.typed.path).readText()
-                        context.contentResolver.openOutputStream(uri)?.use { outputStream ->
+                        appContext.contentResolver.openOutputStream(uri)?.use { outputStream ->
                             outputStream.write(jsonContent.toByteArray())
                         }
                         withContext(Dispatchers.Main) {
                             Toast.makeText(
-                                context,
-                                context.getString(R.string.success_profile_saved),
+                                appContext,
+                                appContext.getString(R.string.success_profile_saved),
                                 Toast.LENGTH_SHORT,
                             ).show()
                         }
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         withContext(Dispatchers.Main) {
                             Toast.makeText(
-                                context,
-                                context.getString(R.string.failed_save_profile, e.message),
+                                appContext,
+                                appContext.getString(R.string.failed_save_profile, DiagnosticRedaction.formatThrowable(e)),
                                 Toast.LENGTH_SHORT,
                             ).show()
                         }
@@ -759,10 +766,11 @@ fun ProfilesCard(
                             } catch (e: CancellationException) {
                                 throw e
                             } catch (err: Throwable) {
+                                val redactedErr = DiagnosticRedaction.formatThrowable(err)
                                 withContext(Dispatchers.Main) {
-                                    runCatching { context.errorDialogBuilder(err).show() }
+                                    runCatching { context.errorDialogBuilder(redactedErr).show() }
                                         .onFailure {
-                                            Toast.makeText(appContext, err.message ?: err.toString(), Toast.LENGTH_LONG).show()
+                                            Toast.makeText(appContext, redactedErr, Toast.LENGTH_LONG).show()
                                         }
                                 }
                             }

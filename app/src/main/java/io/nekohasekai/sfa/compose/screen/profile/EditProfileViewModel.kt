@@ -234,18 +234,30 @@ class EditProfileViewModel(application: Application) : AndroidViewModel(applicat
             _uiState.update { it.copy(isSaving = true) }
 
             try {
-                // Update profile object
-                profile.name = state.name
-                profile.icon = state.icon
-                profile.typed.remoteURL = state.remoteUrl
-
-                profile.typed.autoUpdate = state.autoUpdate
-                profile.typed.autoUpdateInterval = state.autoUpdateInterval
-                profile.typed.customUserAgent = state.customUserAgent.trim()
-                profile.typed.updateViaProxy = state.updateViaProxy
-
-                // Save to database
-                ProfileManager.update(profile)
+                val trimmedUa = state.customUserAgent.trim()
+                val saved = SubscriptionUpdateCoordinator.withProfilesLock(listOf(profile.id)) {
+                    // Re-read the latest row so concurrent subscription updates (userinfo/lastUpdated)
+                    // are not clobbered and a concurrently deleted profile is never resurrected.
+                    val latest = ProfileManager.get(profile.id) ?: return@withProfilesLock null
+                    latest.name = state.name
+                    latest.icon = state.icon
+                    latest.typed.remoteURL = state.remoteUrl
+                    latest.typed.autoUpdate = state.autoUpdate
+                    latest.typed.autoUpdateInterval = state.autoUpdateInterval
+                    latest.typed.customUserAgent = trimmedUa
+                    latest.typed.updateViaProxy = state.updateViaProxy
+                    ProfileManager.update(latest)
+                    latest
+                }
+                if (saved == null) {
+                    _uiState.update {
+                        it.copy(
+                            isSaving = false,
+                            errorMessage = getApplication<Application>().getString(R.string.error_profile_not_found),
+                        )
+                    }
+                    return@launch
+                }
 
                 // If proxy update was just enabled in ROOT_TUN mode, reload so the on-demand
                 // local loopback mixed inbound becomes available immediately.
@@ -254,9 +266,10 @@ class EditProfileViewModel(application: Application) : AndroidViewModel(applicat
                 }
 
                 // Update UI state with new original values
-                val trimmedUa = state.customUserAgent.trim()
                 _uiState.update {
                     it.copy(
+                        profile = saved,
+                        lastUpdated = saved.typed.lastUpdated,
                         customUserAgent = trimmedUa,
                         originalName = state.name,
                         originalIcon = state.icon,
@@ -379,8 +392,8 @@ class EditProfileViewModel(application: Application) : AndroidViewModel(applicat
             Toast.makeText(
                 context,
                 context.getString(
-                    io.nekohasekai.sfa.R.string.failed_read_configuration,
-                    e.message,
+                    R.string.failed_read_configuration,
+                    DiagnosticRedaction.formatThrowable(e),
                 ),
                 Toast.LENGTH_SHORT,
             ).show()

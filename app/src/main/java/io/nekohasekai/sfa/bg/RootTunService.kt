@@ -255,7 +255,7 @@ class RootTunService : Service() {
             receiverRegistered = false
         }
         val expectedGen = activeLaunchGeneration.takeIf { it > 0L }
-            ?: RootDaemonController.currentGeneration().takeIf { it > 0L }
+            ?: RootDaemonController.currentGeneration()
         if (startedBySelf && !stoppedIntentionally) {
             // Service is being torn down by the system without stopService(): do not leak
             // the root TUN daemon and its global DNS rules. Run the blocking stop off the main
@@ -484,7 +484,7 @@ class RootTunService : Service() {
                     // Guard against a newer start session overtaking this stale stop coroutine.
                     if (serviceSessionSeq.get() != targetSession || status.value != Status.Stopping) return@withLock
                     val expectedGen = activeLaunchGeneration.takeIf { it > 0L }
-                        ?: RootDaemonController.currentGeneration().takeIf { it > 0L }
+                        ?: RootDaemonController.currentGeneration()
                     RootDaemonController.stop(expectedGeneration = expectedGen)
                     Settings.startedByUser = false
                     Settings.dataStore.flush()
@@ -512,7 +512,7 @@ class RootTunService : Service() {
         val shouldBroadcast = failureDeduplicator.shouldDeliver(sessionId, safeMessage)
         withContext(NonCancellable) {
             val expectedGen = activeLaunchGeneration.takeIf { it > 0L }
-                ?: RootDaemonController.currentGeneration().takeIf { it > 0L }
+                ?: RootDaemonController.currentGeneration()
             Settings.startedByUser = false
             Settings.dataStore.flush()
             RootDaemonController.stop(expectedGeneration = expectedGen)

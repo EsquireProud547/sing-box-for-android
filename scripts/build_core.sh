@@ -7,7 +7,8 @@ VERSION="${VERSION:-1.15.0-beta.6}"
 
 export JAVA_HOME="${JAVA_HOME:-/usr/lib/jvm/java-21-openjdk}"
 export ANDROID_HOME="${ANDROID_HOME:-$HOME/Android/Sdk}"
-if [ -z "${ANDROID_NDK_HOME:-}" ] || [ ! -d "${ANDROID_NDK_HOME:-}" ]; then
+ANDROID_NDK_HOME="${ANDROID_NDK_HOME:-}"
+if [ -z "$ANDROID_NDK_HOME" ] || [ ! -d "$ANDROID_NDK_HOME" ]; then
   if [ -n "${NDK_VERSION:-}" ] && [ -d "$ANDROID_HOME/ndk/$NDK_VERSION" ]; then
     export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
   elif [ -d "$ANDROID_HOME/ndk/28.0.13004108" ]; then
@@ -45,12 +46,19 @@ go tool sing-ffi build experimental/libbox/ffi.json \
   --set "NDK_VERSION=$NDK_VERSION" \
   --set "OUT=$ANDROID_DIR/app/libs"
 
+HOST_OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
+NDK_LLVM_BIN="${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/${HOST_OS}-x86_64/bin"
+NM_BIN="nm"
+if [ -x "$NDK_LLVM_BIN/llvm-nm" ]; then
+  NM_BIN="$NDK_LLVM_BIN/llvm-nm"
+fi
+
 echo "==> Verifying exported narabox_run_root symbol in libbox.so"
 TMP_LIB="$(mktemp)"
 trap 'rm -f "$TMP_LIB"' EXIT
 for aar in "$ANDROID_DIR/app/libs/libbox.aar" "$ANDROID_DIR/app/libs/libbox-legacy.aar"; do
   unzip -p "$aar" jni/arm64-v8a/libbox.so > "$TMP_LIB"
-  if ! nm -D "$TMP_LIB" | grep -E ' T narabox_run_root$' >/dev/null; then
+  if ! "$NM_BIN" -D "$TMP_LIB" | grep -E ' T narabox_run_root$' >/dev/null; then
     echo "ERROR: $aar libbox.so does not export narabox_run_root!" >&2
     exit 1
   fi
@@ -58,8 +66,7 @@ done
 
 echo "==> Building lightweight libboxcore.so launcher (delegates to sibling libbox.so)"
 mkdir -p "$ANDROID_DIR/app/src/main/jniLibs/arm64-v8a"
-HOST_OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
-NDK_CLANG="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/${HOST_OS}-x86_64/bin/aarch64-linux-android23-clang"
+NDK_CLANG="$NDK_LLVM_BIN/aarch64-linux-android23-clang"
 if [ ! -x "$NDK_CLANG" ]; then
   echo "ERROR: NDK clang not found at $NDK_CLANG" >&2
   exit 1

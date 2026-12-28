@@ -107,7 +107,7 @@ object DefaultNetworkMonitor {
                 }
                 synchronized(deliveryLock) {
                     val shouldNotify = synchronized(lock) {
-                        if (this.listener !== listener || listener.isClosed) {
+                        if (this.listener !== listener || listener.isClosed || defaultNetwork != newNetwork) {
                             false
                         } else if (lastNetwork == newNetwork && lastInterfaceName == name && lastInterfaceIndex == interfaceIndex) {
                             false
@@ -127,7 +127,7 @@ object DefaultNetworkMonitor {
         } else {
             synchronized(deliveryLock) {
                 val alreadyCleared = synchronized(lock) {
-                    if (this.listener !== listener || listener.isClosed) {
+                    if (this.listener !== listener || listener.isClosed || defaultNetwork != null) {
                         true
                     } else if (lastNetwork == null && lastInterfaceName == "" && lastInterfaceIndex == -1) {
                         true

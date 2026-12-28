@@ -21,8 +21,12 @@ typedef int (*narabox_run_root_fn)(int argc, char **argv);
 int main(int argc, char **argv) {
     char self_path[PATH_MAX];
     ssize_t len = readlink("/proc/self/exe", self_path, sizeof(self_path) - 1);
-    if (len <= 0) {
-        perror("narabox-launcher: readlink /proc/self/exe");
+    if (len <= 0 || (size_t)len >= sizeof(self_path) - 1) {
+        if (len <= 0) {
+            perror("narabox-launcher: readlink /proc/self/exe");
+        } else {
+            fprintf(stderr, "narabox-launcher: /proc/self/exe path truncated\n");
+        }
         return 1;
     }
     self_path[len] = '\0';

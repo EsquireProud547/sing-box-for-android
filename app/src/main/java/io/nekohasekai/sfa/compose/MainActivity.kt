@@ -246,10 +246,14 @@ class MainActivity :
 
             UpdateState.loadFromCache()
             if (Settings.checkUpdateEnabled) {
-                lifecycleScope.launch(Dispatchers.IO) {
+                lifecycleScope.launch {
                     try {
-                        val updateInfo = Vendor.checkUpdateAsync()
+                        val updateInfo = withContext(Dispatchers.IO) {
+                            Vendor.checkUpdateAsync()
+                        }
                         UpdateState.setUpdate(updateInfo)
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (_: Exception) {
                         UpdateState.setUpdate(null)
                     }
@@ -403,6 +407,9 @@ class MainActivity :
                 }
             }
             ServiceTransitions.awaitStoppingFinished()
+            if (ServiceTransitions.isSwitchingMode.value) {
+                return@launch
+            }
             val intent = Intent(Application.application, Settings.serviceClass())
             withContext(Dispatchers.Main) {
                 ContextCompat.startForegroundService(this@MainActivity, intent)
@@ -505,21 +512,27 @@ class MainActivity :
                             )
                         activeApplyServiceChangeMode = null
                         if (result == androidx.compose.material3.SnackbarResult.ActionPerformed) {
-                            try {
-                                when (modeToShow) {
-                                    UiEvent.ApplyServiceChange.Mode.Reload -> {
-                                        withContext(Dispatchers.IO) {
+                            // Run reload/restart on Application-lived ServiceTransitions.scope so
+                            // Activity recreation during stopEverything() cannot cancel the restart.
+                            ServiceTransitions.scope.launch {
+                                try {
+                                    when (modeToShow) {
+                                        UiEvent.ApplyServiceChange.Mode.Reload -> {
                                             BoxService.reload()
                                         }
-                                    }
 
-                                    UiEvent.ApplyServiceChange.Mode.Restart -> {
-                                        restartServiceForApplyChange()
+                                        UiEvent.ApplyServiceChange.Mode.Restart -> {
+                                            restartServiceForApplyChange()
+                                        }
+                                    }
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    withContext(Dispatchers.Main) {
+                                        errorMessage = DiagnosticRedaction.formatThrowable(e)
+                                        showErrorDialog = true
                                     }
                                 }
-                            } catch (e: Exception) {
-                                errorMessage = e.message ?: e.toString()
-                                showErrorDialog = true
                             }
                         }
                     }
@@ -646,16 +659,19 @@ class MainActivity :
                         showImportLocalProfileDialog = false
                         pendingImportLocalProfileName = null
                         pendingImportLocalProfileUri = null
-                        scope.launch {
-                            when (val result = importHandler.importFromUri(importUri)) {
-                                is ProfileImportHandler.ImportResult.Success -> {
-                                    navController.navigate(ProfileRoutes.editProfile(result.profile.id)) {
-                                        launchSingleTop = true
+                        ServiceTransitions.scope.launch {
+                            val result = importHandler.importFromUri(importUri)
+                            withContext(Dispatchers.Main) {
+                                when (result) {
+                                    is ProfileImportHandler.ImportResult.Success -> {
+                                        navController.navigate(ProfileRoutes.editProfile(result.profile.id)) {
+                                            launchSingleTop = true
+                                        }
                                     }
-                                }
-                                is ProfileImportHandler.ImportResult.Error -> {
-                                    errorMessage = result.message
-                                    showErrorDialog = true
+                                    is ProfileImportHandler.ImportResult.Error -> {
+                                        errorMessage = result.message
+                                        showErrorDialog = true
+                                    }
                                 }
                             }
                         }
@@ -701,10 +717,14 @@ class MainActivity :
                         Settings.updateCheckPrompted = true
                         Settings.checkUpdateEnabled = true
                         showUpdateCheckPrompt = false
-                        scope.launch(Dispatchers.IO) {
+                        scope.launch {
                             try {
-                                val result = Vendor.checkUpdateAsync()
+                                val result = withContext(Dispatchers.IO) {
+                                    Vendor.checkUpdateAsync()
+                                }
                                 UpdateState.setUpdate(result)
+                            } catch (e: CancellationException) {
+                                throw e
                             } catch (_: Exception) {
                                 UpdateState.setUpdate(null)
                             }
@@ -754,8 +774,10 @@ class MainActivity :
                                 )
                             }
                             showDownloadDialog = false
+                        } catch (e: CancellationException) {
+                            throw e
                         } catch (e: Exception) {
-                            downloadError = e.message
+                            downloadError = DiagnosticRedaction.formatThrowable(e)
                         }
                     }
                 },

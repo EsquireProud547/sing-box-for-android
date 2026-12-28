@@ -119,7 +119,7 @@ class HTTPClient : Closeable {
 
         /** Rejects obvious HTML error/captive pages before overwriting a profile on disk. */
         internal fun validateNonHtmlPayload(body: String) {
-            val trimmed = body.trimStart()
+            val trimmed = body.removePrefix("\uFEFF").trimStart()
             if (trimmed.isEmpty()) {
                 throw IllegalArgumentException("Empty subscription response")
             }

@@ -15,10 +15,13 @@ import io.nekohasekai.sfa.database.ProfileManager
 import io.nekohasekai.sfa.database.TypedProfile
 import io.nekohasekai.sfa.ktx.writeTextAtomically
 import io.nekohasekai.sfa.override.RuntimeConfigHelper
+import io.nekohasekai.sfa.utils.DiagnosticRedaction
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.InputStream
 import java.util.Date
 
 class ProfileImportHandler(private val context: Context) {
@@ -48,10 +51,26 @@ class ProfileImportHandler(private val context: Context) {
         data class Error(val message: String) : UriParseResult()
     }
 
+    private fun readStreamLimited(input: InputStream, maxBytes: Int = 16 * 1024 * 1024): ByteArray {
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        var total = 0
+        while (true) {
+            val read = input.read(buf)
+            if (read < 0) break
+            total += read
+            if (total > maxBytes) {
+                throw IllegalArgumentException("Profile file exceeds maximum size limit ($maxBytes bytes)")
+            }
+            out.write(buf, 0, read)
+        }
+        return out.toByteArray()
+    }
+
     suspend fun importFromUri(uri: Uri): ImportResult = withContext(Dispatchers.IO) {
         try {
             val data =
-                context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                context.contentResolver.openInputStream(uri)?.use { readStreamLimited(it) }
                     ?: return@withContext ImportResult.Error(context.getString(R.string.error_empty_file))
 
             // Get the filename from the URI
@@ -68,22 +87,26 @@ class ProfileImportHandler(private val context: Context) {
             val content =
                 try {
                     decodeProfileContent(data)
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     return@withContext ImportResult.Error(
-                        context.getString(R.string.error_decode_profile, e.message),
+                        context.getString(R.string.error_decode_profile, DiagnosticRedaction.formatThrowable(e)),
                     )
                 }
 
             importProfile(content)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            ImportResult.Error(e.message ?: "Unknown error")
+            ImportResult.Error(DiagnosticRedaction.formatThrowable(e))
         }
     }
 
     suspend fun parseUri(uri: Uri): UriParseResult = withContext(Dispatchers.IO) {
         try {
             val data =
-                context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                context.contentResolver.openInputStream(uri)?.use { readStreamLimited(it) }
                     ?: return@withContext UriParseResult.Error(context.getString(R.string.error_empty_file))
 
             val filename = getFileNameFromUri(uri)
@@ -96,15 +119,19 @@ class ProfileImportHandler(private val context: Context) {
             val content =
                 try {
                     decodeProfileContent(data)
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     return@withContext UriParseResult.Error(
-                        context.getString(R.string.error_decode_profile, e.message),
+                        context.getString(R.string.error_decode_profile, DiagnosticRedaction.formatThrowable(e)),
                     )
                 }
 
             UriParseResult.Success(name = content.name)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            UriParseResult.Error(e.message ?: "Unknown error")
+            UriParseResult.Error(DiagnosticRedaction.formatThrowable(e))
         }
     }
 
@@ -119,9 +146,11 @@ class ProfileImportHandler(private val context: Context) {
                         host = profileInfo.host,
                         url = profileInfo.url,
                     )
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     return@withContext QRCodeParseResult.Error(
-                        context.getString(R.string.error_decode_profile, e.message),
+                        context.getString(R.string.error_decode_profile, DiagnosticRedaction.formatThrowable(e)),
                     )
                 }
             }
@@ -140,15 +169,19 @@ class ProfileImportHandler(private val context: Context) {
             val content =
                 try {
                     decodeProfileContent(data.toByteArray())
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     return@withContext QRCodeParseResult.Error(
-                        context.getString(R.string.error_decode_profile, e.message),
+                        context.getString(R.string.error_decode_profile, DiagnosticRedaction.formatThrowable(e)),
                     )
                 }
 
             return@withContext QRCodeParseResult.LocalProfile(name = content.name)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            QRCodeParseResult.Error(e.message ?: "Unknown error")
+            QRCodeParseResult.Error(DiagnosticRedaction.formatThrowable(e))
         }
     }
 
@@ -159,9 +192,11 @@ class ProfileImportHandler(private val context: Context) {
                 try {
                     val profileInfo = parseRemoteProfileImportLink(data)
                     return@withContext importRemoteProfile(profileInfo.name, profileInfo.url)
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     return@withContext ImportResult.Error(
-                        context.getString(R.string.error_decode_profile, e.message),
+                        context.getString(R.string.error_decode_profile, DiagnosticRedaction.formatThrowable(e)),
                     )
                 }
             }
@@ -176,15 +211,19 @@ class ProfileImportHandler(private val context: Context) {
                 val content =
                     try {
                         decodeProfileContent(data.toByteArray())
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         return@withContext ImportResult.Error(
-                            context.getString(R.string.error_decode_profile, e.message),
+                            context.getString(R.string.error_decode_profile, DiagnosticRedaction.formatThrowable(e)),
                         )
                     }
                 importProfile(content)
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            ImportResult.Error(e.message ?: "Unknown error")
+            ImportResult.Error(DiagnosticRedaction.formatThrowable(e))
         }
     }
 
@@ -192,14 +231,18 @@ class ProfileImportHandler(private val context: Context) {
         try {
             val content = try {
                 decodeProfileContent(data)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 return@withContext QRSParseResult.Error(
-                    context.getString(R.string.error_decode_profile, e.message),
+                    context.getString(R.string.error_decode_profile, DiagnosticRedaction.formatThrowable(e)),
                 )
             }
             QRSParseResult.Success(name = content.name)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            QRSParseResult.Error(e.message ?: "Unknown error")
+            QRSParseResult.Error(DiagnosticRedaction.formatThrowable(e))
         }
     }
 
@@ -207,14 +250,18 @@ class ProfileImportHandler(private val context: Context) {
         try {
             val content = try {
                 decodeProfileContent(data)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 return@withContext ImportResult.Error(
-                    context.getString(R.string.error_decode_profile, e.message),
+                    context.getString(R.string.error_decode_profile, DiagnosticRedaction.formatThrowable(e)),
                 )
             }
             importProfile(content)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            ImportResult.Error(e.message ?: "Unknown error")
+            ImportResult.Error(DiagnosticRedaction.formatThrowable(e))
         }
     }
 
@@ -246,8 +293,13 @@ class ProfileImportHandler(private val context: Context) {
         configFile.writeTextAtomically(content.config)
         typedProfile.path = configFile.path
 
-        // Create profile in database and select it
-        ProfileManager.create(profile, andSelect = true)
+        try {
+            // Create profile in database and select it
+            ProfileManager.create(profile, andSelect = true)
+        } catch (e: Throwable) {
+            runCatching { configFile.delete() }
+            throw e
+        }
 
         return ImportResult.Success(profile)
     }
@@ -274,8 +326,13 @@ class ProfileImportHandler(private val context: Context) {
         configFile.writeTextAtomically("{}")
         typedProfile.path = configFile.path
 
-        // Create profile in database and select it
-        ProfileManager.create(profile, andSelect = true)
+        try {
+            // Create profile in database and select it
+            ProfileManager.create(profile, andSelect = true)
+        } catch (e: Throwable) {
+            runCatching { configFile.delete() }
+            throw e
+        }
 
         return ImportResult.Success(profile)
     }
@@ -337,7 +394,7 @@ class ProfileImportHandler(private val context: Context) {
             } catch (e: Exception) {
                 // Configuration validation failed
                 return ImportResult.Error(
-                    context.getString(R.string.error_invalid_configuration, e.message),
+                    context.getString(R.string.error_invalid_configuration, DiagnosticRedaction.formatThrowable(e)),
                 )
             }
 
@@ -362,12 +419,19 @@ class ProfileImportHandler(private val context: Context) {
             configFile.writeTextAtomically(jsonContent)
             typedProfile.path = configFile.path
 
-            // Create profile in database and select it
-            ProfileManager.create(profile, andSelect = true)
+            try {
+                // Create profile in database and select it
+                ProfileManager.create(profile, andSelect = true)
+            } catch (e: Throwable) {
+                runCatching { configFile.delete() }
+                throw e
+            }
 
             ImportResult.Success(profile)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            ImportResult.Error(e.message ?: "Unknown error importing JSON configuration")
+            ImportResult.Error(DiagnosticRedaction.formatThrowable(e))
         }
     }
 }

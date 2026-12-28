@@ -106,6 +106,7 @@ import io.nekohasekai.sfa.override.CompileResult
 import io.nekohasekai.sfa.override.ConfigCompiler
 import io.nekohasekai.sfa.override.OverrideEntry
 import io.nekohasekai.sfa.override.RuntimeConfigHelper
+import io.nekohasekai.sfa.utils.DiagnosticRedaction
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -302,7 +303,7 @@ fun EditOverrideScreen(
                 } else {
                     Toast.makeText(
                         appContext,
-                        saveError.message ?: saveError.toString(),
+                        DiagnosticRedaction.formatThrowable(saveError),
                         Toast.LENGTH_LONG,
                     ).show()
                 }

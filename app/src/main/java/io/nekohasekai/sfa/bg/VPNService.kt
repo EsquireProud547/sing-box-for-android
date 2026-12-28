@@ -55,7 +55,10 @@ class VPNService :
         protect(fd)
     }
 
+    @Volatile
     var systemProxyAvailable = false
+
+    @Volatile
     var systemProxyEnabled = false
 
     override fun openTun(options: TunOptions): Int {
@@ -220,7 +223,7 @@ class VPNService :
 
         val pfd =
             builder.establish() ?: error("android: the application is not prepared or is revoked")
-        service.fileDescriptor = pfd
+        service.replaceFileDescriptor(pfd)
         return pfd.fd
     }
 

@@ -178,8 +178,13 @@ internal fun validateRemoteOverrideBody(
 ) {
     require(body.isNotBlank()) { emptyMessage }
     require(body.toByteArray(StandardCharsets.UTF_8).size <= MAX_OVERRIDE_IMPORT_BYTES) { tooLargeMessage }
-    val trimmedStart = body.removePrefix("\uFEFF").trimStart().lowercase()
-    require(!trimmedStart.startsWith("<!doctype html") && !trimmedStart.startsWith("<html")) {
+    val trimmedStart = body.removePrefix("\uFEFF").trimStart().take(256).lowercase()
+    require(
+        !trimmedStart.startsWith("<!doctype html") &&
+            !trimmedStart.startsWith("<html") &&
+            !trimmedStart.startsWith("<head>") &&
+            !(trimmedStart.startsWith("<!--") && trimmedStart.contains("<html")),
+    ) {
         htmlErrorMessage
     }
     if (type == OverrideItem.TYPE_YAML || type == OverrideItem.TYPE_JSON) {

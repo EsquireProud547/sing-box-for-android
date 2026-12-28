@@ -112,6 +112,9 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.zip.ZipFile
 
+private val perAppSaveMutex = Mutex()
+private val perAppSaveVersion = AtomicLong(0L)
+
 private data class LoadResult(
     val proxyMode: Int,
     val packages: List<PackageCache>,
@@ -193,9 +196,6 @@ fun PerAppProxyScreen(
             )
         updateCurrentPackages(searchQuery)
     }
-
-    val perAppSaveMutex = remember { Mutex() }
-    val perAppSaveVersion = remember { AtomicLong(0L) }
 
     fun saveSelectedApplications(newUids: Set<Int>, clearMissing: Boolean = false) {
         val version = perAppSaveVersion.incrementAndGet()
@@ -337,7 +337,9 @@ fun PerAppProxyScreen(
                     } else {
                         basePackageCaches
                     }
-                    val selectedPackageNames = Settings.getEffectivePerAppProxyList().toMutableSet()
+                    val selectedPackageNames = perAppSaveMutex.withLock {
+                        Settings.getEffectivePerAppProxyList().toMutableSet()
+                    }
                     val matchedSpecs = HashSet<String>()
                     val selectedUidSet =
                         packageCaches.mapNotNull { packageCache ->

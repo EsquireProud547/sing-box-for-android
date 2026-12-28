@@ -1196,7 +1196,39 @@ EOF
             cleanup_rules_file $rulesPath
             cleanup_rules_file $legacyRulesPath
             [ "${'$'}clean_rc" -eq 0 ] && rm -f $rulesTmpPath $legacyRulesTmpPath $legacyPrioPath
-            ndc resolver flushdefaultif >/dev/null 2>&1 || true
+            flush_android_dns_cache() {
+              ndc resolver flushdefaultif >/dev/null 2>&1 || true
+              seen_nids=" "
+              nid_count=0
+              for rule_mark in ${'$'}( (ip rule show 2>/dev/null; ip -6 rule show 2>/dev/null) | sed -n 's/.*fwmark \([^ ]*\).*/\1/p' ); do
+                case "${'$'}rule_mark" in
+                  */*)
+                    mark_hex="${'$'}{rule_mark%%/*}"
+                    mask_hex="${'$'}{rule_mark#*/}"
+                    ;;
+                  *) continue ;;
+                esac
+                case "${'$'}mark_hex" in
+                  0x*|0X*) ;;
+                  *) continue ;;
+                esac
+                case "${'$'}mask_hex" in
+                  *ffff|*FFFF) ;;
+                  *) continue ;;
+                esac
+                nid=${'$'}(( ${'$'}mark_hex & 65535 )) 2>/dev/null || continue
+                if [ "${'$'}nid" -ge 100 ] && [ "${'$'}nid" -lt 65535 ]; then
+                  case "${'$'}seen_nids" in
+                    *" ${'$'}nid "*) continue ;;
+                  esac
+                  seen_nids="${'$'}{seen_nids}${'$'}{nid} "
+                  ndc resolver flushnet "${'$'}nid" >/dev/null 2>&1 || true
+                  nid_count=${'$'}((nid_count + 1))
+                  [ "${'$'}nid_count" -ge 16 ] && break
+                fi
+              done
+            }
+            flush_android_dns_cache
             exit "${'$'}clean_rc"
         """.trimIndent()
     }

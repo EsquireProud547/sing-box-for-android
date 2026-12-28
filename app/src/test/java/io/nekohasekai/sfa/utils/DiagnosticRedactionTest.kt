@@ -7,7 +7,7 @@ import org.junit.Test
 
 class DiagnosticRedactionTest {
     @Test
-    fun redactMasksUrlsSecretsKeysAndPrivatePaths() {
+    fun `redact masks URLs secrets keys and private paths`() {
         val raw = "Failed to fetch https://sub.example.com/link?token=abc123 " +
             "from /data/user/0/io.narabox.android/files/runtime-root.json " +
             "with password=\"s3cr3t\" uuid:11111111-2222-3333-4444-555555555555 " +
@@ -27,7 +27,7 @@ class DiagnosticRedactionTest {
     }
 
     @Test
-    fun sanitizeRootOutputStripsSelinuxNoise() {
+    fun `sanitizeRootOutput strips SELinux noise`() {
         val raw = "Loaded file context from: /plat_file_contexts\n" +
             "Loaded file context from: /vendor_file_contexts\n" +
             "ERROR: cannot open /data/local/tmp/secret.json"
@@ -36,7 +36,7 @@ class DiagnosticRedactionTest {
     }
 
     @Test
-    fun formatThrowableStripsEmbeddedJsonAndDeduplicates() {
+    fun `formatThrowable strips embedded JSON and deduplicates`() {
         val root = IllegalStateException("parse failed at token=mysecret {\"inbounds\": []}\nextra line")
         val wrapped = RuntimeException("wrapper https://a.example/b", root)
         val formatted = DiagnosticRedaction.formatThrowable(wrapped)

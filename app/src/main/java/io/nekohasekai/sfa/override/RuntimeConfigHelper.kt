@@ -6,6 +6,7 @@ import io.nekohasekai.libbox.checkConfig
 import io.nekohasekai.sfa.R
 import io.nekohasekai.sfa.bg.RootPackageResolver
 import io.nekohasekai.sfa.constant.ServiceMode
+import io.nekohasekai.sfa.database.OverrideItem
 import io.nekohasekai.sfa.database.OverrideManager
 import io.nekohasekai.sfa.database.ProfileManager
 import io.nekohasekai.sfa.database.Settings
@@ -137,9 +138,9 @@ object RuntimeConfigHelper {
         } catch (e: Throwable) {
             e
         }
-        val overrides = if (profileId != null && !Settings.disableAllOverrides) {
+        val overrides = if (!Settings.disableAllOverrides) {
             try {
-                OverrideManager.listEnabledForProfile(profileId).map { item ->
+                OverrideManager.listEnabledForProfile(profileId ?: OverrideItem.SCOPE_GLOBAL).map { item ->
                     OverrideEntry(item, OverrideManager.readContent(item))
                 }
             } catch (e: CancellationException) {

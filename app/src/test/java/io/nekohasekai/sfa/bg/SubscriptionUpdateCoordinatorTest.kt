@@ -3,10 +3,11 @@ package io.nekohasekai.sfa.bg
 import io.nekohasekai.sfa.database.Profile
 import io.nekohasekai.sfa.database.TypedProfile
 import io.nekohasekai.sfa.utils.HTTPClient
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -34,7 +35,7 @@ class SubscriptionUpdateCoordinatorTest {
     )
 
     @Test
-    fun canCommitDetectsDeletedAndStaleProfiles() {
+    fun `canCommit detects deleted and stale profiles`() {
         val original = sampleProfile()
         val expected = original.fetchIdentity()
 
@@ -69,7 +70,7 @@ class SubscriptionUpdateCoordinatorTest {
     }
 
     @Test
-    fun withProfilesLockAcquiresInSortedOrderWithoutDeadlock() = runBlocking {
+    fun `withProfilesLock acquires in sorted order without deadlock`() = runTest {
         val log = mutableListOf<String>()
         val jobs = listOf(
             async {
@@ -90,7 +91,7 @@ class SubscriptionUpdateCoordinatorTest {
     }
 
     @Test
-    fun meteredSubscriptionUserInfoNormalizedWhenExpireMatchesResponseDate() {
+    fun `metered subscription userinfo normalized when expire matches response date`() {
         val serverEpoch = 1_700_000_000L
         val metered = HTTPClient.parseSubscriptionUserInfo(
             header = "upload=100; download=200; total=1073741824; expire=${serverEpoch + 10}",
@@ -110,12 +111,17 @@ class SubscriptionUpdateCoordinatorTest {
     }
 
     @Test(expected = IllegalArgumentException::class)
-    fun validateNonHtmlPayloadRejectsHtmlErrorPage() {
+    fun `validateNonHtmlPayload rejects HTML error page`() {
         HTTPClient.validateNonHtmlPayload("<!DOCTYPE html><html><body>502 Bad Gateway</body></html>")
     }
 
+    @Test(expected = IllegalArgumentException::class)
+    fun `validateNonHtmlPayload rejects BOM-prefixed HTML error page`() {
+        HTTPClient.validateNonHtmlPayload("\uFEFF  <!doctype html><html><body>Captive Portal</body></html>")
+    }
+
     @Test
-    fun isAutoUpdateStillDueSkipsRecentlyUpdatedProfiles() {
+    fun `isAutoUpdateStillDue skips recently updated profiles`() {
         val now = 1_700_000_000_000L
         val recent = sampleProfile().apply {
             typed.autoUpdateInterval = 60
@@ -130,7 +136,26 @@ class SubscriptionUpdateCoordinatorTest {
     }
 
     @Test
-    fun validateNonHtmlPayloadAcceptsJsonConfig() {
+    fun `validateNonHtmlPayload accepts JSON config`() {
         HTTPClient.validateNonHtmlPayload("""{"outbounds": [{"type": "direct", "tag": "direct"}]}""")
+    }
+
+    @Test
+    fun `withProfilesLock propagates CancellationException and releases locks`() = runTest {
+        var caught = false
+        try {
+            SubscriptionUpdateCoordinator.withProfilesLock(listOf(42L, 7L)) {
+                throw CancellationException("cancelled")
+            }
+        } catch (_: CancellationException) {
+            caught = true
+        }
+        assertTrue(caught)
+        // Verify locks were released so a follow-up acquisition succeeds immediately.
+        var reacquired = false
+        SubscriptionUpdateCoordinator.withProfilesLock(listOf(7L, 42L)) {
+            reacquired = true
+        }
+        assertTrue(reacquired)
     }
 }

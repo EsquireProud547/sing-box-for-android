@@ -151,7 +151,12 @@ object YamlJsonCodec {
             return JsonObject(emptyMap())
         }
         val element = if (cleaned != null && cleaned.trimStart().startsWith("{")) {
-            json.parseToJsonElement(cleaned)
+            try {
+                json.parseToJsonElement(cleaned)
+            } catch (_: Exception) {
+                // Valid YAML flow mappings (e.g. unquoted keys or single-quoted strings) also start with '{'.
+                yamlToJsonElement(withoutBom)
+            }
         } else {
             yamlToJsonElement(withoutBom)
         }

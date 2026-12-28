@@ -36,6 +36,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONException
@@ -206,12 +207,16 @@ class DashboardViewModel :
         commandClient.disconnect()
     }
 
+    private var loadProfilesJob: Job? = null
+    private val moveProfileMutex = Mutex()
+
     private fun onProfilesChanged() {
         loadProfiles()
     }
 
     private fun loadProfiles() {
-        viewModelScope.launch(Dispatchers.IO) {
+        loadProfilesJob?.cancel()
+        loadProfilesJob = viewModelScope.launch(Dispatchers.IO) {
             try {
                 val profiles = ProfileManager.list()
                 val selectedId = Settings.selectedProfile
@@ -225,6 +230,8 @@ class DashboardViewModel :
                         )
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 sendError(e)
             }
@@ -233,7 +240,7 @@ class DashboardViewModel :
 
     private fun checkDeprecatedNotes() {
         viewModelScope.launch(Dispatchers.IO) {
-            runCatching {
+            try {
                 // Check if deprecated warnings are disabled
                 if (Settings.disableDeprecatedWarnings) {
                     return@launch
@@ -256,6 +263,9 @@ class DashboardViewModel :
                         }
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
             }
         }
     }
@@ -273,6 +283,8 @@ class DashboardViewModel :
             try {
                 BoxService.stop()
                 // Status will be updated via updateServiceStatus callback
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 sendError(e)
             }
@@ -297,7 +309,7 @@ class DashboardViewModel :
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 updateState { copy(isLoading = true) }
-                val profile = ProfileManager.get(profileId) ?: return@launch
+                ProfileManager.get(profileId) ?: return@launch
 
                 Settings.selectedProfile = profileId
                 applySelectedProfile()
@@ -305,6 +317,8 @@ class DashboardViewModel :
                 withContext(Dispatchers.Main) {
                     loadProfiles()
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 sendError(e)
             } finally {
@@ -431,6 +445,9 @@ class DashboardViewModel :
 
     fun moveProfile(from: Int, to: Int) {
         val currentProfiles = currentState.profiles.toMutableList()
+        if (from !in currentProfiles.indices || to !in currentProfiles.indices || from == to) {
+            return
+        }
 
         if (from < to) {
             for (i in from until to) {
@@ -445,12 +462,38 @@ class DashboardViewModel :
         // Update UI immediately
         updateState { copy(profiles = currentProfiles) }
 
-        // Update user order in database
+        val desiredOrderIds = currentProfiles.map { it.id }
+        // Persist user order using fresh DB rows under mutex so concurrent subscription/profile
+        // edits are never overwritten by stale UI Profile snapshots.
         viewModelScope.launch(Dispatchers.IO) {
-            currentProfiles.forEachIndexed { index, profile ->
-                profile.userOrder = index.toLong()
+            try {
+                moveProfileMutex.lock()
+                try {
+                    val latestById = ProfileManager.list().associateBy { it.id }
+                    val updated = mutableListOf<Profile>()
+                    var nextOrder = 0L
+                    for (id in desiredOrderIds) {
+                        val row = latestById[id] ?: continue
+                        row.userOrder = nextOrder++
+                        updated.add(row)
+                    }
+                    for ((id, row) in latestById) {
+                        if (id !in desiredOrderIds) {
+                            row.userOrder = nextOrder++
+                            updated.add(row)
+                        }
+                    }
+                    if (updated.isNotEmpty()) {
+                        ProfileManager.update(updated)
+                    }
+                } finally {
+                    moveProfileMutex.unlock()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                sendError(e)
             }
-            ProfileManager.update(currentProfiles)
         }
     }
 
@@ -585,7 +628,9 @@ class DashboardViewModel :
                         )
                     }
                 }
-            } catch (e: Exception) {
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
                 // Ignore errors
             }
         }
@@ -608,6 +653,9 @@ class DashboardViewModel :
                         )
                     }
                 }
+            } catch (e: CancellationException) {
+                updateState { copy(systemProxySwitching = false) }
+                throw e
             } catch (e: Exception) {
                 sendError(e)
                 updateState { copy(systemProxySwitching = false) }

@@ -5,7 +5,10 @@ import android.content.Intent
 import android.content.ServiceConnection
 import android.content.pm.PackageInfo
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
+import android.os.Process
 import android.os.RemoteException
 import androidx.core.content.ContextCompat
 import com.topjohnwu.superuser.Shell
@@ -34,9 +37,23 @@ object RootClient {
     private val _serviceConnected = MutableStateFlow(false)
     val serviceConnected: StateFlow<Boolean> = _serviceConnected
 
+    @Volatile
     private var service: IRootService? = null
+
+    @Volatile
     private var connection: ServiceConnection? = null
     private val connectionMutex = Mutex()
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    private fun unbindOnMainThread(conn: ServiceConnection) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            runCatching { RootService.unbind(conn) }
+        } else {
+            mainHandler.post {
+                runCatching { RootService.unbind(conn) }
+            }
+        }
+    }
 
     suspend fun checkRootAvailable(): Boolean {
         // Reuse an already-alive root shell instead of tearing it down on every service start,
@@ -46,12 +63,18 @@ object RootClient {
             _rootAvailable.value = true
             return true
         }
-        cached?.close()
+        if (cached != null) {
+            withContext(Dispatchers.IO) {
+                runCatching { cached.close() }
+            }
+        }
         return suspendCancellableCoroutine { continuation ->
             Shell.getShell { shell ->
                 val available = shell.isRoot
                 _rootAvailable.value = available
-                continuation.resume(available)
+                if (continuation.isActive) {
+                    continuation.resume(available)
+                }
             }
         }
     }
@@ -115,23 +138,22 @@ object RootClient {
                 }
 
                 continuation.invokeOnCancellation {
-                    RootService.unbind(conn)
+                    unbindOnMainThread(conn)
                 }
             }
         }
     }
 
     fun unbindService() {
-        connection?.let {
-            RootService.unbind(it)
-            connection = null
-            service = null
-            _serviceConnected.value = false
-        }
+        val conn = connection ?: return
+        connection = null
+        service = null
+        _serviceConnected.value = false
+        unbindOnMainThread(conn)
     }
 
     suspend fun getInstalledPackages(flags: Int): List<PackageInfo> {
-        val userId = android.os.Process.myUserHandle().hashCode()
+        val userId = Process.myUserHandle().hashCode()
         val svc = bindService()
         return try {
             val slice = svc.getInstalledPackages(flags, userId)

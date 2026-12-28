@@ -551,4 +551,38 @@ class DeclarativePatcherTest {
         )
         assertEquals("1d", rsMerged["update_interval"]?.jsonPrimitive?.content)
     }
+
+    @Test
+    fun `selector outbounds with sing-box 1_15 object OutboundReference replaces cleanly without duplicates`() {
+        val base = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            {
+              "outbounds": [
+                { "type": "selector", "tag": "proxy", "outbounds": ["node-a", "node-b", "stale-node"] }
+              ]
+            }
+            """.trimIndent(),
+        )
+        val patch = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            {
+              "outbounds": [
+                {
+                  "tag": "proxy",
+                  "outbounds": [
+                    { "tag": "node-a", "override_address": "1.1.1.1" },
+                    "node-b"
+                  ]
+                }
+              ]
+            }
+            """.trimIndent(),
+        )
+        val result = DeclarativePatcher.applyPatch(base, patch)
+        val members = result["outbounds"]!!.jsonArray[0].jsonObject["outbounds"]!!.jsonArray
+        assertEquals(2, members.size)
+        assertEquals("node-a", members[0].jsonObject["tag"]!!.jsonPrimitive.content)
+        assertEquals("1.1.1.1", members[0].jsonObject["override_address"]!!.jsonPrimitive.content)
+        assertEquals("node-b", members[1].jsonPrimitive.content)
+    }
 }

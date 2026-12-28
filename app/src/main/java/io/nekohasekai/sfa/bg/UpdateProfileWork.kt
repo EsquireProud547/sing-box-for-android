@@ -1,7 +1,6 @@
 package io.nekohasekai.sfa.bg
 
 import android.content.Context
-import android.util.Log
 import androidx.work.BackoffPolicy
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
@@ -47,10 +46,12 @@ class UpdateProfileWork {
         }
 
         suspend fun reconfigureUpdater() {
-            runCatching {
+            try {
                 reconfigureUpdater0()
-            }.onFailure {
-                Log.e(TAG, "reconfigureUpdater", it)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                DiagnosticRedaction.logError(TAG, "reconfigureUpdater", e)
             }
         }
 
@@ -137,6 +138,13 @@ class UpdateProfileWork {
                     )
                     validateRemoteOverrideBody(body = body, type = item.type)
                     val latest = OverrideManager.get(item.id) ?: continue
+                    if (
+                        !latest.autoUpdate ||
+                        latest.remoteUrl != item.remoteUrl ||
+                        latest.type != item.type
+                    ) {
+                        continue
+                    }
                     val prevContent = OverrideManager.readContent(latest)
                     val contentChanged = prevContent != body
                     val updated = latest.copy(lastUpdated = System.currentTimeMillis())

@@ -113,4 +113,11 @@ class YamlJsonCodecTest {
         assertTrue(json.contains("Infinity"))
         assertTrue(json.contains("NaN"))
     }
+
+    @Test
+    fun `parseConfigToJsonObject falls back to YAML for flow mappings starting with brace`() {
+        val obj = YamlJsonCodec.parseConfigToJsonObject("{ log: { level: 'info' }, outbounds: [ { type: direct, tag: direct } ] }")
+        assertEquals("info", obj["log"]!!.jsonObject["level"]!!.jsonPrimitive.content)
+        assertEquals("direct", obj["outbounds"]!!.jsonArray[0].jsonObject["tag"]!!.jsonPrimitive.content)
+    }
 }

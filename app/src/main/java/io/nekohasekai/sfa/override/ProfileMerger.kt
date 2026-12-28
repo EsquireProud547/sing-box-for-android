@@ -148,10 +148,31 @@ object ProfileMerger {
                         pendingRefs.addLast(secondaryBuiltIn)
                     }
                 }
-                // Phase 2: Resolve leaves first (reverse BFS order) so transitive detours already have
-                // their final target tags in profileTagMap when comparing canonical configs for dedup.
+                // Phase 2: Post-order DFS guarantees every dependency (leaf) is resolved and added
+                // to profileTagMap before any dependent built-in compares canonical configs for dedup,
+                // even when a leaf is also referenced directly by a proxy node.
+                val orderedBuiltInTags = mutableListOf<String>()
+                val dfsVisited = HashSet<String>()
+                fun visitBuiltIn(tag: String) {
+                    if (!dfsVisited.add(tag)) return
+                    val ob = profileBuiltInByTag[tag] ?: return
+                    val deps = listOfNotNull(
+                        extractOutboundRefTag(ob["detour"]),
+                        extractOutboundRefTag((ob["http_client"] as? JsonObject)?.get("detour")),
+                        extractOutboundRefTag(((ob["realm"] as? JsonObject)?.get("http_client") as? JsonObject)?.get("detour")),
+                    )
+                    for (dep in deps) {
+                        if (dep in visitedBuiltIns) {
+                            visitBuiltIn(dep)
+                        }
+                    }
+                    orderedBuiltInTags.add(tag)
+                }
+                for (tag in reachableBuiltInTags) {
+                    visitBuiltIn(tag)
+                }
                 val copiedBuiltIns = mutableListOf<Pair<JsonObject, LinkedHashMap<String, JsonElement>>>()
-                for (detourTag in reachableBuiltInTags.asReversed()) {
+                for (detourTag in orderedBuiltInTags) {
                     val secondaryBuiltIn = profileBuiltInByTag[detourTag] ?: continue
                     if (detourTag in builtInTags) {
                         val existingBuiltIn = (baseBuiltInOutbounds + extraBuiltInOutbounds)
@@ -403,7 +424,7 @@ object ProfileMerger {
                     remapRealmHttpClientDetour(updatedOb, droppedRemap, selfTag = obTag).first
                 }
                 base["outbounds"] = JsonArray(remappedOutbounds)
-                remapBaseReferences(base, droppedRemap, remapOutboundsHttpClient = false)
+                remapBaseReferences(base, droppedRemap)
             } else {
                 cleanupDroppedGroupReferences(base, droppedGroupTags)
             }
@@ -486,7 +507,6 @@ object ProfileMerger {
     private fun remapBaseReferences(
         base: LinkedHashMap<String, JsonElement>,
         renameMap: Map<String, String>,
-        remapOutboundsHttpClient: Boolean = false,
     ) {
         val routeElem = base["route"] as? JsonObject
         if (routeElem != null) {
@@ -611,15 +631,6 @@ object ProfileMerger {
                 base["ntp"] = JsonObject(ntpMap)
             }
         }
-        if (remapOutboundsHttpClient) {
-            val outboundsArray = base["outbounds"] as? JsonArray
-            if (outboundsArray != null) {
-                val (updatedOutbounds, obHcChanged) = remapNestedOnlyInArray(outboundsArray, renameMap, listOf("http_client"))
-                if (obHcChanged) {
-                    base["outbounds"] = updatedOutbounds
-                }
-            }
-        }
         val inboundsArray = base["inbounds"] as? JsonArray
         if (inboundsArray != null) {
             val (updatedInbounds, inbChanged) = remapInboundDetours(inboundsArray, renameMap)
@@ -663,13 +674,23 @@ object ProfileMerger {
                         map[nestedKey] = updatedNested
                     }
                 }
-                val meshWith = (map ?: obj)["mesh_with"] as? JsonArray
-                if (meshWith != null) {
-                    val (updatedMesh, meshChanged) = remapDetourInArray(meshWith, renameMap)
-                    if (meshChanged) {
-                        if (map == null) map = LinkedHashMap(obj)
-                        map["mesh_with"] = updatedMesh
+                val meshWith = (map ?: obj)["mesh_with"]
+                when (meshWith) {
+                    is JsonArray -> {
+                        val (updatedMesh, meshChanged) = remapDetourInArray(meshWith, renameMap)
+                        if (meshChanged) {
+                            if (map == null) map = LinkedHashMap(obj)
+                            map["mesh_with"] = updatedMesh
+                        }
                     }
+                    is JsonObject -> {
+                        val (updatedMesh, meshChanged) = remapDetourInObject(meshWith, renameMap)
+                        if (meshChanged) {
+                            if (map == null) map = LinkedHashMap(obj)
+                            map["mesh_with"] = updatedMesh
+                        }
+                    }
+                    else -> {}
                 }
                 val verifyUrls = (map ?: obj)["verify_client_url"]
                 when (verifyUrls) {
@@ -719,33 +740,6 @@ object ProfileMerger {
                 base["services"] = JsonArray(updatedServices)
             }
         }
-    }
-
-    private fun remapNestedOnlyInArray(
-        array: JsonArray,
-        renameMap: Map<String, String>,
-        nestedDialerKeys: List<String>,
-    ): Pair<JsonArray, Boolean> {
-        var changed = false
-        val updated = array.map { elem ->
-            val obj = elem as? JsonObject ?: return@map elem
-            var map: LinkedHashMap<String, JsonElement>? = null
-            for (nestedKey in nestedDialerKeys) {
-                val nestedObj = obj[nestedKey] as? JsonObject ?: continue
-                val (updatedNested, nestedChanged) = remapDetourInObject(nestedObj, renameMap)
-                if (nestedChanged) {
-                    if (map == null) map = LinkedHashMap(obj)
-                    map[nestedKey] = updatedNested
-                }
-            }
-            if (map != null) {
-                changed = true
-                JsonObject(map)
-            } else {
-                elem
-            }
-        }
-        return JsonArray(updated) to changed
     }
 
     private fun remapInboundDetours(
@@ -1204,13 +1198,23 @@ object ProfileMerger {
                     map[nestedKey] = cleanedNested
                 }
             }
-            val meshWith = (map ?: obj)["mesh_with"] as? JsonArray
-            if (meshWith != null) {
-                val (cleanedMesh, meshChanged) = cleanupDroppedDetourInArray(meshWith, droppedGroupTags)
-                if (meshChanged) {
-                    if (map == null) map = LinkedHashMap(obj)
-                    map["mesh_with"] = cleanedMesh
+            val meshWith = (map ?: obj)["mesh_with"]
+            when (meshWith) {
+                is JsonArray -> {
+                    val (cleanedMesh, meshChanged) = cleanupDroppedDetourInArray(meshWith, droppedGroupTags)
+                    if (meshChanged) {
+                        if (map == null) map = LinkedHashMap(obj)
+                        map["mesh_with"] = cleanedMesh
+                    }
                 }
+                is JsonObject -> {
+                    val (cleanedMesh, meshChanged) = cleanupDroppedDetourInObject(meshWith, droppedGroupTags)
+                    if (meshChanged) {
+                        if (map == null) map = LinkedHashMap(obj)
+                        map["mesh_with"] = cleanedMesh
+                    }
+                }
+                else -> {}
             }
             val verifyUrls = (map ?: obj)["verify_client_url"]
             when (verifyUrls) {

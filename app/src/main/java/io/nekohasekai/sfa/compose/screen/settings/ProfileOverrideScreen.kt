@@ -43,7 +43,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -66,6 +65,7 @@ import io.nekohasekai.sfa.compose.topbar.OverrideTopBar
 import io.nekohasekai.sfa.constant.ServiceMode
 import io.nekohasekai.sfa.constant.Status
 import io.nekohasekai.sfa.database.Settings
+import io.nekohasekai.sfa.utils.DiagnosticRedaction
 import io.nekohasekai.sfa.vendor.PackageQueryManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -94,7 +94,6 @@ fun ProfileOverrideScreen(
     }
 
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
 
     var autoRedirect by remember { mutableStateOf(Settings.autoRedirect) }
     var isCheckingAutoRedirectRoot by remember { mutableStateOf(false) }
@@ -120,7 +119,7 @@ fun ProfileOverrideScreen(
                 throw e
             } catch (e: Exception) {
                 withContext(Dispatchers.Main) {
-                    Toast.makeText(appContext, e.message ?: e.toString(), Toast.LENGTH_LONG).show()
+                    Toast.makeText(appContext, DiagnosticRedaction.formatThrowable(e), Toast.LENGTH_LONG).show()
                 }
             } finally {
                 withContext(Dispatchers.Main) {
@@ -183,7 +182,7 @@ fun ProfileOverrideScreen(
             !PackageQueryManager.isShizukuAvailable()
         ) {
             perAppProxyEnabled = false
-            withContext(Dispatchers.IO) {
+            ServiceTransitions.scope.launch {
                 Settings.perAppProxyEnabled = false
             }
         }

@@ -138,6 +138,20 @@ internal suspend fun runCancellableRootCommand(
 
         cont.invokeOnCancellation {
             lifetime.cancel()
+            if (dedicatedShell != null && lifetime.currentPidOrNull() == null) {
+                Shell.EXECUTOR.execute {
+                    runCatching { dedicatedShell.close() }
+                }
+            }
+        }
+
+        if (!cont.isActive) {
+            if (dedicatedShell != null) {
+                Shell.EXECUTOR.execute {
+                    runCatching { dedicatedShell.close() }
+                }
+            }
+            return@suspendCancellableCoroutine
         }
 
         val job = if (dedicatedShell != null) {

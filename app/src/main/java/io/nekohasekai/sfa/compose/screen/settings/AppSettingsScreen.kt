@@ -99,6 +99,7 @@ import androidx.navigation.NavController
 import io.nekohasekai.sfa.Application
 import io.nekohasekai.sfa.BuildConfig
 import io.nekohasekai.sfa.R
+import io.nekohasekai.sfa.bg.ServiceTransitions
 import io.nekohasekai.sfa.compose.MainActivity
 import io.nekohasekai.sfa.compose.base.UiEvent
 import io.nekohasekai.sfa.compose.base.rememberApplyServiceChangeNotifier
@@ -113,9 +114,11 @@ import io.nekohasekai.sfa.update.UpdateSource
 import io.nekohasekai.sfa.update.UpdateState
 import io.nekohasekai.sfa.update.UpdateTrack
 import io.nekohasekai.sfa.utils.AppLanguage
+import io.nekohasekai.sfa.utils.DiagnosticRedaction
 import io.nekohasekai.sfa.utils.HookStatusClient
 import io.nekohasekai.sfa.vendor.Vendor
 import io.nekohasekai.sfa.xposed.XposedActivation
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -246,7 +249,7 @@ fun AppSettingsScreen(
             onSourceSelected = { source ->
                 currentSource = source
                 UpdateState.clear()
-                scope.launch(Dispatchers.IO) {
+                ServiceTransitions.scope.launch(Dispatchers.IO) {
                     Settings.updateSource = source
                 }
                 showSourceDialog = false
@@ -261,7 +264,7 @@ fun AppSettingsScreen(
             onTrackSelected = { track ->
                 currentTrack = track
                 UpdateState.clear()
-                scope.launch(Dispatchers.IO) {
+                ServiceTransitions.scope.launch(Dispatchers.IO) {
                     Settings.updateTrack = track
                 }
                 showTrackDialog = false
@@ -275,7 +278,7 @@ fun AppSettingsScreen(
             currentToken = githubToken,
             onSave = { token ->
                 githubToken = token
-                scope.launch(Dispatchers.IO) {
+                ServiceTransitions.scope.launch(Dispatchers.IO) {
                     Settings.githubToken = token
                 }
                 showGitHubTokenDialog = false
@@ -434,9 +437,11 @@ fun AppSettingsScreen(
                             Vendor.downloadAndInstall(context, updateInfo!!.downloadUrl)
                         }
                         showDownloadDialog = false
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: Exception) {
-                        Log.e("AppSettingsScreen", "Error downloading update", e)
-                        downloadError = e.message
+                        DiagnosticRedaction.logError("AppSettingsScreen", "Error downloading update", e)
+                        downloadError = DiagnosticRedaction.formatThrowable(e)
                     }
                 }
             },
@@ -758,7 +763,7 @@ fun AppSettingsScreen(
                             checked = dynamicNotification,
                             onCheckedChange = { checked ->
                                 dynamicNotification = checked
-                                scope.launch(Dispatchers.IO) {
+                                ServiceTransitions.scope.launch(Dispatchers.IO) {
                                     Settings.dynamicNotification = checked
                                     withContext(Dispatchers.Main) {
                                         notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Restart)
@@ -823,7 +828,7 @@ fun AppSettingsScreen(
                         onCheckedChange = { checked ->
                             excludeFromRecents = checked
                             (context as? MainActivity)?.applyExcludeFromRecents(checked)
-                            scope.launch(Dispatchers.IO) {
+                            ServiceTransitions.scope.launch(Dispatchers.IO) {
                                 Settings.excludeFromRecents = checked
                             }
                         },
@@ -836,7 +841,7 @@ fun AppSettingsScreen(
                         val next = !excludeFromRecents
                         excludeFromRecents = next
                         (context as? MainActivity)?.applyExcludeFromRecents(next)
-                        scope.launch(Dispatchers.IO) {
+                        ServiceTransitions.scope.launch(Dispatchers.IO) {
                             Settings.excludeFromRecents = next
                         }
                     },
@@ -1065,7 +1070,7 @@ fun AppSettingsScreen(
                             checked = checkUpdateEnabled,
                             onCheckedChange = { checked ->
                                 checkUpdateEnabled = checked
-                                scope.launch(Dispatchers.IO) {
+                                ServiceTransitions.scope.launch(Dispatchers.IO) {
                                     Settings.checkUpdateEnabled = checked
                                 }
                             },
@@ -1285,7 +1290,7 @@ fun AppSettingsScreen(
                                 checked = autoUpdateEnabled,
                                 onCheckedChange = { checked ->
                                     autoUpdateEnabled = checked
-                                    scope.launch(Dispatchers.IO) {
+                                    ServiceTransitions.scope.launch(Dispatchers.IO) {
                                         Settings.autoUpdateEnabled = checked
                                         Vendor.scheduleAutoUpdate()
                                     }
@@ -1357,25 +1362,28 @@ fun AppSettingsScreen(
                         .clickable(enabled = !isChecking) {
                             scope.launch {
                                 UpdateState.isChecking.value = true
-                                withContext(Dispatchers.IO) {
-                                    try {
-                                        val result = Vendor.checkUpdateAsync()
-                                        UpdateState.setUpdate(result)
-                                        if (result == null) {
-                                            showErrorDialog = context.getString(R.string.no_updates_available)
-                                        } else {
-                                            showUpdateAvailableDialog = true
-                                        }
-                                    } catch (_: UpdateCheckException.TrackNotSupported) {
-                                        UpdateState.setUpdate(null)
-                                        showErrorDialog = context.getString(R.string.update_track_not_supported)
-                                    } catch (e: Exception) {
-                                        Log.e("AppSettingsScreen", "checkUpdateAsync failed", e)
-                                        UpdateState.setUpdate(null)
-                                        showErrorDialog = e.message
+                                try {
+                                    val result = withContext(Dispatchers.IO) {
+                                        Vendor.checkUpdateAsync()
                                     }
+                                    UpdateState.setUpdate(result)
+                                    if (result == null) {
+                                        showErrorDialog = context.getString(R.string.no_updates_available)
+                                    } else {
+                                        showUpdateAvailableDialog = true
+                                    }
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (_: UpdateCheckException.TrackNotSupported) {
+                                    UpdateState.setUpdate(null)
+                                    showErrorDialog = context.getString(R.string.update_track_not_supported)
+                                } catch (e: Exception) {
+                                    DiagnosticRedaction.logError("AppSettingsScreen", "checkUpdateAsync failed", e)
+                                    UpdateState.setUpdate(null)
+                                    showErrorDialog = DiagnosticRedaction.formatThrowable(e)
+                                } finally {
+                                    UpdateState.isChecking.value = false
                                 }
-                                UpdateState.isChecking.value = false
                             }
                         },
                     colors =

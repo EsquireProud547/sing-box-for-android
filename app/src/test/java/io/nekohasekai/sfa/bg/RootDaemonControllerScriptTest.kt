@@ -644,4 +644,86 @@ class RootDaemonControllerScriptTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun `buildResidualCleanupScript flushes Android 10+ netd cache per active netId without masking clean_rc`() {
+        val shBin = File("/bin/sh")
+        if (!shBin.exists()) return
+        val tempDir = Files.createTempDirectory("narabox-cleanup-ndc-").toFile()
+        try {
+            val ndcLog = File(tempDir, "ndc.log")
+            File(tempDir, "ip").apply {
+                writeText(
+                    """
+                    #!/bin/sh
+                    case "$*" in
+                      *"-6 rule show"*)
+                        echo "16000: from all fwmark 0x10068/0x1ffff iif lo lookup wlan0"
+                        echo "16000: from all fwmark 0x1006c/0x1ffff iif lo lookup rmnet_data1"
+                        exit 0
+                        ;;
+                      *"rule show"*)
+                        echo "16000: from all fwmark 0x10063/0x1ffff iif lo lookup local"
+                        echo "16000: from all fwmark 0x10068/0x1ffff iif lo lookup wlan0"
+                        echo "20000: from all fwmark 0x20000/0x20000 lookup main"
+                        exit 0
+                        ;;
+                    esac
+                    exit 0
+                    """.trimIndent() + "\n",
+                )
+                setExecutable(true)
+            }
+            File(tempDir, "ndc").apply {
+                writeText(
+                    """
+                    #!/bin/sh
+                    echo "$*" >> ${ndcLog.absolutePath}
+                    exit 0
+                    """.trimIndent() + "\n",
+                )
+                setExecutable(true)
+            }
+            val ipt = File(tempDir, "iptables").apply {
+                writeText(
+                    """
+                    #!/bin/sh
+                    echo "iptables: No chain/target/match by that name." >&2
+                    exit 1
+                    """.trimIndent() + "\n",
+                )
+                setExecutable(true)
+            }
+            val ip6t = File(tempDir, "ip6tables").apply {
+                writeText(ipt.readText())
+                setExecutable(true)
+            }
+            val script = RootDaemonController.buildResidualCleanupScript(
+                rulesFilePath = File(tempDir, "missing.rules").absolutePath,
+                legacyRulesFilePath = File(tempDir, "missing-legacy.rules").absolutePath,
+                legacyPrioFilePath = File(tempDir, "missing.prio").absolutePath,
+                includeSharedSingTun = false,
+            )
+                .replace("IPT=/system/bin/iptables", "IPT=${ipt.absolutePath}")
+                .replace("IP6T=/system/bin/ip6tables", "IP6T=${ip6t.absolutePath}")
+
+            val pb = ProcessBuilder("/bin/sh", "-c", script).apply {
+                environment()["PATH"] = "${tempDir.absolutePath}:${System.getenv("PATH")}"
+            }.start()
+            assertEquals(0, pb.waitFor())
+
+            val ndcLines = ndcLog.readLines()
+            assertTrue(ndcLines.contains("resolver flushdefaultif"))
+            assertTrue(ndcLines.contains("resolver flushnet 104"))
+            assertTrue(ndcLines.contains("resolver flushnet 108"))
+            assertFalse("netId 99 (local_network) must not be flushed", ndcLines.contains("resolver flushnet 99"))
+            assertEquals(
+                "duplicate netId 104 across v4/v6 rules must only be flushed once",
+                1,
+                ndcLines.count { it == "resolver flushnet 104" },
+            )
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
 }

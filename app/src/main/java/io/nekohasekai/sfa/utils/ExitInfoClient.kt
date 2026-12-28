@@ -5,6 +5,8 @@ import io.nekohasekai.sfa.constant.ServiceMode
 import io.nekohasekai.sfa.database.Settings
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -163,6 +165,7 @@ object ExitInfoClient {
         val proxy = resolveActiveLocalProxy()
         var lastError: Throwable? = null
         for (endpoint in ENDPOINTS) {
+            currentCoroutineContext().ensureActive()
             try {
                 val raw = fetchEndpoint(endpoint, proxy)
                 val parsed = parseExitInfoJson(raw)

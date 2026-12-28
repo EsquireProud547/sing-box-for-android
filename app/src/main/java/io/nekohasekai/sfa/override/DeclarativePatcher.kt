@@ -149,7 +149,7 @@ object DeclarativePatcher {
             // even when creating a brand new nested object where existing is null or non-object.
             return applyPatch(existing as? JsonObject ?: JsonObject(emptyMap()), patchValue)
         }
-        if (patchValue is JsonArray && shouldMergeByTag(key, patchValue)) {
+        if (patchValue is JsonArray && shouldMergeByTag(key, existing as? JsonArray, patchValue)) {
             return mergeTagKeyedArray(existing as? JsonArray ?: JsonArray(emptyList()), patchValue)
         }
         return normalizeValue(patchValue, preserveFreeFormKeys = key in FREE_FORM_MAP_KEYS)
@@ -167,7 +167,7 @@ object DeclarativePatcher {
         patchItems: JsonArray,
         prepend: Boolean,
     ): JsonArray {
-        if (!shouldMergeByTag(key, patchItems)) {
+        if (!shouldMergeByTag(key, existing, patchItems)) {
             val normalizedItems = (normalizeValue(patchItems) as? JsonArray) ?: patchItems
             return if (prepend) JsonArray(normalizedItems + existing) else JsonArray(existing + normalizedItems)
         }
@@ -204,9 +204,33 @@ object DeclarativePatcher {
         return JsonArray(if (prepend) cleanedPatchItems + filteredExisting else filteredExisting + cleanedPatchItems)
     }
 
-    private fun shouldMergeByTag(key: String, patchArray: JsonArray): Boolean {
+    private fun shouldMergeByTag(
+        key: String,
+        existing: JsonArray?,
+        patchArray: JsonArray,
+    ): Boolean {
         if (patchArray.isEmpty()) return false
+        // Sing-box selector/urltest `outbounds` lists contain string tags and/or 1.15 object-form
+        // OutboundReference entries (without `type`/`_delete`/`_replace`). Never treat a list
+        // containing primitives as a tag-keyed definition array.
+        if (patchArray.any { it !is JsonObject }) return false
+        if (existing != null && existing.any { it !is JsonObject }) return false
         if (patchArray.all { it is JsonObject && extractTagKeys(it).isNotEmpty() }) {
+            // For `outbounds`, distinguish selector/urltest OutboundReference objects (no `type`,
+            // `_delete`, `_replace`) from top-level outbound definitions when existing is empty
+            // or already looks like definitions.
+            if (key == "outbounds") {
+                val hasDefinitionOrDirective = patchArray.any { elem ->
+                    val obj = elem as? JsonObject ?: return@any false
+                    obj.containsKey("type") || obj.containsKey("_delete") || obj.containsKey("_replace")
+                }
+                val existingLooksLikeDefinitions = existing != null && existing.isNotEmpty() && existing.all { elem ->
+                    (elem as? JsonObject)?.containsKey("type") == true
+                }
+                if (!hasDefinitionOrDirective && !existingLooksLikeDefinitions) {
+                    return false
+                }
+            }
             return true
         }
         // Support mixed tag arrays (e.g. sing-box 1.15 array-form multi-tag rule_set alongside
@@ -217,7 +241,7 @@ object DeclarativePatcher {
                 obj.containsKey("_delete") ||
                 obj.containsKey("_replace")
         }
-        return hasTagOrDirective && (key in TAG_KEYED_ARRAY_KEYS || patchArray.all { it is JsonObject })
+        return hasTagOrDirective && key in TAG_KEYED_ARRAY_KEYS
     }
 
     private fun mergeTagKeyedArray(existing: JsonArray, patchArray: JsonArray): JsonArray {

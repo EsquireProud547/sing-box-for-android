@@ -36,6 +36,7 @@ import io.nekohasekai.sfa.database.OverrideItem
 import io.nekohasekai.sfa.database.OverrideManager
 import io.nekohasekai.sfa.override.JsOverrideEngine
 import io.nekohasekai.sfa.override.ScriptMetadata
+import io.nekohasekai.sfa.utils.DiagnosticRedaction
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -92,10 +93,11 @@ fun ScriptOptionsSheet(
             if (persisted) {
                 withContext(Dispatchers.Main) { onOptionsUpdated() }
             } else if (saveError != null) {
+                val err = saveError!!
                 withContext(Dispatchers.Main) {
                     Toast.makeText(
                         appContext,
-                        saveError?.message ?: saveError.toString(),
+                        DiagnosticRedaction.formatThrowable(err),
                         Toast.LENGTH_LONG,
                     ).show()
                 }

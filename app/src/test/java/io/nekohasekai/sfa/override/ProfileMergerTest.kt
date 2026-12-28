@@ -1116,4 +1116,68 @@ class ProfileMergerTest {
         assertEquals(1, socksNodes.size)
         assertEquals("[Base] plain-node", socksNodes[0]["tag"]?.jsonPrimitive?.content)
     }
+
+    @Test
+    fun `merge resolves leaf built-in before dependent built-in even when leaf is also directly referenced`() {
+        val base = """
+            {
+              "outbounds": [
+                { "type": "direct", "tag": "d2", "bind_interface": "wlan0" },
+                { "type": "direct", "tag": "d1", "detour": "d2" },
+                { "type": "socks", "tag": "b1", "server": "1.1.1.1", "server_port": 1080, "detour": "d1" }
+              ]
+            }
+        """.trimIndent()
+        // P2 directly references d2 BEFORE P1 references d1 -> d2; BFS visits d2 first, so
+        // post-order DFS is required to map d2 -> "d2 (2)" before checking whether d1 collides with base d1.
+        val sub = """
+            {
+              "outbounds": [
+                { "type": "direct", "tag": "d2", "bind_interface": "rmnet0" },
+                { "type": "direct", "tag": "d1", "detour": "d2" },
+                { "type": "socks", "tag": "p2", "server": "2.2.2.2", "server_port": 1080, "detour": "d2" },
+                { "type": "socks", "tag": "p1", "server": "3.3.3.3", "server_port": 1080, "detour": "d1" }
+              ]
+            }
+        """.trimIndent()
+        val merged = YamlJsonCodec.parseConfigToJsonObject(
+            ProfileMerger.merge(listOf("Base" to base, "Sub" to sub), addPrefix = true, deduplicate = true),
+        )
+        val outbounds = merged["outbounds"]!!.jsonArray.associateBy { it.jsonObject["tag"]!!.jsonPrimitive.content }
+        assertEquals("d2 (2)", outbounds["[Sub] p2"]!!.jsonObject["detour"]!!.jsonPrimitive.content)
+        assertEquals("d1 (2)", outbounds["[Sub] p1"]!!.jsonObject["detour"]!!.jsonPrimitive.content)
+        assertEquals("d2 (2)", outbounds["d1 (2)"]!!.jsonObject["detour"]!!.jsonPrimitive.content)
+        assertEquals("rmnet0", outbounds["d2 (2)"]!!.jsonObject["bind_interface"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun `merge remaps and cleans single-object services mesh_with detour`() {
+        val base = """
+            {
+              "outbounds": [
+                { "type": "socks", "tag": "relay", "server": "1.1.1.1", "server_port": 1080 },
+                { "type": "direct", "tag": "direct" }
+              ],
+              "services": [
+                {
+                  "type": "derp",
+                  "tag": "derp-single",
+                  "mesh_with": { "server": "derp.example", "detour": "relay" }
+                }
+              ]
+            }
+        """.trimIndent()
+        val sub = """
+            {
+              "outbounds": [
+                { "type": "socks", "tag": "other", "server": "2.2.2.2", "server_port": 1080 }
+              ]
+            }
+        """.trimIndent()
+        val merged = YamlJsonCodec.parseConfigToJsonObject(
+            ProfileMerger.merge(listOf("Base" to base, "Sub" to sub), addPrefix = true, deduplicate = false),
+        )
+        val meshObj = merged["services"]!!.jsonArray[0].jsonObject["mesh_with"]!!.jsonObject
+        assertEquals("[Base] relay", meshObj["detour"]!!.jsonPrimitive.content)
+    }
 }
