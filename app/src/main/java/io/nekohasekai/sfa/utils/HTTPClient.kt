@@ -4,6 +4,9 @@ import io.nekohasekai.libbox.newHTTPClient
 import io.nekohasekai.libbox.version
 import io.nekohasekai.sfa.Application
 import io.nekohasekai.sfa.bg.BoxService
+import io.nekohasekai.sfa.bg.RootDaemonController
+import io.nekohasekai.sfa.bg.RootTunService
+import io.nekohasekai.sfa.bg.ServiceTransitions
 import io.nekohasekai.sfa.bg.VPNService
 import io.nekohasekai.sfa.constant.ServiceMode
 import io.nekohasekai.sfa.database.ProfileManager
@@ -37,6 +40,20 @@ data class SubscriptionUserInfo(
 data class HttpFetchResult(
     val body: String,
     val userInfo: SubscriptionUserInfo? = null,
+)
+
+enum class ProbeRoutingKind {
+    DIRECT_STOPPED,
+    VPN_TUN,
+    LOCAL_PROXY,
+    MISSING_LOCAL_PROXY,
+}
+
+data class ResolvedProbeRouting(
+    val kind: ProbeRoutingKind,
+    val activeServiceMode: String,
+    val proxy: Proxy? = null,
+    val endpointLabel: String = "",
 )
 
 class HTTPClient : Closeable {
@@ -169,18 +186,171 @@ class HTTPClient : Closeable {
         /** Best-effort lookup of an active local unauthenticated HTTP/mixed proxy endpoint. */
         internal fun resolveOptionalLocalProxyEndpoint(explicitPort: Int? = null): Pair<String, Int>? = runCatching { resolveLocalProxyEndpoint(explicitPort) }.getOrNull()
 
+        private fun formatEndpointLabel(type: Proxy.Type, host: String, port: Int): String {
+            val scheme = if (type == Proxy.Type.SOCKS) "socks5" else "http"
+            val formattedHost = if (host.contains(':') && !host.startsWith('[')) "[$host]" else host
+            return "$scheme://$formattedHost:$port"
+        }
+
+        /**
+         * Resolves the exact routing path for Exit IP and Connectivity diagnostics based on the
+         * live running service (never falling back to direct unproxied sockets when ROOT_TUN or
+         * NORMAL is active without a local proxy inbound, which would either hit a FakeIP blackhole
+         * over physical Wi-Fi/cellular or falsely display the user's domestic ISP IP).
+         */
+        internal fun resolveActiveProbeRouting(): ResolvedProbeRouting {
+            val rootActive = RootTunService.isActiveOrStarting()
+            val boxActive = BoxService.isActiveOrStarting()
+            if (!rootActive && !boxActive && !ServiceTransitions.isAnyServiceActive()) {
+                return ResolvedProbeRouting(
+                    kind = ProbeRoutingKind.DIRECT_STOPPED,
+                    activeServiceMode = "",
+                )
+            }
+            val effectiveMode = when {
+                rootActive -> ServiceMode.ROOT_TUN
+                Settings.serviceMode == ServiceMode.NORMAL -> ServiceMode.NORMAL
+                Settings.serviceMode == ServiceMode.VPN -> ServiceMode.VPN
+                Settings.runMode == ServiceMode.NORMAL -> ServiceMode.NORMAL
+                else -> ServiceMode.VPN
+            }
+            if (effectiveMode == ServiceMode.VPN) {
+                return ResolvedProbeRouting(
+                    kind = ProbeRoutingKind.VPN_TUN,
+                    activeServiceMode = ServiceMode.VPN,
+                )
+            }
+            val httpPair = if (effectiveMode == ServiceMode.ROOT_TUN) {
+                RootDaemonController.readActiveLocalHttpProxy()
+            } else {
+                BoxService.activeNormalHttpProxy
+            }
+            if (httpPair != null && httpPair.first.isNotBlank() && httpPair.second in 1..65535) {
+                return ResolvedProbeRouting(
+                    kind = ProbeRoutingKind.LOCAL_PROXY,
+                    activeServiceMode = effectiveMode,
+                    proxy = Proxy(Proxy.Type.HTTP, InetSocketAddress(httpPair.first, httpPair.second)),
+                    endpointLabel = formatEndpointLabel(Proxy.Type.HTTP, httpPair.first, httpPair.second),
+                )
+            }
+            val socksPair = if (effectiveMode == ServiceMode.ROOT_TUN) {
+                RootDaemonController.readActiveLocalSocksProxy()
+            } else {
+                BoxService.activeNormalSocksProxy
+            }
+            if (socksPair != null && socksPair.first.isNotBlank() && socksPair.second in 1..65535) {
+                return ResolvedProbeRouting(
+                    kind = ProbeRoutingKind.LOCAL_PROXY,
+                    activeServiceMode = effectiveMode,
+                    proxy = Proxy(Proxy.Type.SOCKS, InetSocketAddress(socksPair.first, socksPair.second)),
+                    endpointLabel = formatEndpointLabel(Proxy.Type.SOCKS, socksPair.first, socksPair.second),
+                )
+            }
+            return ResolvedProbeRouting(
+                kind = ProbeRoutingKind.MISSING_LOCAL_PROXY,
+                activeServiceMode = effectiveMode,
+            )
+        }
+
+        private fun resolveLocalJavaProxy(explicitPort: Int?): Proxy {
+            if (explicitPort != null && explicitPort in 1..65535) {
+                return Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", explicitPort))
+            }
+            val effectiveMode = when {
+                RootTunService.isActiveOrStarting() -> ServiceMode.ROOT_TUN
+                BoxService.isActiveOrStarting() && Settings.serviceMode == ServiceMode.NORMAL -> ServiceMode.NORMAL
+                BoxService.isActiveOrStarting() -> ServiceMode.VPN
+                else -> Settings.serviceMode
+            }
+            when (effectiveMode) {
+                ServiceMode.VPN -> {
+                    (VPNService.activeHttpProxy ?: BoxService.activeVpnLocalHttpProxy)?.let { (host, port) ->
+                        if (host.isNotBlank() && port in 1..65535) {
+                            return Proxy(Proxy.Type.HTTP, InetSocketAddress(host, port))
+                        }
+                    }
+                    BoxService.activeVpnLocalSocksProxy?.let { (host, port) ->
+                        if (host.isNotBlank() && port in 1..65535) {
+                            return Proxy(Proxy.Type.SOCKS, InetSocketAddress(host, port))
+                        }
+                    }
+                }
+                ServiceMode.NORMAL -> {
+                    BoxService.activeNormalHttpProxy?.let { (host, port) ->
+                        if (host.isNotBlank() && port in 1..65535) {
+                            return Proxy(Proxy.Type.HTTP, InetSocketAddress(host, port))
+                        }
+                    }
+                    BoxService.activeNormalSocksProxy?.let { (host, port) ->
+                        if (host.isNotBlank() && port in 1..65535) {
+                            return Proxy(Proxy.Type.SOCKS, InetSocketAddress(host, port))
+                        }
+                    }
+                }
+                ServiceMode.ROOT_TUN -> {
+                    RootDaemonController.readActiveLocalHttpProxy()?.let { (host, port) ->
+                        if (host.isNotBlank() && port in 1..65535) {
+                            return Proxy(Proxy.Type.HTTP, InetSocketAddress(host, port))
+                        }
+                    }
+                    RootDaemonController.readActiveLocalSocksProxy()?.let { (host, port) ->
+                        if (host.isNotBlank() && port in 1..65535) {
+                            return Proxy(Proxy.Type.SOCKS, InetSocketAddress(host, port))
+                        }
+                    }
+                }
+            }
+            val activeProfilePath = Settings.selectedProfile
+                .takeIf { it != -1L }
+                ?.let { id -> runCatching { ProfileManager.getBlocking(id) }.getOrNull()?.typed?.path }
+            val candidateFiles = selectProxyCandidateFiles(
+                serviceMode = effectiveMode,
+                filesDir = Application.application.filesDir,
+                activeProfilePath = activeProfilePath,
+            )
+            for (file in candidateFiles) {
+                if (!file.exists()) continue
+                val text = runCatching { file.readText() }.getOrNull() ?: continue
+                RuntimeConfigHelper.extractLocalProxyEndpoint(text)?.let { (host, port) ->
+                    return Proxy(Proxy.Type.HTTP, InetSocketAddress(host, port))
+                }
+                RuntimeConfigHelper.extractLocalSocksEndpoint(text)?.let { (host, port) ->
+                    return Proxy(Proxy.Type.SOCKS, InetSocketAddress(host, port))
+                }
+            }
+            if (effectiveMode == ServiceMode.ROOT_TUN) {
+                error(
+                    "No local unauthenticated mixed/http/socks inbound found for proxy update; " +
+                        "enable Local loopback proxy in Service settings or save and reload the service",
+                )
+            }
+            error("No local unauthenticated mixed/http/socks inbound found for proxy update")
+        }
+
         private fun resolveLocalProxyEndpoint(explicitPort: Int?): Pair<String, Int> {
             if (explicitPort != null && explicitPort in 1..65535) {
                 return "127.0.0.1" to explicitPort
             }
-            if (Settings.serviceMode == ServiceMode.VPN) {
+            val effectiveMode = when {
+                RootTunService.isActiveOrStarting() -> ServiceMode.ROOT_TUN
+                BoxService.isActiveOrStarting() && Settings.serviceMode == ServiceMode.NORMAL -> ServiceMode.NORMAL
+                BoxService.isActiveOrStarting() -> ServiceMode.VPN
+                else -> Settings.serviceMode
+            }
+            if (effectiveMode == ServiceMode.VPN) {
                 (VPNService.activeHttpProxy ?: BoxService.activeVpnLocalHttpProxy)?.let { (host, port) ->
                     if (host.isNotBlank() && port in 1..65535) {
                         return host to port
                     }
                 }
-            } else if (Settings.serviceMode == ServiceMode.NORMAL) {
+            } else if (effectiveMode == ServiceMode.NORMAL) {
                 BoxService.activeNormalHttpProxy?.let { (host, port) ->
+                    if (host.isNotBlank() && port in 1..65535) {
+                        return host to port
+                    }
+                }
+            } else if (effectiveMode == ServiceMode.ROOT_TUN) {
+                RootDaemonController.readActiveLocalHttpProxy()?.let { (host, port) ->
                     if (host.isNotBlank() && port in 1..65535) {
                         return host to port
                     }
@@ -190,7 +360,7 @@ class HTTPClient : Closeable {
                 .takeIf { it != -1L }
                 ?.let { id -> runCatching { ProfileManager.getBlocking(id) }.getOrNull()?.typed?.path }
             val candidateFiles = selectProxyCandidateFiles(
-                serviceMode = Settings.serviceMode,
+                serviceMode = effectiveMode,
                 filesDir = Application.application.filesDir,
                 activeProfilePath = activeProfilePath,
             )
@@ -201,13 +371,13 @@ class HTTPClient : Closeable {
                 }.getOrNull()
                 if (endpoint != null) return endpoint
             }
-            if (Settings.serviceMode == ServiceMode.ROOT_TUN) {
+            if (effectiveMode == ServiceMode.ROOT_TUN) {
                 error(
-                    "No local unauthenticated mixed/http inbound found for proxy update; " +
+                    "No local unauthenticated mixed/http/socks inbound found for proxy update; " +
                         "enable Local loopback proxy in Service settings or save and reload the service",
                 )
             }
-            error("No local unauthenticated mixed/http inbound found for proxy update")
+            error("No local unauthenticated mixed/http/socks inbound found for proxy update")
         }
     }
 
@@ -247,8 +417,7 @@ class HTTPClient : Closeable {
             }
             return HttpFetchResult(body = body, userInfo = null)
         }
-        val (host, port) = resolveLocalProxyEndpoint(proxyPort)
-        val effectiveProxy = Proxy(Proxy.Type.HTTP, InetSocketAddress(host, port))
+        val effectiveProxy = resolveLocalJavaProxy(proxyPort)
         return try {
             fetchViaProxy(
                 initialUrl = currentUrl,
@@ -292,6 +461,7 @@ class HTTPClient : Closeable {
                 connection.readTimeout = 20_000
                 connection.instanceFollowRedirects = false
                 connection.setRequestProperty("User-Agent", ua)
+                connection.setRequestProperty("Connection", "close")
                 connection.setRequestProperty(
                     "Accept-Encoding",
                     if (forceIdentityEncoding) "identity" else "gzip, deflate",
@@ -301,6 +471,8 @@ class HTTPClient : Closeable {
                 if (code in listOf(301, 302, 303, 307, 308)) {
                     val location = connection.getHeaderField("Location")?.takeIf { it.isNotBlank() }
                         ?: error("HTTP $code redirect missing Location header")
+                    runCatching { connection.inputStream?.close() }
+                    runCatching { connection.errorStream?.close() }
                     if (redirects >= MAX_REDIRECTS) {
                         error("Too many HTTP redirects (>$MAX_REDIRECTS)")
                     }

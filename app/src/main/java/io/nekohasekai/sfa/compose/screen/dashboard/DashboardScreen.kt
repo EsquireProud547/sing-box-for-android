@@ -144,20 +144,19 @@ fun DashboardScreen(
             showStatusBar -> 74.dp
             else -> 0.dp
         }
-        LazyColumn(
-            modifier =
-            Modifier
-                .fillMaxSize()
-                .padding(scaffoldPadding)
-                .padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-            contentPadding = PaddingValues(bottom = bottomPadding),
+        val onRefreshExitInfo = remember(viewModel) { { viewModel.refreshExitInfo(forceRefresh = true) } }
+        val serviceRunning = uiState.isStatusVisible
+        val routeExitAvailable = uiState.hasGroups || uiState.exitInfo != null || uiState.exitInfoLoading || uiState.isStatusVisible
+        val cardRenderItems = remember(
+            uiState.visibleCards,
+            uiState.cardOrder,
+            isRemote,
+            serviceRunning,
+            routeExitAvailable,
+            uiState.clashModeVisible,
+            uiState.trafficVisible,
+            uiState.systemProxyVisible,
         ) {
-            // Dynamic dashboard cards
-            // Show cards when service is running OR if it's the Profiles card (always available)
-            val serviceRunning = uiState.isStatusVisible
-
-            // Filter cards based on availability
             val actuallyVisibleCards =
                 uiState.visibleCards.filter { cardGroup ->
                     when {
@@ -175,14 +174,24 @@ fun DashboardScreen(
                     }
                 }.toSet()
 
-            // Process cards to group half-width cards together
-            val cardRenderItems =
-                processCardsForRendering(
-                    cardOrder = uiState.cardOrder,
-                    visibleCards = actuallyVisibleCards,
-                )
-
-            items(cardRenderItems) { renderItem ->
+            processCardsForRendering(
+                cardOrder = uiState.cardOrder,
+                visibleCards = actuallyVisibleCards,
+            )
+        }
+        LazyColumn(
+            modifier =
+            Modifier
+                .fillMaxSize()
+                .padding(scaffoldPadding)
+                .padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+            contentPadding = PaddingValues(bottom = bottomPadding),
+        ) {
+            items(
+                items = cardRenderItems,
+                key = { renderItem -> renderItem.cards.joinToString(",") { it.name } },
+            ) { renderItem ->
                 if (renderItem.isRow && renderItem.cards.size >= 2) {
                     // Render two half-width cards in a row
                     Row(
@@ -193,10 +202,13 @@ fun DashboardScreen(
                             DashboardCardRenderer(
                                 cardGroup = cardGroup,
                                 uiState = uiState,
+                                debugMetricsFlow = viewModel.debugMetrics,
+                                connectionsMetricsFlow = viewModel.connectionsMetrics,
+                                trafficMetricsFlow = viewModel.trafficMetrics,
                                 onClashModeSelected = viewModel::selectClashMode,
                                 onSystemProxyToggle = viewModel::toggleSystemProxy,
                                 onToggleHideExitIp = viewModel::toggleHideExitIp,
-                                onRefreshExitInfo = { viewModel.refreshExitInfo(forceRefresh = true) },
+                                onRefreshExitInfo = onRefreshExitInfo,
                                 // Profile card specific props
                                 profiles = uiState.profiles,
                                 selectedProfileId = uiState.selectedProfileId,
@@ -231,11 +243,14 @@ fun DashboardScreen(
                         DashboardCardRenderer(
                             cardGroup = cardGroup,
                             uiState = uiState,
+                            debugMetricsFlow = viewModel.debugMetrics,
+                            connectionsMetricsFlow = viewModel.connectionsMetrics,
+                            trafficMetricsFlow = viewModel.trafficMetrics,
                             serviceStatus = serviceStatus,
                             onClashModeSelected = viewModel::selectClashMode,
                             onSystemProxyToggle = viewModel::toggleSystemProxy,
                             onToggleHideExitIp = viewModel::toggleHideExitIp,
-                            onRefreshExitInfo = { viewModel.refreshExitInfo(forceRefresh = true) },
+                            onRefreshExitInfo = onRefreshExitInfo,
                             // Profile card specific props
                             profiles = uiState.profiles,
                             selectedProfileId = uiState.selectedProfileId,

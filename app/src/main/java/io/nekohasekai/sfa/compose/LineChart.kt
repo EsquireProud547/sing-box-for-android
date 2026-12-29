@@ -18,7 +18,6 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.dp
-import kotlin.math.max
 
 @Composable
 fun LineChart(
@@ -28,10 +27,13 @@ fun LineChart(
     gridColor: Color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f),
     animate: Boolean = true,
 ) {
-    val animationProgress = remember { Animatable(if (animate) 0f else 1f) }
+    val animationProgress = remember(animate) { Animatable(if (animate) 0f else 1f) }
+    val gridDashEffect = remember { PathEffect.dashPathEffect(floatArrayOf(10f, 10f), 0f) }
+    val linePath = remember { Path() }
+    val fillPath = remember { Path() }
 
-    LaunchedEffect(data) {
-        if (animate) {
+    if (animate) {
+        LaunchedEffect(data) {
             animationProgress.animateTo(
                 targetValue = 1f,
                 animationSpec = tween(durationMillis = 300),
@@ -47,53 +49,53 @@ fun LineChart(
     ) {
         val width = size.width
         val height = size.height
-        val maxValue = max(data.maxOrNull() ?: 1f, 1f) * 1.2f // Add 20% padding
+        var peak = 1f
+        for (i in data.indices) {
+            val v = data[i]
+            if (v > peak) peak = v
+        }
+        val maxValue = peak * 1.2f // Add 20% padding
         val pointCount = data.size
 
         // Draw horizontal grid lines
         val gridLineCount = 3
+        val gridStrokeWidth = 1.dp.toPx()
         for (i in 0..gridLineCount) {
             val y = height * i / gridLineCount
             drawLine(
                 color = gridColor,
                 start = Offset(0f, y),
                 end = Offset(width, y),
-                strokeWidth = 1.dp.toPx(),
-                pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 10f), 0f),
+                strokeWidth = gridStrokeWidth,
+                pathEffect = gridDashEffect,
             )
         }
 
         if (pointCount > 1) {
-            val path = Path()
+            linePath.rewind()
+            fillPath.rewind()
             val spacing = width / (pointCount - 1).toFloat()
+            val progress = if (animate) animationProgress.value else 1f
 
-            // Calculate points
-            val points =
-                data.mapIndexed { index, value ->
-                    val x = index * spacing
-                    val normalizedValue = (value / maxValue).coerceIn(0f, 1f)
-                    val y = height * (1 - normalizedValue)
-                    Offset(x, y)
-                }
+            val firstY = height * (1f - (data[0] / maxValue).coerceIn(0f, 1f))
+            linePath.moveTo(0f, firstY)
+            fillPath.moveTo(0f, firstY)
 
-            // Build the path
-            path.moveTo(points[0].x, points[0].y)
-            for (i in 1 until points.size) {
-                val progress = if (animate) animationProgress.value else 1f
-                val pointIndex = (i * progress).toInt().coerceAtMost(points.size - 1)
-
+            var lastX = 0f
+            for (i in 1 until pointCount) {
+                val pointIndex = (i * progress).toInt().coerceAtMost(pointCount - 1)
                 if (i <= pointIndex) {
-                    val prev = points[i - 1]
-                    val current = points[i]
-
-                    // Simple line connection
-                    path.lineTo(current.x, current.y)
+                    val x = i * spacing
+                    val y = height * (1f - (data[i] / maxValue).coerceIn(0f, 1f))
+                    linePath.lineTo(x, y)
+                    fillPath.lineTo(x, y)
+                    lastX = x
                 }
             }
 
             // Draw the line
             drawPath(
-                path = path,
+                path = linePath,
                 color = lineColor,
                 style =
                 Stroke(
@@ -103,29 +105,14 @@ fun LineChart(
                 ),
             )
 
-            // Draw gradient fill under the line
-            val fillPath = Path()
-            fillPath.addPath(path)
-
-            // Complete the fill area
-            if (points.isNotEmpty()) {
-                val progressIndex = ((points.size - 1) * animationProgress.value).toInt()
-                val lastPoint =
-                    if (progressIndex >= 0 && progressIndex < points.size) {
-                        points[progressIndex]
-                    } else {
-                        points.last()
-                    }
-
-                fillPath.lineTo(lastPoint.x, height)
-                fillPath.lineTo(0f, height)
-                fillPath.lineTo(points[0].x, points[0].y)
-
-                drawPath(
-                    path = fillPath,
-                    color = lineColor.copy(alpha = 0.1f),
-                )
-            }
+            // Draw fill under the line
+            fillPath.lineTo(lastX, height)
+            fillPath.lineTo(0f, height)
+            fillPath.close()
+            drawPath(
+                path = fillPath,
+                color = lineColor.copy(alpha = 0.1f),
+            )
         }
     }
 }

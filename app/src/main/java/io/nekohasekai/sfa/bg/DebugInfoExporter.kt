@@ -16,6 +16,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.zip.Deflater
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
@@ -281,32 +282,57 @@ object DebugInfoExporter {
     ): CommandResult? {
         var process: Process? = null
         var entryOpened = false
+        val timedOut = AtomicBoolean(false)
+        val watchdogDone = AtomicBoolean(false)
+        var watchdogThread: Thread? = null
         return try {
             val proc = ProcessBuilder(command).redirectErrorStream(true).start()
             process = proc
             runCatching { proc.outputStream.close() }
+            // Arm the 15s timeout BEFORE draining stdout so a hung subprocess holding stdout
+            // open cannot block inputStream.read() indefinitely on any Android API level.
+            watchdogThread = Thread(
+                {
+                    try {
+                        Thread.sleep(15_000L)
+                        if (!watchdogDone.get()) {
+                            timedOut.set(true)
+                            destroyProcess(proc)
+                        }
+                    } catch (_: InterruptedException) {
+                    }
+                },
+                "narabox-export-watchdog",
+            ).apply {
+                isDaemon = true
+                start()
+            }
             zip.putNextEntry(ZipEntry(entryName))
             entryOpened = true
             var bytes = 0L
-            if (redactLines) {
-                proc.inputStream.bufferedReader().use { reader ->
-                    while (true) {
-                        val line = reader.readLine() ?: break
-                        val encoded = (DiagnosticRedaction.redact(line) + "\n").toByteArray()
-                        zip.write(encoded)
-                        bytes += encoded.size
+            try {
+                if (redactLines) {
+                    proc.inputStream.bufferedReader().use { reader ->
+                        while (true) {
+                            val line = reader.readLine() ?: break
+                            val encoded = (DiagnosticRedaction.redact(line) + "\n").toByteArray()
+                            zip.write(encoded)
+                            bytes += encoded.size
+                        }
+                    }
+                } else {
+                    proc.inputStream.use { input ->
+                        val buffer = ByteArray(BUFFER_SIZE)
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read <= 0) break
+                            zip.write(buffer, 0, read)
+                            bytes += read
+                        }
                     }
                 }
-            } else {
-                proc.inputStream.use { input ->
-                    val buffer = ByteArray(BUFFER_SIZE)
-                    while (true) {
-                        val read = input.read(buffer)
-                        if (read <= 0) break
-                        zip.write(buffer, 0, read)
-                        bytes += read
-                    }
-                }
+            } catch (readErr: Exception) {
+                if (!timedOut.get()) throw readErr
             }
             zip.closeEntry()
             entryOpened = false
@@ -316,7 +342,9 @@ object DebugInfoExporter {
                 proc.waitFor()
                 true
             }
-            if (!finished) {
+            watchdogDone.set(true)
+            watchdogThread.interrupt()
+            if (timedOut.get() || !finished) {
                 destroyProcess(proc)
                 warnings.add("command timed out (${command.joinToString(" ")})")
                 return CommandResult(-1, bytes)
@@ -327,6 +355,8 @@ object DebugInfoExporter {
             }
             CommandResult(code, bytes)
         } catch (e: Exception) {
+            watchdogDone.set(true)
+            watchdogThread?.interrupt()
             process?.let(::destroyProcess)
             warnings.add("command failed (${command.joinToString(" ")}): ${DiagnosticRedaction.formatThrowable(e)}")
             if (entryOpened) {

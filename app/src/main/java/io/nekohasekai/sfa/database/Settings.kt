@@ -152,7 +152,8 @@ object Settings {
         get() = readOrderedTokens(SettingsKey.TUN_ROUTE_EXCLUDE_ADDRESSES_ORDERED, tunRouteExcludeAddresses)
         set(value) = writeOrderedTokens(SettingsKey.TUN_ROUTE_EXCLUDE_ADDRESSES_ORDERED, value) { tunRouteExcludeAddresses = it }
     var tunAutoRedirect by dataStore.boolean(SettingsKey.TUN_AUTO_REDIRECT) { true }
-    var tunRootLocalProxy by dataStore.boolean(SettingsKey.TUN_ROOT_LOCAL_PROXY) { false }
+    var tunRootBlockIpv6 by dataStore.boolean(SettingsKey.TUN_ROOT_BLOCK_IPV6) { false }
+    var tunRootLocalProxy by dataStore.boolean(SettingsKey.TUN_ROOT_LOCAL_PROXY) { true }
     var tunRootBypassDirect by dataStore.boolean(SettingsKey.TUN_ROOT_BYPASS_DIRECT) { false }
     var tunMultiQueue by dataStore.boolean(SettingsKey.TUN_MULTI_QUEUE) { false }
     var tunOverrideAndroidVpn by dataStore.boolean(SettingsKey.TUN_OVERRIDE_ANDROID_VPN) { false }
@@ -160,6 +161,17 @@ object Settings {
     var tunInterfaceFilterMode by dataStore.string(SettingsKey.TUN_INTERFACE_FILTER_MODE) { "" }
     var tunSharedInterfaces by dataStore.stringSet(SettingsKey.TUN_SHARED_INTERFACES) { emptySet() }
     var tunExcludeInterfaces by dataStore.stringSet(SettingsKey.TUN_EXCLUDE_INTERFACES) { emptySet() }
+    var tunMacFilterMode by dataStore.string(SettingsKey.TUN_MAC_FILTER_MODE) { "" }
+    var tunIncludeMacAddresses by dataStore.stringSet(SettingsKey.TUN_INCLUDE_MAC_ADDRESSES) { emptySet() }
+    var tunExcludeMacAddresses by dataStore.stringSet(SettingsKey.TUN_EXCLUDE_MAC_ADDRESSES) { emptySet() }
+    var tunBypassPorts by dataStore.stringSet(SettingsKey.TUN_BYPASS_PORTS) { emptySet() }
+    var tunBypassPortsOrdered: List<String>
+        get() = readOrderedTokens(SettingsKey.TUN_BYPASS_PORTS_ORDERED, tunBypassPorts)
+        set(value) = writeOrderedTokens(SettingsKey.TUN_BYPASS_PORTS_ORDERED, value) { tunBypassPorts = it }
+    var tunLoopbackAddresses by dataStore.stringSet(SettingsKey.TUN_LOOPBACK_ADDRESSES) { emptySet() }
+    var tunLoopbackAddressesOrdered: List<String>
+        get() = readOrderedTokens(SettingsKey.TUN_LOOPBACK_ADDRESSES_ORDERED, tunLoopbackAddresses)
+        set(value) = writeOrderedTokens(SettingsKey.TUN_LOOPBACK_ADDRESSES_ORDERED, value) { tunLoopbackAddresses = it }
     var tunBypassRuleSetTags by dataStore.stringSet(SettingsKey.TUN_BYPASS_RULE_SET_TAGS) { emptySet() }
     var tunRouteRuleSetTags by dataStore.stringSet(SettingsKey.TUN_ROUTE_RULE_SET_TAGS) { emptySet() }
     var disableAllOverrides by dataStore.boolean(SettingsKey.DISABLE_ALL_OVERRIDES) { false }

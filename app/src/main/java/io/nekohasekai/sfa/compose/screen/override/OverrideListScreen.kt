@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.outlined.Block
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.DataObject
@@ -65,6 +66,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -242,23 +244,45 @@ fun OverrideListScreen(
                 shape = RoundedCornerShape(12.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
             ) {
+                val toggleDisableAll = { checked: Boolean ->
+                    disableAll = checked
+                    ServiceTransitions.scope.launch {
+                        Settings.disableAllOverrides = checked
+                        withContext(Dispatchers.Main) {
+                            notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload)
+                        }
+                    }
+                }
                 ListItem(
-                    headlineContent = { Text(stringResource(R.string.disable_all_overrides)) },
-                    supportingContent = { Text(stringResource(R.string.disable_all_overrides_desc)) },
+                    headlineContent = {
+                        Text(
+                            stringResource(R.string.disable_all_overrides),
+                            style = MaterialTheme.typography.bodyLarge,
+                        )
+                    },
+                    supportingContent = {
+                        Text(
+                            stringResource(R.string.disable_all_overrides_desc),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    },
+                    leadingContent = {
+                        Icon(
+                            imageVector = Icons.Outlined.Block,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                    },
                     trailingContent = {
                         Switch(
                             checked = disableAll,
-                            onCheckedChange = { checked ->
-                                disableAll = checked
-                                ServiceTransitions.scope.launch {
-                                    Settings.disableAllOverrides = checked
-                                    withContext(Dispatchers.Main) {
-                                        notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload)
-                                    }
-                                }
-                            },
+                            onCheckedChange = { checked -> toggleDisableAll(checked) },
                         )
                     },
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { toggleDisableAll(!disableAll) },
                     colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                 )
             }
@@ -300,11 +324,10 @@ fun OverrideListScreen(
                             else -> Icons.Outlined.Code
                         }
                         Card(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    navController.navigate("settings/overrides/edit/${item.id}?type=${item.type}")
-                                },
+                            onClick = {
+                                navController.navigate("settings/overrides/edit/${item.id}?type=${item.type}")
+                            },
+                            modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(12.dp),
                             colors = CardDefaults.cardColors(
                                 containerColor = MaterialTheme.colorScheme.surfaceContainer,
@@ -372,10 +395,11 @@ fun OverrideListScreen(
                                                 } catch (e: CancellationException) {
                                                     throw e
                                                 } catch (err: Throwable) {
+                                                    val msg = DiagnosticRedaction.formatThrowable(err)
                                                     withContext(Dispatchers.Main) {
                                                         Toast.makeText(
                                                             appContext,
-                                                            err.message ?: err.toString(),
+                                                            msg,
                                                             Toast.LENGTH_LONG,
                                                         ).show()
                                                     }
@@ -444,10 +468,12 @@ fun OverrideListScreen(
                                                     } catch (e: CancellationException) {
                                                         throw e
                                                     } catch (err: Throwable) {
+                                                        val msg = DiagnosticRedaction.formatThrowable(err)
+                                                            .ifBlank { appContext.getString(R.string.override_fetch_failed) }
                                                         withContext(Dispatchers.Main) {
                                                             Toast.makeText(
                                                                 appContext,
-                                                                err.message ?: appContext.getString(R.string.override_fetch_failed),
+                                                                msg,
                                                                 Toast.LENGTH_LONG,
                                                             ).show()
                                                         }
@@ -539,10 +565,11 @@ fun OverrideListScreen(
                                                 } catch (e: CancellationException) {
                                                     throw e
                                                 } catch (err: Throwable) {
+                                                    val msg = DiagnosticRedaction.formatThrowable(err)
                                                     withContext(Dispatchers.Main) {
                                                         Toast.makeText(
                                                             appContext,
-                                                            err.message ?: err.toString(),
+                                                            msg,
                                                             Toast.LENGTH_LONG,
                                                         ).show()
                                                     }

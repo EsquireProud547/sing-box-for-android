@@ -19,6 +19,43 @@ object DefaultNetworkMonitor {
     private var lastNetwork: Network? = null
     private var lastInterfaceName: String? = null
     private var lastInterfaceIndex: Int = -1
+    private var lastDnsSignature: List<String>? = null
+    private var lastNonEmptyDnsSignature: List<String>? = null
+
+    @Volatile
+    private var underlyingNetworkObserver: ((Network?) -> Unit)? = null
+
+    @Volatile
+    private var dnsChangedObserver: (() -> Unit)? = null
+
+    fun setUnderlyingNetworkObserver(observer: ((Network?) -> Unit)?) {
+        synchronized(lock) {
+            underlyingNetworkObserver = observer
+        }
+        observer?.invoke(defaultNetwork)
+    }
+
+    fun clearUnderlyingNetworkObserver(observer: (Network?) -> Unit) {
+        synchronized(lock) {
+            if (underlyingNetworkObserver === observer) {
+                underlyingNetworkObserver = null
+            }
+        }
+    }
+
+    fun setDnsChangedObserver(observer: (() -> Unit)?) {
+        synchronized(lock) {
+            dnsChangedObserver = observer
+        }
+    }
+
+    fun clearDnsChangedObserver(observer: () -> Unit) {
+        synchronized(lock) {
+            if (dnsChangedObserver === observer) {
+                dnsChangedObserver = null
+            }
+        }
+    }
 
     suspend fun start() {
         defaultNetwork = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
@@ -26,22 +63,35 @@ object DefaultNetworkMonitor {
         } else {
             null
         }
-        DefaultNetworkListener.start(this) {
-            defaultNetwork = it
-            checkDefaultInterfaceUpdate(it)
+        underlyingNetworkObserver?.invoke(defaultNetwork)
+        DefaultNetworkListener.start(this) { rawNetwork ->
+            val physical = rawNetwork?.takeUnless(::isVPN)
+            defaultNetwork = physical
+            underlyingNetworkObserver?.invoke(physical)
+            checkDefaultInterfaceUpdate(physical)
         }
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
-            defaultNetwork = DefaultNetworkListener.get()
+            defaultNetwork = DefaultNetworkListener.get().takeUnless(::isVPN)
+            underlyingNetworkObserver?.invoke(defaultNetwork)
         }
     }
 
     private fun isVPN(network: Network): Boolean {
-        val capabilities = Application.connectivity.getNetworkCapabilities(network) ?: return true
+        val capabilities = Application.connectivity.getNetworkCapabilities(network)
+            ?: return synchronized(lock) { network != lastNetwork }
         return capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
     }
 
     suspend fun stop() {
         DefaultNetworkListener.stop(this)
+        synchronized(lock) {
+            defaultNetwork = null
+            lastNetwork = null
+            lastInterfaceName = null
+            lastInterfaceIndex = -1
+            lastDnsSignature = null
+            lastNonEmptyDnsSignature = null
+        }
     }
 
     suspend fun require(): Network {
@@ -65,6 +115,8 @@ object DefaultNetworkMonitor {
             lastNetwork = null
             lastInterfaceName = null
             lastInterfaceIndex = -1
+            lastDnsSignature = null
+            lastNonEmptyDnsSignature = null
         }
         previous?.close()
         if (current != null) {
@@ -87,11 +139,15 @@ object DefaultNetworkMonitor {
                     Thread.sleep(100)
                     continue
                 }
+                val dnsSignature = linkProperties.dnsServers
+                    .mapNotNull { it.hostAddress }
+                    .sorted()
                 val unchanged = synchronized(lock) {
                     this.listener === listener &&
                         lastNetwork == newNetwork &&
                         lastInterfaceName == name &&
-                        lastInterfaceIndex >= 0
+                        lastInterfaceIndex >= 0 &&
+                        lastDnsSignature == dnsSignature
                 }
                 if (unchanged) {
                     return
@@ -106,20 +162,41 @@ object DefaultNetworkMonitor {
                     continue
                 }
                 synchronized(deliveryLock) {
+                    var dnsChangedOnSameInterface = false
                     val shouldNotify = synchronized(lock) {
                         if (this.listener !== listener || listener.isClosed || defaultNetwork != newNetwork) {
                             false
-                        } else if (lastNetwork == newNetwork && lastInterfaceName == name && lastInterfaceIndex == interfaceIndex) {
+                        } else if (
+                            lastNetwork == newNetwork &&
+                            lastInterfaceName == name &&
+                            lastInterfaceIndex == interfaceIndex &&
+                            lastDnsSignature == dnsSignature
+                        ) {
                             false
                         } else {
+                            val prevNonEmptyDns = lastNonEmptyDnsSignature
+                            dnsChangedOnSameInterface =
+                                lastNetwork == newNetwork &&
+                                lastInterfaceName == name &&
+                                lastInterfaceIndex == interfaceIndex &&
+                                prevNonEmptyDns != null &&
+                                dnsSignature.isNotEmpty() &&
+                                prevNonEmptyDns != dnsSignature
                             lastNetwork = newNetwork
                             lastInterfaceName = name
                             lastInterfaceIndex = interfaceIndex
+                            lastDnsSignature = dnsSignature
+                            if (dnsSignature.isNotEmpty()) {
+                                lastNonEmptyDnsSignature = dnsSignature
+                            }
                             true
                         }
                     }
                     if (shouldNotify) {
                         listener.use { it.updateDefaultInterface(name, interfaceIndex, false, false) }
+                        if (dnsChangedOnSameInterface) {
+                            dnsChangedObserver?.invoke()
+                        }
                     }
                 }
                 return
@@ -135,6 +212,8 @@ object DefaultNetworkMonitor {
                         lastNetwork = null
                         lastInterfaceName = ""
                         lastInterfaceIndex = -1
+                        lastDnsSignature = null
+                        lastNonEmptyDnsSignature = null
                         false
                     }
                 }

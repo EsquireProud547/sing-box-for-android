@@ -13,9 +13,9 @@ import io.nekohasekai.sfa.R
 import io.nekohasekai.sfa.database.Profile
 import io.nekohasekai.sfa.database.ProfileManager
 import io.nekohasekai.sfa.database.TypedProfile
-import io.nekohasekai.sfa.ktx.writeTextAtomically
 import io.nekohasekai.sfa.override.RuntimeConfigHelper
 import io.nekohasekai.sfa.utils.DiagnosticRedaction
+import io.nekohasekai.sfa.utils.HTTPClient
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -268,7 +268,6 @@ class ProfileImportHandler(private val context: Context) {
     private suspend fun importProfile(content: ProfileContent): ImportResult {
         val typedProfile = TypedProfile()
         val profile = Profile(name = content.name, typed = typedProfile)
-        profile.userOrder = ProfileManager.nextOrder()
 
         when (content.type) {
             ProfileTypeLocal -> {
@@ -286,55 +285,43 @@ class ProfileImportHandler(private val context: Context) {
             }
         }
 
-        // Save config file
-        val fileID = ProfileManager.nextFileID()
-        val configDirectory = File(context.filesDir, "configs").also { it.mkdirs() }
-        val configFile = File(configDirectory, "$fileID.json")
-        configFile.writeTextAtomically(content.config)
-        typedProfile.path = configFile.path
-
-        try {
-            // Create profile in database and select it
-            ProfileManager.create(profile, andSelect = true)
-        } catch (e: Throwable) {
-            runCatching { configFile.delete() }
-            throw e
-        }
-
-        return ImportResult.Success(profile)
+        val created = ProfileManager.createWithConfig(
+            profile = profile,
+            configContent = content.config,
+            configDirectory = File(context.filesDir, "configs"),
+            andSelect = true,
+        )
+        return ImportResult.Success(created)
     }
 
     private suspend fun importRemoteProfile(name: String, url: String): ImportResult {
+        val fetchedContent = try {
+            val body = HTTPClient().use { it.getString(url) }
+            HTTPClient.validateNonHtmlPayload(body)
+            RuntimeConfigHelper.validateRemoteProfileContent(null, body)
+            body
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
         val typedProfile =
             TypedProfile().apply {
                 type = TypedProfile.Type.Remote
                 remoteURL = url
                 autoUpdate = true
                 autoUpdateInterval = 60
-                lastUpdated = Date()
+                lastUpdated = if (fetchedContent != null) Date() else Date(0L)
             }
 
-        val profile =
-            Profile(name = name, typed = typedProfile).apply {
-                userOrder = ProfileManager.nextOrder()
-            }
-
-        // Create empty config file for remote profile
-        val fileID = ProfileManager.nextFileID()
-        val configDirectory = File(context.filesDir, "configs").also { it.mkdirs() }
-        val configFile = File(configDirectory, "$fileID.json")
-        configFile.writeTextAtomically("{}")
-        typedProfile.path = configFile.path
-
-        try {
-            // Create profile in database and select it
-            ProfileManager.create(profile, andSelect = true)
-        } catch (e: Throwable) {
-            runCatching { configFile.delete() }
-            throw e
-        }
-
-        return ImportResult.Success(profile)
+        val profile = Profile(name = name, typed = typedProfile)
+        val created = ProfileManager.createWithConfig(
+            profile = profile,
+            configContent = fetchedContent ?: "{}",
+            configDirectory = File(context.filesDir, "configs"),
+            andSelect = true,
+        )
+        return ImportResult.Success(created)
     }
 
     private fun extractProfileNameFromUrl(url: String): String {
@@ -380,8 +367,18 @@ class ProfileImportHandler(private val context: Context) {
     }
 
     private fun isJsonConfiguration(content: String): Boolean {
-        val trimmed = content.trimStart()
-        return trimmed.startsWith("{") || trimmed.startsWith("[")
+        if (content.indexOf('\u0000') >= 0) return false
+        val trimmed = content.removePrefix("\uFEFF").trimStart()
+        if (trimmed.startsWith("{")) return true
+        // Support JSONC / YAML configurations starting with comments or sing-box top-level keys.
+        val firstContentLine = trimmed.lineSequence()
+            .map { it.trim() }
+            .firstOrNull { line ->
+                line.isNotEmpty() && !line.startsWith("#") && !line.startsWith("//") && !line.startsWith("---")
+            } ?: return false
+        if (firstContentLine.startsWith("{")) return true
+        val yamlTopKeys = listOf("log:", "dns:", "ntp:", "inbounds:", "outbounds:", "route:", "endpoints:", "services:", "experimental:")
+        return yamlTopKeys.any { firstContentLine.startsWith(it) }
     }
 
     private suspend fun importJsonConfiguration(jsonContent: String, profileName: String): ImportResult {
@@ -404,30 +401,17 @@ class ProfileImportHandler(private val context: Context) {
                     type = TypedProfile.Type.Local
                 }
 
-            val profile =
-                Profile(
-                    name = profileName.ifEmpty { "Imported Profile" },
-                    typed = typedProfile,
-                ).apply {
-                    userOrder = ProfileManager.nextOrder()
-                }
-
-            // Save the configuration file atomically
-            val fileID = ProfileManager.nextFileID()
-            val configDirectory = File(context.filesDir, "configs").also { it.mkdirs() }
-            val configFile = File(configDirectory, "$fileID.json")
-            configFile.writeTextAtomically(jsonContent)
-            typedProfile.path = configFile.path
-
-            try {
-                // Create profile in database and select it
-                ProfileManager.create(profile, andSelect = true)
-            } catch (e: Throwable) {
-                runCatching { configFile.delete() }
-                throw e
-            }
-
-            ImportResult.Success(profile)
+            val profile = Profile(
+                name = profileName.ifEmpty { "Imported Profile" },
+                typed = typedProfile,
+            )
+            val created = ProfileManager.createWithConfig(
+                profile = profile,
+                configContent = jsonContent,
+                configDirectory = File(context.filesDir, "configs"),
+                andSelect = true,
+            )
+            ImportResult.Success(created)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

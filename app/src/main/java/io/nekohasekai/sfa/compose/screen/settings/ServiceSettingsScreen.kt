@@ -7,6 +7,7 @@ import android.os.PowerManager
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -19,8 +20,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.ClickableText
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -28,8 +32,35 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.AdminPanelSettings
+import androidx.compose.material.icons.outlined.AltRoute
 import androidx.compose.material.icons.outlined.BatteryChargingFull
+import androidx.compose.material.icons.outlined.Block
+import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.Code
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.DeviceHub
+import androidx.compose.material.icons.outlined.Devices
+import androidx.compose.material.icons.outlined.Dns
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.FilterAlt
+import androidx.compose.material.icons.outlined.FilterList
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.Hub
+import androidx.compose.material.icons.outlined.Lan
+import androidx.compose.material.icons.outlined.Language
+import androidx.compose.material.icons.outlined.Layers
+import androidx.compose.material.icons.outlined.Loop
+import androidx.compose.material.icons.outlined.PowerSettingsNew
+import androidx.compose.material.icons.outlined.Route
+import androidx.compose.material.icons.outlined.Rule
+import androidx.compose.material.icons.outlined.SettingsEthernet
+import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.outlined.Speed
+import androidx.compose.material.icons.outlined.Straighten
+import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.VpnKey
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -63,9 +94,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -92,6 +127,7 @@ import io.nekohasekai.sfa.database.Settings
 import io.nekohasekai.sfa.ktx.clipboardText
 import io.nekohasekai.sfa.ktx.launchCustomTab
 import io.nekohasekai.sfa.override.EffectivePreviewResult
+import io.nekohasekai.sfa.override.NeighborMac
 import io.nekohasekai.sfa.override.RuntimeConfigHelper
 import io.nekohasekai.sfa.override.RuntimeTunInjector
 import io.nekohasekai.sfa.override.RuntimeTunParams
@@ -127,6 +163,7 @@ fun ServiceSettingsScreen(
     }
     var tunMtu by remember { mutableStateOf(Settings.tunMtu) }
     var tunIpv6 by remember { mutableStateOf(Settings.tunIpv6Enabled) }
+    var tunRootBlockIpv6 by remember { mutableStateOf(Settings.tunRootBlockIpv6) }
     var tunStrictRoute by remember { mutableStateOf(Settings.tunStrictRoute) }
     var tunBypassPrivate by remember { mutableStateOf(Settings.tunBypassPrivateNetwork) }
     var tunDnsMode by remember { mutableStateOf(Settings.tunDnsMode) }
@@ -156,10 +193,26 @@ fun ServiceSettingsScreen(
     }
     var tunSharedInterfaces by remember { mutableStateOf(Settings.tunSharedInterfaces.sorted().joinToString(", ")) }
     var tunExcludeInterfaces by remember { mutableStateOf(Settings.tunExcludeInterfaces.sorted().joinToString(", ")) }
+    var tunMacFilterMode by remember {
+        mutableStateOf(
+            when (val saved = Settings.tunMacFilterMode) {
+                RuntimeTunParams.MAC_FILTER_ALL,
+                RuntimeTunParams.MAC_FILTER_INCLUDE,
+                RuntimeTunParams.MAC_FILTER_EXCLUDE,
+                -> saved
+                else -> RuntimeTunParams.MAC_FILTER_ALL
+            },
+        )
+    }
+    var tunIncludeMacs by remember { mutableStateOf(Settings.tunIncludeMacAddresses.sorted().joinToString(", ")) }
+    var tunExcludeMacs by remember { mutableStateOf(Settings.tunExcludeMacAddresses.sorted().joinToString(", ")) }
+    var tunBypassPorts by remember { mutableStateOf(Settings.tunBypassPortsOrdered.joinToString(", ")) }
+    var tunLoopbackAddresses by remember { mutableStateOf(Settings.tunLoopbackAddressesOrdered.joinToString(", ")) }
     var tunBypassRuleSets by remember { mutableStateOf(Settings.tunBypassRuleSetTags.sorted().joinToString(", ")) }
     var tunRouteRuleSets by remember { mutableStateOf(Settings.tunRouteRuleSetTags.sorted().joinToString(", ")) }
     var rootBootScript by remember { mutableStateOf(Settings.rootBootScriptEnabled) }
     val isSyncingBootScript by RootDaemonController.isSyncingBootScript.collectAsState()
+    var advancedTunExpanded by remember { mutableStateOf(false) }
 
     var showStackDialog by remember { mutableStateOf(false) }
     var showMtuDialog by remember { mutableStateOf(false) }
@@ -170,8 +223,11 @@ fun ServiceSettingsScreen(
     var showDnsAddressesDialog by remember { mutableStateOf(false) }
     var showRouteExcludeDialog by remember { mutableStateOf(false) }
     var showRouteIncludeDialog by remember { mutableStateOf(false) }
+    var showBypassPortsDialog by remember { mutableStateOf(false) }
+    var showLoopbackAddressesDialog by remember { mutableStateOf(false) }
     var showRootPolicyDialog by remember { mutableStateOf(false) }
     var showInterfaceFilterDialog by remember { mutableStateOf(false) }
+    var showMacFilterDialog by remember { mutableStateOf(false) }
     var showBypassRuleSetsDialog by remember { mutableStateOf(false) }
     var showRouteRuleSetsDialog by remember { mutableStateOf(false) }
     var showEffectiveConfigDialog by remember { mutableStateOf(false) }
@@ -180,6 +236,7 @@ fun ServiceSettingsScreen(
     val previewRequestSeq = remember { AtomicLong(0L) }
 
     var detectedInterfaces by remember { mutableStateOf<List<String>>(emptyList()) }
+    var detectedNeighbors by remember { mutableStateOf<List<NeighborMac>>(emptyList()) }
     var detectedRuleSets by remember { mutableStateOf<List<String>>(emptyList()) }
     val isSwitchingMode by ServiceTransitions.isSwitchingMode.collectAsState()
 
@@ -226,6 +283,14 @@ fun ServiceSettingsScreen(
         if (showInterfaceFilterDialog) {
             detectedInterfaces = withContext(Dispatchers.IO) {
                 RuntimeConfigHelper.discoverNetworkInterfaces()
+            }
+        }
+    }
+
+    LaunchedEffect(showMacFilterDialog) {
+        if (showMacFilterDialog) {
+            detectedNeighbors = withContext(Dispatchers.IO) {
+                RuntimeConfigHelper.discoverNeighborMacAddresses()
             }
         }
     }
@@ -292,7 +357,8 @@ fun ServiceSettingsScreen(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    val message = e.message ?: appContext.getString(R.string.root_access_required)
+                    val message = DiagnosticRedaction.formatThrowable(e)
+                        .ifBlank { appContext.getString(R.string.root_access_required) }
                     withContext(Dispatchers.Main) {
                         Toast.makeText(appContext, message, Toast.LENGTH_LONG).show()
                     }
@@ -316,17 +382,17 @@ fun ServiceSettingsScreen(
                 }
                 // When leaving ROOT_TUN, remove the Magisk boot script so the next reboot does not
                 // force-launch RootTunService and overwrite the user's selected VPN mode.
-                var bootScriptRemoved = true
                 if (targetMode != ServiceMode.ROOT_TUN && Settings.rootBootScriptEnabled) {
                     val removeRes = RootDaemonController.syncBootScript(false)
                     if (removeRes.isSuccess) {
                         Settings.rootBootScriptEnabled = false
                     } else {
-                        bootScriptRemoved = false
-                        val errMsg = removeRes.exceptionOrNull()?.message ?: "Failed to remove boot script"
+                        val errMsg = removeRes.exceptionOrNull()?.let(DiagnosticRedaction::formatThrowable)
+                            ?.takeIf { it.isNotBlank() } ?: "Failed to remove boot script"
                         withContext(Dispatchers.Main) {
                             Toast.makeText(appContext, errMsg, Toast.LENGTH_LONG).show()
                         }
+                        return@launch
                     }
                 }
                 Settings.runMode = targetMode
@@ -336,7 +402,7 @@ fun ServiceSettingsScreen(
                 ServiceTransitions.endModeSwitch()
                 modeSwitchEnded = true
                 withContext(Dispatchers.Main) {
-                    if (targetMode != ServiceMode.ROOT_TUN && bootScriptRemoved) {
+                    if (targetMode != ServiceMode.ROOT_TUN) {
                         rootBootScript = false
                     }
                     runMode = targetMode
@@ -462,240 +528,76 @@ fun ServiceSettingsScreen(
         }
 
         // Run Mode Section
-        Spacer(modifier = Modifier.height(16.dp))
+        Spacer(modifier = Modifier.height(8.dp))
 
-        Text(
-            text = stringResource(R.string.run_mode),
-            style = MaterialTheme.typography.labelLarge,
-            color = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.padding(horizontal = 32.dp, vertical = 8.dp),
-        )
+        ServiceSectionHeader(stringResource(R.string.run_mode))
 
+        val modeSwitchEnabled = !isSwitchingMode && !isSyncingBootScript
         Card(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
         ) {
-            Column {
-                ListItem(
-                    headlineContent = { Text(stringResource(R.string.run_mode_vpn)) },
-                    supportingContent = { Text(stringResource(R.string.run_mode_vpn_desc)) },
-                    leadingContent = {
-                        RadioButton(
-                            selected = runMode == ServiceMode.VPN,
-                            onClick = null,
-                        )
-                    },
-                    modifier = Modifier.clickable(enabled = !isSwitchingMode && !isSyncingBootScript) { switchRunMode(ServiceMode.VPN) },
-                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+            Column(modifier = Modifier.selectableGroup()) {
+                val runModeOptions = listOf(
+                    Triple(ServiceMode.VPN, R.string.run_mode_vpn, R.string.run_mode_vpn_desc),
+                    Triple(ServiceMode.ROOT_TUN, R.string.run_mode_root_tun, R.string.run_mode_root_tun_desc),
+                    Triple(ServiceMode.NORMAL, R.string.run_mode_normal, R.string.run_mode_normal_desc),
                 )
-                ListItem(
-                    headlineContent = { Text(stringResource(R.string.run_mode_root_tun)) },
-                    supportingContent = { Text(stringResource(R.string.run_mode_root_tun_desc)) },
-                    leadingContent = {
-                        RadioButton(
-                            selected = runMode == ServiceMode.ROOT_TUN,
-                            onClick = null,
-                        )
-                    },
-                    modifier = Modifier.clickable(enabled = !isSwitchingMode && !isSyncingBootScript) { switchRunMode(ServiceMode.ROOT_TUN) },
-                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                )
-                ListItem(
-                    headlineContent = { Text(stringResource(R.string.run_mode_normal)) },
-                    supportingContent = { Text(stringResource(R.string.run_mode_normal_desc)) },
-                    leadingContent = {
-                        RadioButton(
-                            selected = runMode == ServiceMode.NORMAL,
-                            onClick = null,
-                        )
-                    },
-                    modifier = Modifier.clickable(enabled = !isSwitchingMode && !isSyncingBootScript) { switchRunMode(ServiceMode.NORMAL) },
-                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                )
-            }
-        }
-
-        // TUN & Network Section
-        Spacer(modifier = Modifier.height(16.dp))
-
-        Text(
-            text = stringResource(R.string.tun_and_network),
-            style = MaterialTheme.typography.labelLarge,
-            color = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.padding(horizontal = 32.dp, vertical = 8.dp),
-        )
-
-        Card(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-        ) {
-            Column {
-                if (runMode != ServiceMode.NORMAL) {
-                    ListItem(
-                        headlineContent = { Text(stringResource(R.string.tun_stack)) },
-                        supportingContent = {
-                            Text(
-                                when (tunStack) {
-                                    "go" -> stringResource(R.string.tun_stack_go)
-                                    "system" -> stringResource(R.string.tun_stack_system)
-                                    else -> stringResource(R.string.tun_stack_auto)
-                                },
-                            )
-                        },
-                        modifier = Modifier.clickable { showStackDialog = true },
-                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                    )
-                    ListItem(
-                        headlineContent = { Text(stringResource(R.string.tun_mtu)) },
-                        supportingContent = {
-                            Text(if (tunMtu > 0) tunMtu.toString() else stringResource(R.string.tun_mtu_auto))
-                        },
-                        modifier = Modifier.clickable { showMtuDialog = true },
-                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                    )
-                    ListItem(
-                        headlineContent = { Text(stringResource(R.string.tun_addresses)) },
-                        supportingContent = {
-                            Text(tunAddresses.ifBlank { stringResource(R.string.tuning_follow_profile) })
-                        },
-                        modifier = Modifier.clickable { showTunAddressesDialog = true },
-                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                    )
-                    ListItem(
-                        headlineContent = { Text(stringResource(R.string.tun_ipv6)) },
-                        supportingContent = { Text(stringResource(R.string.tun_ipv6_desc)) },
-                        trailingContent = {
-                            Switch(
-                                checked = tunIpv6,
-                                onCheckedChange = { checked ->
-                                    tunIpv6 = checked
-                                    ServiceTransitions.scope.launch {
-                                        Settings.tunIpv6Enabled = checked
-                                        withContext(Dispatchers.Main) { notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload) }
-                                    }
-                                },
-                            )
-                        },
-                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                    )
-                    ListItem(
-                        headlineContent = { Text(stringResource(R.string.tun_strict_route)) },
-                        supportingContent = { Text(stringResource(R.string.tun_strict_route_desc)) },
-                        trailingContent = {
-                            Switch(
-                                checked = tunStrictRoute,
-                                onCheckedChange = { checked ->
-                                    tunStrictRoute = checked
-                                    ServiceTransitions.scope.launch {
-                                        Settings.tunStrictRoute = checked
-                                        withContext(Dispatchers.Main) { notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload) }
-                                    }
-                                },
-                            )
-                        },
-                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                    )
-                    ListItem(
-                        headlineContent = { Text(stringResource(R.string.tun_bypass_private)) },
-                        supportingContent = { Text(stringResource(R.string.tun_bypass_private_desc)) },
-                        trailingContent = {
-                            Switch(
-                                checked = tunBypassPrivate,
-                                onCheckedChange = { checked ->
-                                    tunBypassPrivate = checked
-                                    ServiceTransitions.scope.launch {
-                                        Settings.tunBypassPrivateNetwork = checked
-                                        withContext(Dispatchers.Main) { notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload) }
-                                    }
-                                },
-                            )
-                        },
-                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                    )
-                    ListItem(
-                        headlineContent = { Text(stringResource(R.string.tun_dns_mode)) },
-                        supportingContent = {
-                            Text(
-                                when (tunDnsMode) {
-                                    "hijack" -> stringResource(R.string.tun_dns_mode_hijack)
-                                    "native" -> stringResource(R.string.tun_dns_mode_native)
-                                    "disabled" -> stringResource(R.string.tun_dns_mode_disabled)
-                                    else -> stringResource(R.string.tuning_follow_profile)
-                                },
-                            )
-                        },
-                        modifier = Modifier.clickable { showDnsModeDialog = true },
-                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                    )
-                    if (tunDnsMode != "disabled") {
-                        ListItem(
-                            headlineContent = { Text(stringResource(R.string.tun_dns_addresses)) },
-                            supportingContent = {
-                                Text(tunDnsAddresses.ifBlank { stringResource(R.string.tuning_follow_profile) })
-                            },
-                            modifier = Modifier.clickable { showDnsAddressesDialog = true },
-                            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                        )
+                runModeOptions.forEachIndexed { index, (mode, titleRes, descRes) ->
+                    val shape = cardRowShape(isFirst = index == 0, isLast = index == runModeOptions.lastIndex)
+                    val headlineColor = if (modeSwitchEnabled) {
+                        Color.Unspecified
+                    } else {
+                        MaterialTheme.colorScheme.onSurface.copy(alpha = DISABLED_ALPHA)
+                    }
+                    val supportingColor = if (modeSwitchEnabled) {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = DISABLED_ALPHA)
                     }
                     ListItem(
-                        headlineContent = { Text(stringResource(R.string.tun_route_exclude_addresses)) },
-                        supportingContent = {
-                            Text(tunRouteExcludeAddresses.ifBlank { stringResource(R.string.tun_not_set) })
+                        headlineContent = {
+                            Text(
+                                text = stringResource(titleRes),
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = headlineColor,
+                            )
                         },
-                        modifier = Modifier.clickable { showRouteExcludeDialog = true },
-                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                    )
-                    ListItem(
-                        headlineContent = { Text(stringResource(R.string.tun_route_addresses)) },
                         supportingContent = {
-                            Text(tunRouteAddresses.ifBlank { stringResource(R.string.tuning_follow_profile) })
+                            Text(
+                                text = stringResource(descRes),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = supportingColor,
+                            )
                         },
-                        modifier = Modifier.clickable { showRouteIncludeDialog = true },
+                        leadingContent = {
+                            RadioButton(
+                                selected = runMode == mode,
+                                onClick = null,
+                                enabled = modeSwitchEnabled,
+                            )
+                        },
+                        modifier = Modifier
+                            .clip(shape)
+                            .selectable(
+                                selected = runMode == mode,
+                                enabled = modeSwitchEnabled,
+                                role = Role.RadioButton,
+                                onClick = { switchRunMode(mode) },
+                            ),
                         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                     )
                 }
-                ListItem(
-                    headlineContent = { Text(stringResource(R.string.core_log_level)) },
-                    supportingContent = {
-                        Text(
-                            when (coreLogLevel) {
-                                "disabled" -> stringResource(R.string.tuning_disabled)
-                                "trace", "debug", "info", "warn", "error" -> coreLogLevel
-                                else -> stringResource(R.string.tuning_follow_profile)
-                            },
-                        )
-                    },
-                    modifier = Modifier.clickable { showLogLevelDialog = true },
-                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                )
-                ListItem(
-                    headlineContent = { Text(stringResource(R.string.network_tuning)) },
-                    supportingContent = { Text(stringResource(R.string.network_tuning_desc)) },
-                    trailingContent = {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
-                            contentDescription = null,
-                        )
-                    },
-                    modifier = Modifier.clickable { navController.navigate("settings/network_tuning") },
-                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                )
             }
         }
 
-        if (runMode == ServiceMode.ROOT_TUN) {
+        // TUN & Protection Section (VPN and Root TUN modes)
+        if (runMode != ServiceMode.NORMAL) {
             Spacer(modifier = Modifier.height(16.dp))
 
-            Text(
-                text = stringResource(R.string.root_tun_advanced),
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.padding(horizontal = 32.dp, vertical = 8.dp),
-            )
+            ServiceSectionHeader(stringResource(R.string.tun_and_network))
 
             Card(
                 modifier = Modifier
@@ -704,46 +606,367 @@ fun ServiceSettingsScreen(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
             ) {
                 Column {
-                    ListItem(
-                        headlineContent = { Text(stringResource(R.string.tun_auto_redirect)) },
-                        supportingContent = { Text(stringResource(R.string.tun_auto_redirect_desc)) },
-                        trailingContent = {
-                            Switch(
-                                checked = tunAutoRedirect,
-                                onCheckedChange = { checked ->
-                                    tunAutoRedirect = checked
-                                    ServiceTransitions.scope.launch {
-                                        Settings.tunAutoRedirect = checked
-                                        withContext(Dispatchers.Main) { notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload) }
-                                    }
-                                },
-                            )
+                    ServiceSwitchRow(
+                        title = stringResource(R.string.tun_ipv6),
+                        subtitle = stringResource(R.string.tun_ipv6_desc),
+                        icon = Icons.Outlined.Language,
+                        checked = tunIpv6,
+                        shape = cardRowShape(isFirst = true, isLast = false),
+                        onCheckedChange = { checked ->
+                            tunIpv6 = checked
+                            ServiceTransitions.scope.launch {
+                                Settings.tunIpv6Enabled = checked
+                                withContext(Dispatchers.Main) { notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload) }
+                            }
                         },
-                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                     )
-                    ListItem(
-                        headlineContent = { Text(stringResource(R.string.tun_root_bypass_direct)) },
-                        supportingContent = { Text(stringResource(R.string.tun_root_bypass_direct_desc)) },
-                        trailingContent = {
-                            Switch(
-                                checked = tunRootBypassDirect,
-                                enabled = tunAutoRedirect,
-                                onCheckedChange = { checked ->
-                                    tunRootBypassDirect = checked
-                                    ServiceTransitions.scope.launch {
-                                        Settings.tunRootBypassDirect = checked
-                                        withContext(Dispatchers.Main) { notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload) }
-                                    }
-                                },
-                            )
+                    AnimatedVisibility(visible = runMode == ServiceMode.ROOT_TUN && !tunIpv6) {
+                        ServiceSwitchRow(
+                            title = stringResource(R.string.tun_root_block_ipv6),
+                            subtitle = stringResource(R.string.tun_root_block_ipv6_desc),
+                            icon = Icons.Outlined.Block,
+                            checked = tunRootBlockIpv6,
+                            onCheckedChange = { checked ->
+                                tunRootBlockIpv6 = checked
+                                ServiceTransitions.scope.launch {
+                                    Settings.tunRootBlockIpv6 = checked
+                                    withContext(Dispatchers.Main) { notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload) }
+                                }
+                            },
+                        )
+                    }
+                    ServiceSwitchRow(
+                        title = stringResource(R.string.tun_strict_route),
+                        subtitle = stringResource(R.string.tun_strict_route_desc),
+                        icon = Icons.Outlined.Shield,
+                        checked = tunStrictRoute,
+                        onCheckedChange = { checked ->
+                            tunStrictRoute = checked
+                            ServiceTransitions.scope.launch {
+                                Settings.tunStrictRoute = checked
+                                withContext(Dispatchers.Main) { notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload) }
+                            }
                         },
-                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                     )
-                    ListItem(
-                        headlineContent = { Text(stringResource(R.string.tun_multi_queue)) },
-                        supportingContent = { Text(stringResource(R.string.tun_multi_queue_desc)) },
-                        trailingContent = {
-                            Switch(
+                    ServiceSwitchRow(
+                        title = stringResource(R.string.tun_bypass_private),
+                        subtitle = stringResource(R.string.tun_bypass_private_desc),
+                        icon = Icons.Outlined.Home,
+                        checked = tunBypassPrivate,
+                        shape = cardRowShape(isFirst = false, isLast = true),
+                        onCheckedChange = { checked ->
+                            tunBypassPrivate = checked
+                            ServiceTransitions.scope.launch {
+                                Settings.tunBypassPrivateNetwork = checked
+                                withContext(Dispatchers.Main) { notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload) }
+                            }
+                        },
+                    )
+                }
+            }
+        }
+
+        // Root TUN Section
+        if (runMode == ServiceMode.ROOT_TUN) {
+            Spacer(modifier = Modifier.height(16.dp))
+
+            ServiceSectionHeader(stringResource(R.string.root_tun_advanced))
+
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+            ) {
+                Column {
+                    ServiceSwitchRow(
+                        title = stringResource(R.string.tun_auto_redirect),
+                        subtitle = stringResource(R.string.tun_auto_redirect_desc),
+                        icon = Icons.Outlined.AltRoute,
+                        checked = tunAutoRedirect,
+                        shape = cardRowShape(isFirst = true, isLast = false),
+                        onCheckedChange = { checked ->
+                            tunAutoRedirect = checked
+                            ServiceTransitions.scope.launch {
+                                Settings.tunAutoRedirect = checked
+                                withContext(Dispatchers.Main) { notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload) }
+                            }
+                        },
+                    )
+                    ServiceSwitchRow(
+                        title = stringResource(R.string.tun_root_bypass_direct),
+                        subtitle = stringResource(R.string.tun_root_bypass_direct_desc),
+                        icon = Icons.Outlined.Bolt,
+                        checked = tunRootBypassDirect,
+                        enabled = tunAutoRedirect,
+                        onCheckedChange = { checked ->
+                            tunRootBypassDirect = checked
+                            ServiceTransitions.scope.launch {
+                                Settings.tunRootBypassDirect = checked
+                                withContext(Dispatchers.Main) { notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload) }
+                            }
+                        },
+                    )
+                    ServiceSwitchRow(
+                        title = stringResource(R.string.tun_root_local_proxy),
+                        subtitle = stringResource(R.string.tun_root_local_proxy_desc),
+                        icon = Icons.Outlined.Lan,
+                        checked = tunRootLocalProxy,
+                        onCheckedChange = { checked ->
+                            tunRootLocalProxy = checked
+                            ServiceTransitions.scope.launch {
+                                Settings.tunRootLocalProxy = checked
+                                withContext(Dispatchers.Main) { notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload) }
+                            }
+                        },
+                    )
+                    ServiceSwitchRow(
+                        title = stringResource(R.string.tun_override_android_vpn),
+                        subtitle = stringResource(R.string.tun_override_android_vpn_desc),
+                        icon = Icons.Outlined.VpnKey,
+                        checked = tunOverrideVpn,
+                        onCheckedChange = { checked ->
+                            tunOverrideVpn = checked
+                            ServiceTransitions.scope.launch {
+                                Settings.tunOverrideAndroidVpn = checked
+                                withContext(Dispatchers.Main) { notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload) }
+                            }
+                        },
+                    )
+                    ServiceSwitchRow(
+                        title = stringResource(R.string.root_boot_script),
+                        subtitle = stringResource(R.string.root_boot_script_desc),
+                        icon = Icons.Outlined.PowerSettingsNew,
+                        checked = rootBootScript,
+                        enabled = !isSyncingBootScript && !isSwitchingMode,
+                        shape = cardRowShape(isFirst = false, isLast = true),
+                        onCheckedChange = { checked ->
+                            if (isSyncingBootScript || isSwitchingMode) return@ServiceSwitchRow
+                            val appContext = context.applicationContext
+                            // Run on ServiceTransitions.scope so backing out mid-su never leaves
+                            // the Magisk boot script out-of-sync with Settings.rootBootScriptEnabled.
+                            ServiceTransitions.scope.launch {
+                                val res = RootDaemonController.syncBootScript(checked)
+                                if (res.isSuccess) {
+                                    if (checked && Settings.runMode != ServiceMode.ROOT_TUN) {
+                                        // Mode changed away from ROOT_TUN while sync was in flight; clean up.
+                                        RootDaemonController.syncBootScript(false)
+                                        Settings.rootBootScriptEnabled = false
+                                        withContext(Dispatchers.Main) { rootBootScript = false }
+                                    } else {
+                                        Settings.rootBootScriptEnabled = checked
+                                        withContext(Dispatchers.Main) {
+                                            rootBootScript = checked
+                                        }
+                                    }
+                                } else {
+                                    val errText = res.exceptionOrNull()
+                                        ?.let { DiagnosticRedaction.formatThrowable(it) }
+                                        ?: "Failed"
+                                    withContext(Dispatchers.Main) {
+                                        Toast.makeText(
+                                            appContext,
+                                            errText,
+                                            Toast.LENGTH_LONG,
+                                        ).show()
+                                    }
+                                }
+                            }
+                        },
+                    )
+                }
+            }
+        }
+
+        // Logging & Tuning Section (available across all run modes)
+        Spacer(modifier = Modifier.height(16.dp))
+
+        ServiceSectionHeader(stringResource(R.string.service_section_logging_tuning))
+
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        ) {
+            Column {
+                ServiceOptionRow(
+                    title = stringResource(R.string.core_log_level),
+                    subtitle = when (coreLogLevel) {
+                        "disabled" -> stringResource(R.string.tuning_disabled)
+                        "trace", "debug", "info", "warn", "error" -> coreLogLevel
+                        else -> stringResource(R.string.tuning_follow_profile)
+                    },
+                    icon = Icons.Outlined.Description,
+                    shape = cardRowShape(isFirst = true, isLast = false),
+                    onClick = { showLogLevelDialog = true },
+                )
+                ServiceOptionRow(
+                    title = stringResource(R.string.network_tuning),
+                    subtitle = stringResource(R.string.network_tuning_desc),
+                    icon = Icons.Outlined.Tune,
+                    trailingContent = {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    },
+                    shape = cardRowShape(isFirst = false, isLast = true),
+                    onClick = { navController.navigate("settings/network_tuning") },
+                )
+            }
+        }
+
+        // Advanced TUN Parameters Section (Collapsible; VPN and Root TUN modes)
+        if (runMode != ServiceMode.NORMAL) {
+            val isRootTun = runMode == ServiceMode.ROOT_TUN
+            val advancedModifiedCount = remember(
+                isRootTun,
+                tunAutoRedirect,
+                tunStack,
+                tunMtu,
+                tunAddresses,
+                tunDnsMode,
+                tunDnsAddresses,
+                tunRouteExcludeAddresses,
+                tunRouteAddresses,
+                tunBypassPorts,
+                tunMultiQueue,
+                tunInterfaceName,
+                tunRootProcessPolicy,
+                tunInterfaceFilterMode,
+                tunMacFilterMode,
+                tunLoopbackAddresses,
+                tunBypassRuleSets,
+                tunRouteRuleSets,
+            ) {
+                var count = 0
+                if (tunStack.isNotEmpty()) count++
+                if (tunMtu > 0) count++
+                if (tunAddresses.isNotBlank()) count++
+                if (tunDnsMode.isNotEmpty()) count++
+                if (tunDnsMode != "disabled" && tunDnsAddresses.isNotBlank()) count++
+                if (tunRouteExcludeAddresses.isNotBlank()) count++
+                if (tunRouteAddresses.isNotBlank()) count++
+                if (tunBypassPorts.isNotBlank()) count++
+                if (isRootTun) {
+                    if (tunMultiQueue && tunStack != "system") count++
+                    if (tunInterfaceName.isNotBlank()) count++
+                    if (tunRootProcessPolicy != RuntimeTunParams.ROOT_POLICY_INCLUDE) count++
+                    if (tunInterfaceFilterMode != RuntimeTunParams.IFACE_FILTER_ALL) count++
+                    if (tunAutoRedirect && tunMacFilterMode != RuntimeTunParams.MAC_FILTER_ALL) count++
+                    if (tunAutoRedirect && tunLoopbackAddresses.isNotBlank()) count++
+                    if (tunBypassRuleSets.isNotBlank()) count++
+                    if (tunRouteRuleSets.isNotBlank()) count++
+                }
+                count
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { advancedTunExpanded = !advancedTunExpanded }
+                    .padding(horizontal = 32.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = stringResource(R.string.service_section_advanced_tun),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.weight(1f),
+                )
+                if (advancedModifiedCount > 0) {
+                    Text(
+                        text = stringResource(R.string.service_advanced_tun_modified, advancedModifiedCount),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                }
+                Icon(
+                    imageVector = if (advancedTunExpanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+            }
+
+            AnimatedVisibility(visible = advancedTunExpanded) {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                ) {
+                    Column {
+                        ServiceOptionRow(
+                            title = stringResource(R.string.tun_stack),
+                            subtitle = when (tunStack) {
+                                "go" -> stringResource(R.string.tun_stack_go)
+                                "system" -> stringResource(R.string.tun_stack_system)
+                                else -> stringResource(R.string.tun_stack_auto)
+                            },
+                            icon = Icons.Outlined.Layers,
+                            shape = cardRowShape(isFirst = true, isLast = false),
+                            onClick = { showStackDialog = true },
+                        )
+                        ServiceOptionRow(
+                            title = stringResource(R.string.tun_mtu),
+                            subtitle = if (tunMtu > 0) tunMtu.toString() else stringResource(R.string.tun_mtu_auto),
+                            icon = Icons.Outlined.Straighten,
+                            onClick = { showMtuDialog = true },
+                        )
+                        ServiceOptionRow(
+                            title = stringResource(R.string.tun_addresses),
+                            subtitle = tunAddresses.ifBlank { stringResource(R.string.tuning_follow_profile) },
+                            icon = Icons.Outlined.Hub,
+                            onClick = { showTunAddressesDialog = true },
+                        )
+                        ServiceOptionRow(
+                            title = stringResource(R.string.tun_dns_mode),
+                            subtitle = when (tunDnsMode) {
+                                "hijack" -> stringResource(R.string.tun_dns_mode_hijack)
+                                "native" -> stringResource(R.string.tun_dns_mode_native)
+                                "disabled" -> stringResource(R.string.tun_dns_mode_disabled)
+                                else -> stringResource(R.string.tuning_follow_profile)
+                            },
+                            icon = Icons.Outlined.Dns,
+                            onClick = { showDnsModeDialog = true },
+                        )
+                        AnimatedVisibility(visible = tunDnsMode != "disabled") {
+                            ServiceOptionRow(
+                                title = stringResource(R.string.tun_dns_addresses),
+                                subtitle = tunDnsAddresses.ifBlank { stringResource(R.string.tuning_follow_profile) },
+                                icon = Icons.Outlined.Dns,
+                                onClick = { showDnsAddressesDialog = true },
+                            )
+                        }
+                        ServiceOptionRow(
+                            title = stringResource(R.string.tun_route_exclude_addresses),
+                            subtitle = tunRouteExcludeAddresses.ifBlank { stringResource(R.string.tun_not_set) },
+                            icon = Icons.Outlined.FilterAlt,
+                            onClick = { showRouteExcludeDialog = true },
+                        )
+                        ServiceOptionRow(
+                            title = stringResource(R.string.tun_route_addresses),
+                            subtitle = tunRouteAddresses.ifBlank { stringResource(R.string.tuning_follow_profile) },
+                            icon = Icons.Outlined.Route,
+                            onClick = { showRouteIncludeDialog = true },
+                        )
+                        ServiceOptionRow(
+                            title = stringResource(R.string.tun_bypass_ports),
+                            subtitle = tunBypassPorts.ifBlank { stringResource(R.string.tun_not_set) },
+                            icon = Icons.Outlined.FilterList,
+                            shape = cardRowShape(isFirst = false, isLast = !isRootTun),
+                            onClick = { showBypassPortsDialog = true },
+                        )
+                        if (isRootTun) {
+                            ServiceSwitchRow(
+                                title = stringResource(R.string.tun_multi_queue),
+                                subtitle = stringResource(R.string.tun_multi_queue_desc),
+                                icon = Icons.Outlined.Speed,
                                 checked = tunMultiQueue && tunStack != "system",
                                 enabled = tunStack != "system",
                                 onCheckedChange = { checked ->
@@ -754,72 +977,29 @@ fun ServiceSettingsScreen(
                                     }
                                 },
                             )
-                        },
-                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                    )
-                    ListItem(
-                        headlineContent = { Text(stringResource(R.string.tun_override_android_vpn)) },
-                        supportingContent = { Text(stringResource(R.string.tun_override_android_vpn_desc)) },
-                        trailingContent = {
-                            Switch(
-                                checked = tunOverrideVpn,
-                                onCheckedChange = { checked ->
-                                    tunOverrideVpn = checked
-                                    ServiceTransitions.scope.launch {
-                                        Settings.tunOverrideAndroidVpn = checked
-                                        withContext(Dispatchers.Main) { notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload) }
-                                    }
-                                },
+                            ServiceOptionRow(
+                                title = stringResource(R.string.tun_interface_name),
+                                subtitle = tunInterfaceName.ifBlank { stringResource(R.string.tun_interface_name_auto) },
+                                icon = Icons.Outlined.SettingsEthernet,
+                                onClick = { showTunInterfaceNameDialog = true },
                             )
-                        },
-                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                    )
-                    ListItem(
-                        headlineContent = { Text(stringResource(R.string.tun_root_local_proxy)) },
-                        supportingContent = { Text(stringResource(R.string.tun_root_local_proxy_desc)) },
-                        trailingContent = {
-                            Switch(
-                                checked = tunRootLocalProxy,
-                                onCheckedChange = { checked ->
-                                    tunRootLocalProxy = checked
-                                    ServiceTransitions.scope.launch {
-                                        Settings.tunRootLocalProxy = checked
-                                        withContext(Dispatchers.Main) { notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload) }
-                                    }
-                                },
-                            )
-                        },
-                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                    )
-                    ListItem(
-                        headlineContent = { Text(stringResource(R.string.tun_interface_name)) },
-                        supportingContent = {
-                            Text(tunInterfaceName.ifBlank { stringResource(R.string.tun_interface_name_auto) })
-                        },
-                        modifier = Modifier.clickable { showTunInterfaceNameDialog = true },
-                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                    )
-                    ListItem(
-                        headlineContent = { Text(stringResource(R.string.tun_root_process_policy)) },
-                        supportingContent = {
-                            Text(
-                                when (tunRootProcessPolicy) {
+                            ServiceOptionRow(
+                                title = stringResource(R.string.tun_root_process_policy),
+                                subtitle = when (tunRootProcessPolicy) {
                                     RuntimeTunParams.ROOT_POLICY_DEFAULT -> stringResource(R.string.tun_root_policy_default)
                                     RuntimeTunParams.ROOT_POLICY_EXCLUDE -> stringResource(R.string.tun_root_policy_exclude)
                                     else -> stringResource(R.string.tun_root_policy_include)
                                 },
+                                icon = Icons.Outlined.AdminPanelSettings,
+                                onClick = { showRootPolicyDialog = true },
                             )
-                        },
-                        modifier = Modifier.clickable { showRootPolicyDialog = true },
-                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                    )
-                    ListItem(
-                        headlineContent = { Text(stringResource(R.string.tun_interface_filter)) },
-                        supportingContent = {
-                            val summary = when (tunInterfaceFilterMode) {
+                            val interfaceFilterSummary = when (tunInterfaceFilterMode) {
                                 RuntimeTunParams.IFACE_FILTER_INCLUDE -> {
-                                    val prefix = stringResource(R.string.tun_interface_filter_include_short)
-                                    if (tunSharedInterfaces.isBlank()) prefix else "$prefix: $tunSharedInterfaces"
+                                    if (tunSharedInterfaces.isBlank()) {
+                                        stringResource(R.string.tun_interface_filter_local_only_short)
+                                    } else {
+                                        "${stringResource(R.string.tun_interface_filter_include_short)}: $tunSharedInterfaces"
+                                    }
                                 }
                                 RuntimeTunParams.IFACE_FILTER_EXCLUDE -> {
                                     val prefix = stringResource(R.string.tun_interface_filter_exclude_short)
@@ -827,71 +1007,53 @@ fun ServiceSettingsScreen(
                                 }
                                 else -> stringResource(R.string.tun_interface_filter_all)
                             }
-                            Text(summary)
-                        },
-                        modifier = Modifier.clickable { showInterfaceFilterDialog = true },
-                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                    )
-                    ListItem(
-                        headlineContent = { Text(stringResource(R.string.tun_bypass_rule_sets)) },
-                        supportingContent = {
-                            Text(tunBypassRuleSets.ifBlank { stringResource(R.string.tun_not_set) })
-                        },
-                        modifier = Modifier.clickable { showBypassRuleSetsDialog = true },
-                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                    )
-                    ListItem(
-                        headlineContent = { Text(stringResource(R.string.tun_route_rule_sets)) },
-                        supportingContent = {
-                            Text(tunRouteRuleSets.ifBlank { stringResource(R.string.tun_not_set) })
-                        },
-                        modifier = Modifier.clickable { showRouteRuleSetsDialog = true },
-                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                    )
-                    ListItem(
-                        headlineContent = { Text(stringResource(R.string.root_boot_script)) },
-                        supportingContent = { Text(stringResource(R.string.root_boot_script_desc)) },
-                        trailingContent = {
-                            Switch(
-                                checked = rootBootScript,
-                                enabled = !isSyncingBootScript && !isSwitchingMode,
-                                onCheckedChange = { checked ->
-                                    if (isSyncingBootScript || isSwitchingMode) return@Switch
-                                    val appContext = context.applicationContext
-                                    // Run on ServiceTransitions.scope so backing out mid-su never leaves
-                                    // the Magisk boot script out-of-sync with Settings.rootBootScriptEnabled.
-                                    ServiceTransitions.scope.launch {
-                                        val res = RootDaemonController.syncBootScript(checked)
-                                        if (res.isSuccess) {
-                                            if (checked && Settings.runMode != ServiceMode.ROOT_TUN) {
-                                                // Mode changed away from ROOT_TUN while sync was in flight; clean up.
-                                                RootDaemonController.syncBootScript(false)
-                                                Settings.rootBootScriptEnabled = false
-                                                withContext(Dispatchers.Main) { rootBootScript = false }
-                                            } else {
-                                                Settings.rootBootScriptEnabled = checked
-                                                withContext(Dispatchers.Main) {
-                                                    rootBootScript = checked
-                                                }
-                                            }
-                                        } else {
-                                            val errText = res.exceptionOrNull()
-                                                ?.let { DiagnosticRedaction.formatThrowable(it) }
-                                                ?: "Failed"
-                                            withContext(Dispatchers.Main) {
-                                                Toast.makeText(
-                                                    appContext,
-                                                    errText,
-                                                    Toast.LENGTH_LONG,
-                                                ).show()
-                                            }
-                                        }
-                                    }
-                                },
+                            ServiceOptionRow(
+                                title = stringResource(R.string.tun_interface_filter),
+                                subtitle = interfaceFilterSummary,
+                                icon = Icons.Outlined.DeviceHub,
+                                onClick = { showInterfaceFilterDialog = true },
                             )
-                        },
-                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                    )
+                            val macFilterSummary = when {
+                                !tunAutoRedirect -> stringResource(R.string.tun_mac_filter_requires_auto_redirect)
+                                tunMacFilterMode == RuntimeTunParams.MAC_FILTER_INCLUDE && tunIncludeMacs.isNotBlank() ->
+                                    "${stringResource(R.string.tun_mac_filter_include_short)}: $tunIncludeMacs"
+                                tunMacFilterMode == RuntimeTunParams.MAC_FILTER_EXCLUDE && tunExcludeMacs.isNotBlank() ->
+                                    "${stringResource(R.string.tun_mac_filter_exclude_short)}: $tunExcludeMacs"
+                                else -> stringResource(R.string.tun_mac_filter_all)
+                            }
+                            ServiceOptionRow(
+                                title = stringResource(R.string.tun_mac_filter),
+                                subtitle = macFilterSummary,
+                                icon = Icons.Outlined.Devices,
+                                enabled = tunAutoRedirect,
+                                onClick = { showMacFilterDialog = true },
+                            )
+                            ServiceOptionRow(
+                                title = stringResource(R.string.tun_loopback_addresses),
+                                subtitle = if (!tunAutoRedirect) {
+                                    stringResource(R.string.tun_mac_filter_requires_auto_redirect)
+                                } else {
+                                    tunLoopbackAddresses.ifBlank { stringResource(R.string.tun_not_set) }
+                                },
+                                icon = Icons.Outlined.Loop,
+                                enabled = tunAutoRedirect,
+                                onClick = { showLoopbackAddressesDialog = true },
+                            )
+                            ServiceOptionRow(
+                                title = stringResource(R.string.tun_bypass_rule_sets),
+                                subtitle = tunBypassRuleSets.ifBlank { stringResource(R.string.tun_not_set) },
+                                icon = Icons.Outlined.Rule,
+                                onClick = { showBypassRuleSetsDialog = true },
+                            )
+                            ServiceOptionRow(
+                                title = stringResource(R.string.tun_route_rule_sets),
+                                subtitle = tunRouteRuleSets.ifBlank { stringResource(R.string.tun_not_set) },
+                                icon = Icons.Outlined.Rule,
+                                shape = cardRowShape(isFirst = false, isLast = true),
+                                onClick = { showRouteRuleSetsDialog = true },
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -994,35 +1156,19 @@ fun ServiceSettingsScreen(
             "go" to stringResource(R.string.tun_stack_go),
             "system" to stringResource(R.string.tun_stack_system),
         )
-        AlertDialog(
-            onDismissRequest = { showStackDialog = false },
-            title = { Text(stringResource(R.string.tun_stack)) },
-            text = {
-                Column {
-                    options.forEach { (value, label) ->
-                        ListItem(
-                            headlineContent = { Text(label) },
-                            leadingContent = {
-                                RadioButton(selected = tunStack == value, onClick = null)
-                            },
-                            modifier = Modifier.clickable {
-                                tunStack = value
-                                showStackDialog = false
-                                ServiceTransitions.scope.launch {
-                                    Settings.tunStack = value
-                                    withContext(Dispatchers.Main) { notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload) }
-                                }
-                            },
-                            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                        )
-                    }
+        ServiceRadioChoiceDialog(
+            title = stringResource(R.string.tun_stack),
+            options = options,
+            selectedValue = tunStack,
+            onSelect = { value ->
+                tunStack = value
+                showStackDialog = false
+                ServiceTransitions.scope.launch {
+                    Settings.tunStack = value
+                    withContext(Dispatchers.Main) { notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload) }
                 }
             },
-            confirmButton = {
-                TextButton(onClick = { showStackDialog = false }) {
-                    Text(stringResource(R.string.cancel))
-                }
-            },
+            onDismiss = { showStackDialog = false },
         )
     }
 
@@ -1034,30 +1180,24 @@ fun ServiceSettingsScreen(
             onDismissRequest = { showMtuDialog = false },
             title = { Text(stringResource(R.string.tun_mtu)) },
             text = {
-                Column {
+                Column(modifier = Modifier.selectableGroup()) {
                     presets.forEach { preset ->
                         val label = if (preset == 0) stringResource(R.string.tun_mtu_auto) else preset.toString()
-                        ListItem(
-                            headlineContent = { Text(label) },
-                            leadingContent = {
-                                RadioButton(selected = selectedPreset == preset, onClick = null)
-                            },
-                            modifier = Modifier.clickable {
+                        DialogRadioRow(
+                            label = label,
+                            selected = selectedPreset == preset,
+                            onClick = {
                                 selectedPreset = preset
                                 if (preset > 0) {
                                     mtuInput = preset.toString()
                                 }
                             },
-                            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                         )
                     }
-                    ListItem(
-                        headlineContent = { Text(stringResource(R.string.tun_mtu_custom)) },
-                        leadingContent = {
-                            RadioButton(selected = selectedPreset == -1, onClick = null)
-                        },
-                        modifier = Modifier.clickable { selectedPreset = -1 },
-                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    DialogRadioRow(
+                        label = stringResource(R.string.tun_mtu_custom),
+                        selected = selectedPreset == -1,
+                        onClick = { selectedPreset = -1 },
                     )
                     if (selectedPreset == -1) {
                         Spacer(modifier = Modifier.height(8.dp))
@@ -1113,33 +1253,19 @@ fun ServiceSettingsScreen(
             "error" to "error",
             "disabled" to stringResource(R.string.tuning_disabled),
         )
-        AlertDialog(
-            onDismissRequest = { showLogLevelDialog = false },
-            title = { Text(stringResource(R.string.core_log_level)) },
-            text = {
-                Column {
-                    options.forEach { (value, label) ->
-                        ListItem(
-                            headlineContent = { Text(label) },
-                            leadingContent = { RadioButton(selected = coreLogLevel == value, onClick = null) },
-                            modifier = Modifier.clickable {
-                                coreLogLevel = value
-                                showLogLevelDialog = false
-                                ServiceTransitions.scope.launch {
-                                    Settings.coreLogLevel = value
-                                    withContext(Dispatchers.Main) { notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload) }
-                                }
-                            },
-                            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                        )
-                    }
+        ServiceRadioChoiceDialog(
+            title = stringResource(R.string.core_log_level),
+            options = options,
+            selectedValue = coreLogLevel,
+            onSelect = { value ->
+                coreLogLevel = value
+                showLogLevelDialog = false
+                ServiceTransitions.scope.launch {
+                    Settings.coreLogLevel = value
+                    withContext(Dispatchers.Main) { notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload) }
                 }
             },
-            confirmButton = {
-                TextButton(onClick = { showLogLevelDialog = false }) {
-                    Text(stringResource(R.string.cancel))
-                }
-            },
+            onDismiss = { showLogLevelDialog = false },
         )
     }
 
@@ -1238,33 +1364,19 @@ fun ServiceSettingsScreen(
             "native" to stringResource(R.string.tun_dns_mode_native),
             "disabled" to stringResource(R.string.tun_dns_mode_disabled),
         )
-        AlertDialog(
-            onDismissRequest = { showDnsModeDialog = false },
-            title = { Text(stringResource(R.string.tun_dns_mode)) },
-            text = {
-                Column {
-                    options.forEach { (value, label) ->
-                        ListItem(
-                            headlineContent = { Text(label) },
-                            leadingContent = { RadioButton(selected = tunDnsMode == value, onClick = null) },
-                            modifier = Modifier.clickable {
-                                tunDnsMode = value
-                                showDnsModeDialog = false
-                                ServiceTransitions.scope.launch {
-                                    Settings.tunDnsMode = value
-                                    withContext(Dispatchers.Main) { notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload) }
-                                }
-                            },
-                            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                        )
-                    }
+        ServiceRadioChoiceDialog(
+            title = stringResource(R.string.tun_dns_mode),
+            options = options,
+            selectedValue = tunDnsMode,
+            onSelect = { value ->
+                tunDnsMode = value
+                showDnsModeDialog = false
+                ServiceTransitions.scope.launch {
+                    Settings.tunDnsMode = value
+                    withContext(Dispatchers.Main) { notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload) }
                 }
             },
-            confirmButton = {
-                TextButton(onClick = { showDnsModeDialog = false }) {
-                    Text(stringResource(R.string.cancel))
-                }
-            },
+            onDismiss = { showDnsModeDialog = false },
         )
     }
 
@@ -1415,30 +1527,111 @@ fun ServiceSettingsScreen(
             RuntimeTunParams.ROOT_POLICY_DEFAULT to stringResource(R.string.tun_root_policy_default),
             RuntimeTunParams.ROOT_POLICY_EXCLUDE to stringResource(R.string.tun_root_policy_exclude),
         )
-        AlertDialog(
-            onDismissRequest = { showRootPolicyDialog = false },
-            title = { Text(stringResource(R.string.tun_root_process_policy)) },
-            text = {
-                Column {
-                    options.forEach { (value, label) ->
-                        ListItem(
-                            headlineContent = { Text(label) },
-                            leadingContent = { RadioButton(selected = tunRootProcessPolicy == value, onClick = null) },
-                            modifier = Modifier.clickable {
-                                tunRootProcessPolicy = value
-                                showRootPolicyDialog = false
-                                ServiceTransitions.scope.launch {
-                                    Settings.tunRootProcessPolicy = value
-                                    withContext(Dispatchers.Main) { notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload) }
-                                }
-                            },
-                            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                        )
-                    }
+        ServiceRadioChoiceDialog(
+            title = stringResource(R.string.tun_root_process_policy),
+            options = options,
+            selectedValue = tunRootProcessPolicy,
+            onSelect = { value ->
+                tunRootProcessPolicy = value
+                showRootPolicyDialog = false
+                ServiceTransitions.scope.launch {
+                    Settings.tunRootProcessPolicy = value
+                    withContext(Dispatchers.Main) { notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload) }
                 }
             },
+            onDismiss = { showRootPolicyDialog = false },
+        )
+    }
+
+    if (showBypassPortsDialog) {
+        var input by remember(showBypassPortsDialog, tunBypassPorts) { mutableStateOf(tunBypassPorts) }
+        AlertDialog(
+            onDismissRequest = { showBypassPortsDialog = false },
+            title = { Text(stringResource(R.string.tun_bypass_ports)) },
+            text = {
+                OutlinedTextField(
+                    value = input,
+                    onValueChange = { input = it },
+                    placeholder = { Text(stringResource(R.string.tun_bypass_ports_hint)) },
+                    singleLine = false,
+                    maxLines = 3,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
             confirmButton = {
-                TextButton(onClick = { showRootPolicyDialog = false }) {
+                TextButton(
+                    onClick = {
+                        val rawTokens = parseCommaOrLineTokens(input)
+                        val invalid = rawTokens.firstOrNull { !RuntimeTunInjector.isValidBypassPortToken(it) }
+                        if (invalid != null) {
+                            Toast.makeText(
+                                context,
+                                context.getString(R.string.tun_bypass_ports_invalid, invalid),
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                            return@TextButton
+                        }
+                        val normalized = rawTokens.mapNotNull(RuntimeTunInjector::normalizeBypassPortToken).distinct()
+                        tunBypassPorts = normalized.joinToString(", ")
+                        showBypassPortsDialog = false
+                        ServiceTransitions.scope.launch {
+                            Settings.tunBypassPortsOrdered = normalized
+                            withContext(Dispatchers.Main) { notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload) }
+                        }
+                    },
+                ) {
+                    Text(stringResource(R.string.ok))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBypassPortsDialog = false }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            },
+        )
+    }
+
+    if (showLoopbackAddressesDialog) {
+        var input by remember(showLoopbackAddressesDialog, tunLoopbackAddresses) { mutableStateOf(tunLoopbackAddresses) }
+        AlertDialog(
+            onDismissRequest = { showLoopbackAddressesDialog = false },
+            title = { Text(stringResource(R.string.tun_loopback_addresses)) },
+            text = {
+                OutlinedTextField(
+                    value = input,
+                    onValueChange = { input = it },
+                    placeholder = { Text(stringResource(R.string.tun_loopback_addresses_hint)) },
+                    singleLine = false,
+                    maxLines = 3,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val items = parseCommaOrLineTokens(input)
+                        val invalid = items.firstOrNull { !RuntimeTunInjector.isValidLoopbackAddress(it) }
+                        if (invalid != null) {
+                            Toast.makeText(
+                                context,
+                                context.getString(R.string.tun_loopback_address_invalid, invalid),
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                            return@TextButton
+                        }
+                        tunLoopbackAddresses = items.joinToString(", ")
+                        showLoopbackAddressesDialog = false
+                        ServiceTransitions.scope.launch {
+                            Settings.tunLoopbackAddressesOrdered = items
+                            withContext(Dispatchers.Main) { notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload) }
+                        }
+                    },
+                ) {
+                    Text(stringResource(R.string.ok))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showLoopbackAddressesDialog = false }) {
                     Text(stringResource(R.string.cancel))
                 }
             },
@@ -1446,8 +1639,15 @@ fun ServiceSettingsScreen(
     }
 
     if (showInterfaceFilterDialog) {
-        var selectedMode by remember(showInterfaceFilterDialog, tunInterfaceFilterMode) {
-            mutableStateOf(tunInterfaceFilterMode)
+        val localOnlyChoice = "local_only"
+        var selectedMode by remember(showInterfaceFilterDialog, tunInterfaceFilterMode, tunSharedInterfaces) {
+            mutableStateOf(
+                if (tunInterfaceFilterMode == RuntimeTunParams.IFACE_FILTER_INCLUDE && tunSharedInterfaces.isBlank()) {
+                    localOnlyChoice
+                } else {
+                    tunInterfaceFilterMode
+                },
+            )
         }
         var includeInput by remember(showInterfaceFilterDialog, tunSharedInterfaces) {
             mutableStateOf(tunSharedInterfaces)
@@ -1459,6 +1659,7 @@ fun ServiceSettingsScreen(
         val activeTokens = parseCommaOrLineTokens(activeInput)
         val modes = listOf(
             RuntimeTunParams.IFACE_FILTER_ALL to stringResource(R.string.tun_interface_filter_all),
+            localOnlyChoice to stringResource(R.string.tun_interface_filter_local_only),
             RuntimeTunParams.IFACE_FILTER_INCLUDE to stringResource(R.string.tun_interface_filter_include),
             RuntimeTunParams.IFACE_FILTER_EXCLUDE to stringResource(R.string.tun_interface_filter_exclude),
         )
@@ -1471,15 +1672,16 @@ fun ServiceSettingsScreen(
                         .heightIn(max = 420.dp)
                         .verticalScroll(rememberScrollState()),
                 ) {
-                    modes.forEach { (mode, label) ->
-                        ListItem(
-                            headlineContent = { Text(label) },
-                            leadingContent = { RadioButton(selected = selectedMode == mode, onClick = null) },
-                            modifier = Modifier.clickable { selectedMode = mode },
-                            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                        )
+                    Column(modifier = Modifier.selectableGroup()) {
+                        modes.forEach { (mode, label) ->
+                            DialogRadioRow(
+                                label = label,
+                                selected = selectedMode == mode,
+                                onClick = { selectedMode = mode },
+                            )
+                        }
                     }
-                    if (selectedMode != RuntimeTunParams.IFACE_FILTER_ALL) {
+                    if (selectedMode != RuntimeTunParams.IFACE_FILTER_ALL && selectedMode != localOnlyChoice) {
                         Spacer(modifier = Modifier.height(8.dp))
                         OutlinedTextField(
                             value = activeInput,
@@ -1504,22 +1706,46 @@ fun ServiceSettingsScreen(
                             )
                             detectedInterfaces.forEach { iface ->
                                 val checked = iface in activeTokens
+                                val roleLabel = when (RuntimeConfigHelper.classifyInterfaceRole(iface)) {
+                                    RuntimeConfigHelper.InterfaceRole.LOCAL -> stringResource(R.string.tun_interface_role_local)
+                                    RuntimeConfigHelper.InterfaceRole.HOTSPOT -> stringResource(R.string.tun_interface_role_hotspot)
+                                    RuntimeConfigHelper.InterfaceRole.USB_TETHER -> stringResource(R.string.tun_interface_role_usb)
+                                    RuntimeConfigHelper.InterfaceRole.WIFI -> stringResource(R.string.tun_interface_role_wifi)
+                                    RuntimeConfigHelper.InterfaceRole.CELLULAR -> stringResource(R.string.tun_interface_role_cellular)
+                                    RuntimeConfigHelper.InterfaceRole.ETHERNET -> stringResource(R.string.tun_interface_role_ethernet)
+                                    RuntimeConfigHelper.InterfaceRole.OTHER -> null
+                                }
                                 ListItem(
-                                    headlineContent = { Text(iface) },
+                                    headlineContent = {
+                                        Text(iface, style = MaterialTheme.typography.bodyLarge)
+                                    },
+                                    supportingContent = if (roleLabel != null) {
+                                        {
+                                            Text(
+                                                roleLabel,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                    } else {
+                                        null
+                                    },
                                     trailingContent = {
                                         Checkbox(
                                             checked = checked,
                                             onCheckedChange = null,
                                         )
                                     },
-                                    modifier = Modifier.clickable {
-                                        val updated = toggleCommaToken(activeInput, iface)
-                                        if (selectedMode == RuntimeTunParams.IFACE_FILTER_EXCLUDE) {
-                                            excludeInput = updated
-                                        } else {
-                                            includeInput = updated
-                                        }
-                                    },
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable {
+                                            val updated = toggleCommaToken(activeInput, iface)
+                                            if (selectedMode == RuntimeTunParams.IFACE_FILTER_EXCLUDE) {
+                                                excludeInput = updated
+                                            } else {
+                                                includeInput = updated
+                                            }
+                                        },
                                     colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                                 )
                             }
@@ -1530,21 +1756,27 @@ fun ServiceSettingsScreen(
             confirmButton = {
                 TextButton(
                     onClick = {
+                        if (selectedMode == localOnlyChoice) {
+                            tunInterfaceFilterMode = RuntimeTunParams.IFACE_FILTER_INCLUDE
+                            tunSharedInterfaces = ""
+                            showInterfaceFilterDialog = false
+                            ServiceTransitions.scope.launch {
+                                Settings.tunInterfaceFilterMode = RuntimeTunParams.IFACE_FILTER_INCLUDE
+                                Settings.tunSharedInterfaces = emptySet()
+                                withContext(Dispatchers.Main) { notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload) }
+                            }
+                            return@TextButton
+                        }
                         val incSet = parseCommaOrLineTokens(includeInput).toSet()
                         val excSet = parseCommaOrLineTokens(excludeInput).toSet()
-                        val activeSet = when (selectedMode) {
-                            RuntimeTunParams.IFACE_FILTER_INCLUDE -> incSet
-                            RuntimeTunParams.IFACE_FILTER_EXCLUDE -> excSet
-                            else -> emptySet()
-                        }
-                        val invalidIfaces = activeSet.filterNot { RuntimeTunInjector.isValidInterfaceName(it) }
+                        val invalidIfaces = (incSet + excSet).filterNot { RuntimeTunInjector.isValidInterfaceName(it) }
                         if (invalidIfaces.isNotEmpty()) {
                             Toast.makeText(context, R.string.tun_interface_name_invalid, Toast.LENGTH_SHORT).show()
                             return@TextButton
                         }
+                        // Preserve empty IFACE_FILTER_INCLUDE (`include_interface: ["lo"]` local-only
+                        // capture without hotspot/forwarded ingress); only collapse empty EXCLUDE.
                         val effectiveMode = when {
-                            selectedMode == RuntimeTunParams.IFACE_FILTER_INCLUDE && incSet.isEmpty() ->
-                                RuntimeTunParams.IFACE_FILTER_ALL
                             selectedMode == RuntimeTunParams.IFACE_FILTER_EXCLUDE && excSet.isEmpty() ->
                                 RuntimeTunParams.IFACE_FILTER_ALL
                             else -> selectedMode
@@ -1568,6 +1800,148 @@ fun ServiceSettingsScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showInterfaceFilterDialog = false }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            },
+        )
+    }
+
+    if (showMacFilterDialog) {
+        var selectedMode by remember(showMacFilterDialog, tunMacFilterMode) {
+            mutableStateOf(tunMacFilterMode)
+        }
+        var includeInput by remember(showMacFilterDialog, tunIncludeMacs) {
+            mutableStateOf(tunIncludeMacs)
+        }
+        var excludeInput by remember(showMacFilterDialog, tunExcludeMacs) {
+            mutableStateOf(tunExcludeMacs)
+        }
+        val activeInput = if (selectedMode == RuntimeTunParams.MAC_FILTER_EXCLUDE) excludeInput else includeInput
+        val activeNormalized = parseCommaOrLineTokens(activeInput)
+            .mapNotNull(RuntimeTunInjector::normalizeMacAddress)
+            .toSet()
+        val modes = listOf(
+            RuntimeTunParams.MAC_FILTER_ALL to stringResource(R.string.tun_mac_filter_all),
+            RuntimeTunParams.MAC_FILTER_INCLUDE to stringResource(R.string.tun_mac_filter_include),
+            RuntimeTunParams.MAC_FILTER_EXCLUDE to stringResource(R.string.tun_mac_filter_exclude),
+        )
+        AlertDialog(
+            onDismissRequest = { showMacFilterDialog = false },
+            title = { Text(stringResource(R.string.tun_mac_filter)) },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .heightIn(max = 420.dp)
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    Column(modifier = Modifier.selectableGroup()) {
+                        modes.forEach { (mode, label) ->
+                            DialogRadioRow(
+                                label = label,
+                                selected = selectedMode == mode,
+                                onClick = { selectedMode = mode },
+                            )
+                        }
+                    }
+                    if (selectedMode != RuntimeTunParams.MAC_FILTER_ALL) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        OutlinedTextField(
+                            value = activeInput,
+                            onValueChange = { next ->
+                                if (selectedMode == RuntimeTunParams.MAC_FILTER_EXCLUDE) {
+                                    excludeInput = next
+                                } else {
+                                    includeInput = next
+                                }
+                            },
+                            placeholder = { Text(stringResource(R.string.tun_mac_filter_hint)) },
+                            singleLine = false,
+                            maxLines = 3,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        if (detectedNeighbors.isNotEmpty()) {
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Text(
+                                text = stringResource(R.string.tun_mac_detected),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                            detectedNeighbors.forEach { neighbor ->
+                                val checked = neighbor.mac in activeNormalized
+                                ListItem(
+                                    headlineContent = {
+                                        Text(
+                                            neighbor.mac,
+                                            style = MaterialTheme.typography.bodyLarge.copy(fontFamily = FontFamily.Monospace),
+                                        )
+                                    },
+                                    supportingContent = {
+                                        Text(
+                                            "${neighbor.ip} · ${neighbor.iface}",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    },
+                                    trailingContent = {
+                                        Checkbox(checked = checked, onCheckedChange = null)
+                                    },
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable {
+                                            val updated = toggleCommaToken(activeInput, neighbor.mac)
+                                            if (selectedMode == RuntimeTunParams.MAC_FILTER_EXCLUDE) {
+                                                excludeInput = updated
+                                            } else {
+                                                includeInput = updated
+                                            }
+                                        },
+                                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val incRaw = parseCommaOrLineTokens(includeInput)
+                        val excRaw = parseCommaOrLineTokens(excludeInput)
+                        val invalid = (incRaw + excRaw).firstOrNull { !RuntimeTunInjector.isValidMacAddress(it) }
+                        if (invalid != null) {
+                            Toast.makeText(
+                                context,
+                                context.getString(R.string.tun_mac_filter_invalid, invalid),
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                            return@TextButton
+                        }
+                        val sanitizedInc = incRaw.mapNotNull(RuntimeTunInjector::normalizeMacAddress).toSet()
+                        val sanitizedExc = excRaw.mapNotNull(RuntimeTunInjector::normalizeMacAddress).toSet()
+                        val effectiveMode = when {
+                            selectedMode == RuntimeTunParams.MAC_FILTER_INCLUDE && sanitizedInc.isEmpty() ->
+                                RuntimeTunParams.MAC_FILTER_ALL
+                            selectedMode == RuntimeTunParams.MAC_FILTER_EXCLUDE && sanitizedExc.isEmpty() ->
+                                RuntimeTunParams.MAC_FILTER_ALL
+                            else -> selectedMode
+                        }
+                        tunMacFilterMode = effectiveMode
+                        tunIncludeMacs = sanitizedInc.sorted().joinToString(", ")
+                        tunExcludeMacs = sanitizedExc.sorted().joinToString(", ")
+                        showMacFilterDialog = false
+                        ServiceTransitions.scope.launch {
+                            Settings.tunMacFilterMode = effectiveMode
+                            Settings.tunIncludeMacAddresses = sanitizedInc
+                            Settings.tunExcludeMacAddresses = sanitizedExc
+                            withContext(Dispatchers.Main) { notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload) }
+                        }
+                    },
+                ) {
+                    Text(stringResource(R.string.ok))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showMacFilterDialog = false }) {
                     Text(stringResource(R.string.cancel))
                 }
             },
@@ -1764,11 +2138,13 @@ private fun RuleSetPickerDialog(
                     detectedRuleSets.forEach { tag ->
                         val checked = tag in activeTokens
                         ListItem(
-                            headlineContent = { Text(tag) },
+                            headlineContent = { Text(tag, style = MaterialTheme.typography.bodyLarge) },
                             trailingContent = { Checkbox(checked = checked, onCheckedChange = null) },
-                            modifier = Modifier.clickable {
-                                input = toggleCommaToken(input, tag)
-                            },
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable {
+                                    input = toggleCommaToken(input, tag)
+                                },
                             colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                         )
                     }
@@ -1802,6 +2178,201 @@ private fun toggleCommaToken(raw: String, token: String): String {
         tokens.add(token)
     }
     return tokens.joinToString(", ")
+}
+
+private const val DISABLED_ALPHA = 0.38f
+
+private fun cardRowShape(isFirst: Boolean, isLast: Boolean): Shape = when {
+    isFirst && isLast -> RoundedCornerShape(12.dp)
+    isFirst -> RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp)
+    isLast -> RoundedCornerShape(bottomStart = 12.dp, bottomEnd = 12.dp)
+    else -> RectangleShape
+}
+
+@Composable
+private fun ServiceSectionHeader(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelLarge,
+        color = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.padding(horizontal = 32.dp, vertical = 8.dp),
+    )
+}
+
+@Composable
+private fun ServiceSwitchRow(
+    title: String,
+    subtitle: String,
+    icon: ImageVector,
+    checked: Boolean,
+    enabled: Boolean = true,
+    shape: Shape = RectangleShape,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    val headlineColor = if (enabled) {
+        Color.Unspecified
+    } else {
+        MaterialTheme.colorScheme.onSurface.copy(alpha = DISABLED_ALPHA)
+    }
+    val supportingColor = if (enabled) {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = DISABLED_ALPHA)
+    }
+    val iconTint = if (enabled) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        MaterialTheme.colorScheme.onSurface.copy(alpha = DISABLED_ALPHA)
+    }
+    ListItem(
+        headlineContent = {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyLarge,
+                color = headlineColor,
+            )
+        },
+        supportingContent = {
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodyMedium,
+                color = supportingColor,
+            )
+        },
+        leadingContent = {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = iconTint,
+            )
+        },
+        trailingContent = {
+            Switch(
+                checked = checked,
+                enabled = enabled,
+                onCheckedChange = onCheckedChange,
+            )
+        },
+        modifier = Modifier
+            .clip(shape)
+            .clickable(enabled = enabled) { onCheckedChange(!checked) },
+        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+    )
+}
+
+@Composable
+private fun ServiceOptionRow(
+    title: String,
+    subtitle: String,
+    icon: ImageVector,
+    trailingContent: (@Composable () -> Unit)? = null,
+    enabled: Boolean = true,
+    shape: Shape = RectangleShape,
+    onClick: () -> Unit,
+) {
+    val headlineColor = if (enabled) {
+        Color.Unspecified
+    } else {
+        MaterialTheme.colorScheme.onSurface.copy(alpha = DISABLED_ALPHA)
+    }
+    val supportingColor = if (enabled) {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = DISABLED_ALPHA)
+    }
+    val iconTint = if (enabled) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        MaterialTheme.colorScheme.onSurface.copy(alpha = DISABLED_ALPHA)
+    }
+    ListItem(
+        headlineContent = {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyLarge,
+                color = headlineColor,
+            )
+        },
+        supportingContent = {
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodyMedium,
+                color = supportingColor,
+            )
+        },
+        leadingContent = {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = iconTint,
+            )
+        },
+        trailingContent = trailingContent,
+        modifier = Modifier
+            .clip(shape)
+            .clickable(enabled = enabled, onClick = onClick),
+        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+    )
+}
+
+@Composable
+private fun DialogRadioRow(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .selectable(
+                selected = selected,
+                role = Role.RadioButton,
+                onClick = onClick,
+            )
+            .padding(horizontal = 4.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        RadioButton(
+            selected = selected,
+            onClick = null,
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyLarge,
+            modifier = Modifier.padding(start = 12.dp),
+        )
+    }
+}
+
+@Composable
+private fun ServiceRadioChoiceDialog(
+    title: String,
+    options: List<Pair<String, String>>,
+    selectedValue: String,
+    onSelect: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column(modifier = Modifier.selectableGroup()) {
+                options.forEach { (value, label) ->
+                    DialogRadioRow(
+                        label = label,
+                        selected = selectedValue == value,
+                        onClick = { onSelect(value) },
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.cancel))
+            }
+        },
+    )
 }
 
 private const val ALLOW_BYPASS_DOC_URL =

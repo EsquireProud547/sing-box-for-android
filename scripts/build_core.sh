@@ -72,7 +72,7 @@ if [ ! -x "$NDK_CLANG" ]; then
   exit 1
 fi
 "$NDK_CLANG" -Os -Wall -Wextra -fPIE -pie \
-  -Wl,-z,max-page-size=16384 -s \
+  -Wl,-z,max-page-size=16384 -Wl,--pack-dyn-relocs=android -s \
   -o "$ANDROID_DIR/app/src/main/jniLibs/arm64-v8a/libboxcore.so" \
   "$ANDROID_DIR/scripts/narabox_launcher.c" -ldl
 

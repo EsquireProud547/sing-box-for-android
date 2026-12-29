@@ -4,6 +4,7 @@ import androidx.room.Room
 import io.nekohasekai.sfa.Application
 import io.nekohasekai.sfa.bg.UpdateProfileWork
 import io.nekohasekai.sfa.constant.Path
+import io.nekohasekai.sfa.ktx.writeTextAtomically
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.GlobalScope
@@ -67,6 +68,43 @@ object ProfileManager {
                 Settings.selectedProfile = profile.id
             }
             profile
+        }
+        onProfilesChanged()
+        return created
+    }
+
+    /**
+     * Atomically allocates a unique `configs/<fileID>.json` path, writes [configContent] to disk,
+     * assigns `userOrder`, and inserts [profile] under [mutationMutex] so concurrent imports,
+     * creations, or profile merges can never allocate the same file ID and overwrite each other.
+     */
+    suspend fun createWithConfig(
+        profile: Profile,
+        configContent: String,
+        configDirectory: File = File(Application.application.filesDir, "configs"),
+        andSelect: Boolean = false,
+    ): Profile {
+        val created = mutationMutex.withLock {
+            configDirectory.mkdirs()
+            var candidateId = instance.profileDao().nextFileID() ?: 1L
+            var configFile = File(configDirectory, "$candidateId.json")
+            while (configFile.exists()) {
+                candidateId++
+                configFile = File(configDirectory, "$candidateId.json")
+            }
+            profile.userOrder = instance.profileDao().nextOrder() ?: 0L
+            profile.typed.path = configFile.path
+            configFile.writeTextAtomically(configContent)
+            try {
+                profile.id = instance.profileDao().insert(profile)
+                if (andSelect) {
+                    Settings.selectedProfile = profile.id
+                }
+                profile
+            } catch (e: Throwable) {
+                runCatching { configFile.delete() }
+                throw e
+            }
         }
         onProfilesChanged()
         return created

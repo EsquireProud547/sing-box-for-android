@@ -8,6 +8,8 @@ import android.os.Build
 import android.text.format.Formatter
 import android.util.Log
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -41,6 +43,7 @@ import androidx.compose.material.icons.outlined.Autorenew
 import androidx.compose.material.icons.outlined.DeleteForever
 import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.FileUpload
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Language
@@ -99,6 +102,9 @@ import androidx.navigation.NavController
 import io.nekohasekai.sfa.Application
 import io.nekohasekai.sfa.BuildConfig
 import io.nekohasekai.sfa.R
+import io.nekohasekai.sfa.bg.BackupBundle
+import io.nekohasekai.sfa.bg.BackupRestoreMode
+import io.nekohasekai.sfa.bg.LocalBackupManager
 import io.nekohasekai.sfa.bg.ServiceTransitions
 import io.nekohasekai.sfa.compose.MainActivity
 import io.nekohasekai.sfa.compose.base.UiEvent
@@ -180,7 +186,78 @@ fun AppSettingsScreen(
     var dynamicNotification by remember { mutableStateOf(Settings.dynamicNotification) }
     var excludeFromRecents by remember { mutableStateOf(Settings.excludeFromRecents) }
     var showDisableNotificationDialog by remember { mutableStateOf(false) }
+    var backupBusy by remember { mutableStateOf(false) }
+    var pendingRestoreBundle by remember { mutableStateOf<BackupBundle?>(null) }
+    var selectedRestoreMode by remember { mutableStateOf(BackupRestoreMode.REPLACE) }
     val notifyApplyChange = rememberApplyServiceChangeNotifier(serviceStatus)
+
+    val exportBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/zip"),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        backupBusy = true
+        ServiceTransitions.scope.launch(Dispatchers.IO) {
+            try {
+                val summary = context.contentResolver.openOutputStream(uri)?.use { out ->
+                    LocalBackupManager.exportToStream(out)
+                } ?: error("Unable to open destination file")
+                withContext(Dispatchers.Main) {
+                    backupBusy = false
+                    Toast.makeText(
+                        context,
+                        context.getString(
+                            R.string.backup_export_success,
+                            summary.profileCount,
+                            summary.overrideCount,
+                            summary.settingCount,
+                        ),
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                DiagnosticRedaction.logError("AppSettingsScreen", "export local backup failed", e)
+                withContext(Dispatchers.Main) {
+                    backupBusy = false
+                    showErrorDialog = context.getString(
+                        R.string.backup_export_failed,
+                        DiagnosticRedaction.formatThrowable(e),
+                    )
+                }
+            }
+        }
+    }
+
+    val importBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        backupBusy = true
+        ServiceTransitions.scope.launch(Dispatchers.IO) {
+            try {
+                val bundle = context.contentResolver.openInputStream(uri)?.use { input ->
+                    LocalBackupManager.inspectFromStream(input)
+                } ?: error("Unable to open backup file")
+                withContext(Dispatchers.Main) {
+                    backupBusy = false
+                    selectedRestoreMode = BackupRestoreMode.REPLACE
+                    pendingRestoreBundle = bundle
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                DiagnosticRedaction.logError("AppSettingsScreen", "inspect local backup failed", e)
+                withContext(Dispatchers.Main) {
+                    backupBusy = false
+                    showErrorDialog = context.getString(
+                        R.string.backup_import_failed,
+                        DiagnosticRedaction.formatThrowable(e),
+                    )
+                }
+            }
+        }
+    }
 
     val configuration = LocalConfiguration.current
     var showLanguageDialog by remember { mutableStateOf(false) }
@@ -290,11 +367,139 @@ fun AppSettingsScreen(
     showErrorDialog?.let { message ->
         AlertDialog(
             onDismissRequest = { showErrorDialog = null },
-            title = { Text(stringResource(R.string.check_update)) },
+            title = { Text(stringResource(R.string.title_app_settings)) },
             text = { Text(message) },
             confirmButton = {
                 TextButton(onClick = { showErrorDialog = null }) {
                     Text(stringResource(R.string.ok))
+                }
+            },
+        )
+    }
+
+    pendingRestoreBundle?.let { bundle ->
+        AlertDialog(
+            onDismissRequest = { if (!backupBusy) pendingRestoreBundle = null },
+            title = { Text(stringResource(R.string.backup_restore_dialog_title)) },
+            text = {
+                Column {
+                    Text(
+                        text = stringResource(
+                            R.string.backup_restore_dialog_summary,
+                            bundle.profiles.size,
+                            bundle.overrides.size,
+                            bundle.settings.size,
+                        ),
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                    val modes = listOf(
+                        Triple(
+                            BackupRestoreMode.REPLACE,
+                            stringResource(R.string.backup_restore_mode_replace),
+                            stringResource(R.string.backup_restore_mode_replace_desc),
+                        ),
+                        Triple(
+                            BackupRestoreMode.MERGE,
+                            stringResource(R.string.backup_restore_mode_merge),
+                            stringResource(R.string.backup_restore_mode_merge_desc),
+                        ),
+                    )
+                    modes.forEach { (mode, title, desc) ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { selectedRestoreMode = mode }
+                                .padding(vertical = 6.dp),
+                            verticalAlignment = Alignment.Top,
+                        ) {
+                            RadioButton(
+                                selected = selectedRestoreMode == mode,
+                                onClick = { selectedRestoreMode = mode },
+                            )
+                            Column(modifier = Modifier.padding(start = 8.dp)) {
+                                Text(text = title, style = MaterialTheme.typography.bodyLarge)
+                                Text(
+                                    text = desc,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !backupBusy,
+                    onClick = {
+                        val targetMode = selectedRestoreMode
+                        pendingRestoreBundle = null
+                        backupBusy = true
+                        ServiceTransitions.scope.launch(Dispatchers.IO) {
+                            try {
+                                val summary = LocalBackupManager.restoreBundle(bundle, targetMode)
+                                withContext(Dispatchers.Main) {
+                                    backupBusy = false
+                                    if (targetMode == BackupRestoreMode.REPLACE) {
+                                        dynamicNotification = Settings.dynamicNotification
+                                        excludeFromRecents = Settings.excludeFromRecents
+                                        checkUpdateEnabled = Settings.checkUpdateEnabled
+                                        autoUpdateEnabled = Settings.autoUpdateEnabled
+                                        currentSource = Settings.updateSource
+                                        currentTrack = Settings.updateTrack
+                                        githubToken = Settings.githubToken
+                                        silentInstallEnabled = Settings.silentInstallEnabled
+                                        silentInstallMethod = Settings.silentInstallMethod
+                                        (context as? MainActivity)?.apply {
+                                            applyExcludeFromRecents(excludeFromRecents)
+                                            // Rebind ServiceConnection to the restored serviceMode
+                                            // (e.g. VPN -> ROOT_TUN) so starting immediately works
+                                            // without restarting the app.
+                                            reconnect()
+                                        }
+                                    }
+                                    val msg = if (targetMode == BackupRestoreMode.REPLACE) {
+                                        context.getString(
+                                            R.string.backup_restore_success,
+                                            summary.profileCount,
+                                            summary.overrideCount,
+                                            summary.settingCount,
+                                        )
+                                    } else {
+                                        context.getString(
+                                            R.string.backup_merge_success,
+                                            summary.profileCount,
+                                            summary.overrideCount,
+                                        )
+                                    }
+                                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                }
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Throwable) {
+                                DiagnosticRedaction.logError("AppSettingsScreen", "restore local backup failed", e)
+                                withContext(Dispatchers.Main) {
+                                    backupBusy = false
+                                    showErrorDialog = context.getString(
+                                        R.string.backup_restore_failed,
+                                        DiagnosticRedaction.formatThrowable(e),
+                                    )
+                                }
+                            }
+                        }
+                    },
+                ) {
+                    Text(stringResource(R.string.backup_restore_action))
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !backupBusy,
+                    onClick = { pendingRestoreBundle = null },
+                ) {
+                    Text(stringResource(R.string.cancel))
                 }
             },
         )
@@ -850,6 +1055,121 @@ fun AppSettingsScreen(
                     containerColor = Color.Transparent,
                 ),
             )
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        Text(
+            text = stringResource(R.string.backup_restore_section),
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.padding(horizontal = 32.dp, vertical = 8.dp),
+        )
+
+        Card(
+            modifier =
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp),
+            colors =
+            CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceContainer,
+            ),
+        ) {
+            Column {
+                val backupTextAlpha = if (backupBusy) 0.38f else 1f
+                ListItem(
+                    headlineContent = {
+                        Text(
+                            stringResource(R.string.backup_export_title),
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = if (backupBusy) {
+                                MaterialTheme.colorScheme.onSurface.copy(alpha = backupTextAlpha)
+                            } else {
+                                Color.Unspecified
+                            },
+                        )
+                    },
+                    supportingContent = {
+                        Text(
+                            stringResource(R.string.backup_export_summary),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = backupTextAlpha),
+                        )
+                    },
+                    leadingContent = {
+                        Icon(
+                            imageVector = Icons.Outlined.FileUpload,
+                            contentDescription = null,
+                            tint = if (backupBusy) {
+                                MaterialTheme.colorScheme.onSurface.copy(alpha = backupTextAlpha)
+                            } else {
+                                MaterialTheme.colorScheme.primary
+                            },
+                        )
+                    },
+                    trailingContent = {
+                        if (backupBusy) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(20.dp),
+                                strokeWidth = 2.dp,
+                            )
+                        }
+                    },
+                    modifier =
+                    Modifier
+                        .clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp))
+                        .clickable(enabled = !backupBusy) {
+                            exportBackupLauncher.launch(LocalBackupManager.defaultBackupFileName())
+                        },
+                    colors =
+                    ListItemDefaults.colors(
+                        containerColor = Color.Transparent,
+                    ),
+                )
+
+                ListItem(
+                    headlineContent = {
+                        Text(
+                            stringResource(R.string.backup_import_title),
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = if (backupBusy) {
+                                MaterialTheme.colorScheme.onSurface.copy(alpha = backupTextAlpha)
+                            } else {
+                                Color.Unspecified
+                            },
+                        )
+                    },
+                    supportingContent = {
+                        Text(
+                            stringResource(R.string.backup_import_summary),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = backupTextAlpha),
+                        )
+                    },
+                    leadingContent = {
+                        Icon(
+                            imageVector = Icons.Outlined.Download,
+                            contentDescription = null,
+                            tint = if (backupBusy) {
+                                MaterialTheme.colorScheme.onSurface.copy(alpha = backupTextAlpha)
+                            } else {
+                                MaterialTheme.colorScheme.primary
+                            },
+                        )
+                    },
+                    modifier =
+                    Modifier
+                        .clip(RoundedCornerShape(bottomStart = 12.dp, bottomEnd = 12.dp))
+                        .clickable(enabled = !backupBusy) {
+                            importBackupLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
+                        },
+                    colors =
+                    ListItemDefaults.colors(
+                        containerColor = Color.Transparent,
+                    ),
+                )
+            }
         }
 
         Spacer(modifier = Modifier.height(8.dp))

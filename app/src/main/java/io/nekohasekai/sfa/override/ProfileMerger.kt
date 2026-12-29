@@ -79,6 +79,16 @@ object ProfileMerger {
                     else -> profileProxyByTag[tag] = ob
                 }
             }
+            val profileEndpointTags = if (profileIdx > 0) {
+                (
+                    (obj["endpoints"] as? JsonArray)
+                        ?.mapNotNull { ((it as? JsonObject)?.get("tag") as? JsonPrimitive)?.contentOrNull }
+                        ?.toSet()
+                    ).orEmpty()
+            } else {
+                emptySet()
+            }
+            val unmergedSecondaryTargets = if (profileIdx > 0) profileGroupTags + profileEndpointTags else emptySet()
             val profileTagMap = HashMap<String, String>()
             val profilePendingNodes = mutableListOf<Pair<String, JsonObject>>()
 
@@ -92,7 +102,7 @@ object ProfileMerger {
                         ob,
                         profileProxyByTag,
                         profileBuiltInByTag,
-                        ignoredDetourTags = if (profileIdx > 0) profileGroupTags else emptySet(),
+                        ignoredDetourTags = unmergedSecondaryTargets,
                     )
                 } else {
                     null
@@ -200,20 +210,26 @@ object ProfileMerger {
                 }
                 // Remap built-in detours after the full transitive closure populates profileTagMap.
                 for ((secondaryBuiltIn, updatedBuiltIn) in copiedBuiltIns) {
+                    val builtInTag = (updatedBuiltIn["tag"] as? JsonPrimitive)?.contentOrNull
+                    val (remappedObj, _) = remapDetourInObject(
+                        JsonObject(updatedBuiltIn),
+                        profileTagMap,
+                        listOf("http_client"),
+                        selfTag = builtInTag,
+                    )
+                    val finalBuiltIn = LinkedHashMap<String, JsonElement>(remappedObj)
                     val builtInDetour = extractOutboundRefTag(secondaryBuiltIn["detour"])
-                    val remappedBuiltInDetour = remapOutboundRef(secondaryBuiltIn["detour"], profileTagMap)
-                    if (remappedBuiltInDetour != null) {
-                        updatedBuiltIn["detour"] = remappedBuiltInDetour
-                    } else if (
+                    if (
+                        remapOutboundRef(secondaryBuiltIn["detour"], profileTagMap) == null &&
                         builtInDetour != null &&
                         (
-                            builtInDetour in profileGroupTags ||
+                            builtInDetour in unmergedSecondaryTargets ||
                                 (builtInDetour !in profileTagMap && builtInDetour !in builtInTags && builtInDetour !in endpointTags)
                             )
                     ) {
-                        updatedBuiltIn.remove("detour")
+                        finalBuiltIn.remove("detour")
                     }
-                    extraBuiltInOutbounds.add(JsonObject(updatedBuiltIn))
+                    extraBuiltInOutbounds.add(JsonObject(finalBuiltIn))
                 }
             }
 
@@ -228,13 +244,13 @@ object ProfileMerger {
                     profileIdx > 0 &&
                     detourTag != null &&
                     (
-                        detourTag in profileGroupTags ||
+                        detourTag in unmergedSecondaryTargets ||
                             (detourTag !in profileTagMap && detourTag !in builtInTags && detourTag !in endpointTags)
                         )
                 ) {
                     // Secondary profile groups and endpoints are not merged into base; always drop
-                    // detours to secondary groups (even if base shares the name, preventing cycles)
-                    // or to any unmerged secondary tag.
+                    // detours to secondary groups/endpoints (even if base shares the name, preventing
+                    // cycles or misrouting through an unrelated base endpoint) or any unmerged tag.
                     updatedMap.remove("detour")
                 }
                 val httpClientObj = ob["http_client"] as? JsonObject
@@ -249,7 +265,7 @@ object ProfileMerger {
                         profileIdx > 0 &&
                         hcDetourTag != null &&
                         (
-                            hcDetourTag in profileGroupTags ||
+                            hcDetourTag in unmergedSecondaryTargets ||
                                 (hcDetourTag !in profileTagMap && hcDetourTag !in builtInTags && hcDetourTag !in endpointTags)
                             )
                     ) {
@@ -274,7 +290,7 @@ object ProfileMerger {
                         profileIdx > 0 &&
                         realmDetourTag != null &&
                         (
-                            realmDetourTag in profileGroupTags ||
+                            realmDetourTag in unmergedSecondaryTargets ||
                                 (realmDetourTag !in profileTagMap && realmDetourTag !in builtInTags && realmDetourTag !in endpointTags)
                             )
                     ) {

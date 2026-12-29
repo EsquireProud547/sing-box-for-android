@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.BroadcastReceiver
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -17,6 +18,7 @@ import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.os.PowerManager
 import android.os.Process
+import android.os.SystemClock
 import android.util.Log
 import androidx.annotation.RequiresApi
 import androidx.core.app.NotificationCompat
@@ -34,6 +36,7 @@ import io.nekohasekai.libbox.hasTunInbound
 import io.nekohasekai.libbox.newCommandServer
 import io.nekohasekai.libbox.newStandaloneCommandClient
 import io.nekohasekai.libbox.promoteOOMDraft
+import io.nekohasekai.libbox.purgeMemory
 import io.nekohasekai.sfa.Application
 import io.nekohasekai.sfa.R
 import io.nekohasekai.sfa.compose.MainActivity
@@ -52,6 +55,7 @@ import io.nekohasekai.sfa.override.YamlJsonCodec
 import io.nekohasekai.sfa.utils.AppLanguage
 import io.nekohasekai.sfa.vendor.Vendor
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.Dispatchers
@@ -63,6 +67,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
@@ -83,11 +88,22 @@ import java.util.concurrent.atomic.AtomicReference
 
 class BoxService(private val service: Service, private val platformInterface: PlatformInterface) : CommandServerHandler {
     companion object {
+        private const val TAG = "BoxService"
+        private const val CLOSE_SERVER_TIMEOUT_MS = 8_000L
+        private const val TRIM_MEMORY_COOLDOWN_MS = 15_000L
+        private const val DNS_RESET_DEBOUNCE_MS = 1_000L
+
         @Volatile
         var activeNormalHttpProxy: Pair<String, Int>? = null
 
         @Volatile
+        var activeNormalSocksProxy: Pair<String, Int>? = null
+
+        @Volatile
         var activeVpnLocalHttpProxy: Pair<String, Int>? = null
+
+        @Volatile
+        var activeVpnLocalSocksProxy: Pair<String, Int>? = null
 
         private val activeServiceStatus = MutableStateFlow(Status.Stopped)
 
@@ -197,6 +213,7 @@ class BoxService(private val service: Service, private val platformInterface: Pl
     }
 
     private fun closeFileDescriptor() {
+        (service as? VPNService)?.onTunnelClosed()
         val pfd = fileDescriptorRef.getAndSet(null)
         if (pfd != null) {
             runCatching { pfd.close() }
@@ -225,6 +242,15 @@ class BoxService(private val service: Service, private val platformInterface: Pl
     @Volatile
     private var idleModeUpdates: Channel<Boolean>? = null
     private var idleModeJob: Job? = null
+
+    @Volatile
+    private var lastGoodContent: String? = null
+    private val lastTrimMemoryAtMs = AtomicLong(0L)
+    private val dnsResetLock = Any()
+    private var dnsResetJob: Job? = null
+    private val dnsChangedObserver: () -> Unit = {
+        scheduleDnsNetworkReset()
+    }
 
     private var receiverRegistered = false
     private val receiver =
@@ -258,10 +284,17 @@ class BoxService(private val service: Service, private val platformInterface: Pl
         val updates = Channel<Boolean>(Channel.CONFLATED)
         val job = idleModeScope.launch {
             for (idle in updates) {
-                if (idle) {
-                    commandServer.pause()
-                } else {
-                    commandServer.wake()
+                try {
+                    if (idle) {
+                        commandServer.pause()
+                        runCatching { purgeMemory(true) }
+                    } else {
+                        commandServer.wake()
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    Log.w(TAG, "idle mode transition (idle=$idle) failed: ${e.message}")
                 }
             }
         }
@@ -278,8 +311,10 @@ class BoxService(private val service: Service, private val platformInterface: Pl
         if (service is VPNService) {
             VPNService.activeHttpProxy = null
             activeVpnLocalHttpProxy = null
+            activeVpnLocalSocksProxy = null
         } else {
             activeNormalHttpProxy = null
+            activeNormalSocksProxy = null
         }
     }
 
@@ -311,7 +346,7 @@ class BoxService(private val service: Service, private val platformInterface: Pl
                 return
             }
 
-            val content = compileForVpnOrNormal(profile.id, rawContent)
+            val (content, localEndpoints) = compileForVpnOrNormal(profile.id, rawContent)
             if (status.value != Status.Starting || serviceSessionSeq.get() != sessionId) return
 
             lastProfileName = profile.name
@@ -323,6 +358,7 @@ class BoxService(private val service: Service, private val platformInterface: Pl
             if (status.value != Status.Starting || serviceSessionSeq.get() != sessionId) return
 
             val server = synchronized(commandServerLock) { commandServer } ?: return
+            DefaultNetworkMonitor.setDnsChangedObserver(dnsChangedObserver)
             DefaultNetworkMonitor.start()
 
             try {
@@ -332,6 +368,7 @@ class BoxService(private val service: Service, private val platformInterface: Pl
             } catch (e: Exception) {
                 if (serviceSessionSeq.get() != sessionId || status.value == Status.Stopping || status.value == Status.Stopped) {
                     if (serviceSessionSeq.get() == sessionId) {
+                        DefaultNetworkMonitor.clearDnsChangedObserver(dnsChangedObserver)
                         DefaultNetworkMonitor.stop()
                     }
                     return
@@ -339,6 +376,8 @@ class BoxService(private val service: Service, private val platformInterface: Pl
                 stopAndAlert(Alert.CreateService, e.message, sessionId = sessionId)
                 return
             }
+            applyActiveLocalProxies(localEndpoints)
+            lastGoodContent = content
 
             if (server.needWIFIState()) {
                 val wifiPermission =
@@ -367,6 +406,7 @@ class BoxService(private val service: Service, private val platformInterface: Pl
                 // session still owns the resources so a newer session cannot be torn down.
                 withContext(NonCancellable) {
                     if (serviceSessionSeq.get() == sessionId) {
+                        DefaultNetworkMonitor.clearDnsChangedObserver(dnsChangedObserver)
                         closeFileDescriptor()
                         clearActiveHttpProxy()
                         DefaultNetworkMonitor.stop()
@@ -403,19 +443,79 @@ class BoxService(private val service: Service, private val platformInterface: Pl
         }
     }
 
+    private suspend fun alertWithoutStopping(type: Alert, message: String? = null) {
+        withContext(Dispatchers.Main) {
+            binder.broadcast { callback ->
+                callback.onServiceAlert(type.ordinal, message)
+            }
+        }
+    }
+
+    private data class CompiledLocalProxies(
+        val http: Pair<String, Int>? = null,
+        val socks: Pair<String, Int>? = null,
+    )
+
+    private fun applyActiveLocalProxies(endpoints: CompiledLocalProxies) {
+        if (service is VPNService) {
+            activeVpnLocalHttpProxy = endpoints.http
+            activeVpnLocalSocksProxy = endpoints.socks
+        } else {
+            activeNormalHttpProxy = endpoints.http
+            activeNormalSocksProxy = endpoints.socks
+        }
+    }
+
+    private fun scheduleDnsNetworkReset() {
+        if (status.value != Status.Started) return
+        synchronized(dnsResetLock) {
+            dnsResetJob?.cancel()
+            dnsResetJob = serviceScope.launch {
+                delay(DNS_RESET_DEBOUNCE_MS)
+                lifecycleMutex.withLock {
+                    if (status.value != Status.Started) return@withLock
+                    val server = synchronized(commandServerLock) { commandServer } ?: return@withLock
+                    // Reset DNS transports only (never call resetNetwork(), which invokes
+                    // ConnectionManager.CloseAll() and kills active TCP/UDP user connections on RA churn).
+                    runCatching { server.resetDNS() }
+                        .onFailure { Log.w(TAG, "resetDNS on DNS change failed: ${it.message}") }
+                }
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    internal fun onTrimMemory(level: Int) {
+        if (status.value != Status.Started && status.value != Status.Starting) return
+        val shouldPurge = level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND ||
+            level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+            level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
+        if (!shouldPurge) return
+        val now = SystemClock.elapsedRealtime()
+        val prev = lastTrimMemoryAtMs.get()
+        if ((prev != 0L && now - prev < TRIM_MEMORY_COOLDOWN_MS) || !lastTrimMemoryAtMs.compareAndSet(prev, now)) {
+            return
+        }
+        val aggressive = level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE ||
+            level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
+        serviceScope.launch {
+            runCatching { purgeMemory(aggressive) }
+        }
+    }
+
     suspend fun serviceReload0() = lifecycleMutex.withLock {
         if (status.value != Status.Started) {
             return@withLock
         }
         val selectedProfileId = Settings.selectedProfile
         if (selectedProfileId == -1L) {
-            stopAndAlert(Alert.EmptyConfiguration)
+            alertWithoutStopping(Alert.EmptyConfiguration)
             return@withLock
         }
 
         val profile = ProfileManager.get(selectedProfileId)
         if (profile == null) {
-            stopAndAlert(Alert.EmptyConfiguration)
+            alertWithoutStopping(Alert.EmptyConfiguration)
             return@withLock
         }
 
@@ -425,29 +525,33 @@ class BoxService(private val service: Service, private val platformInterface: Pl
             if (status.value == Status.Stopping || status.value == Status.Stopped) {
                 return@withLock
             }
-            stopAndAlert(Alert.EmptyConfiguration, e.message)
+            alertWithoutStopping(Alert.EmptyConfiguration, e.message)
             return@withLock
         }
         if (rawContent.isBlank()) {
-            stopAndAlert(Alert.EmptyConfiguration)
+            alertWithoutStopping(Alert.EmptyConfiguration)
             return@withLock
         }
-        val content = try {
-            compileForVpnOrNormal(profile.id, rawContent)
+        val (content, localEndpoints) = try {
+            val compiledPair = compileForVpnOrNormal(profile.id, rawContent)
+            // Pre-validate even when fast-path skipped compilation so a broken profile never
+            // tears down the active VPN tunnel inside daemon.StartedService.StartOrReloadService.
+            checkConfig(compiledPair.first)
+            compiledPair
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             if (status.value == Status.Stopping || status.value == Status.Stopped) {
                 return@withLock
             }
-            stopAndAlert(Alert.CreateService, e.message)
+            alertWithoutStopping(Alert.CreateService, e.message)
             return@withLock
         }
         if (status.value != Status.Started) {
             return@withLock
         }
-        lastProfileName = profile.name
         val server = synchronized(commandServerLock) { commandServer } ?: return@withLock
+        val previousContent = lastGoodContent
         try {
             server.startOrReloadService(content, overrideOptions())
         } catch (e: CancellationException) {
@@ -456,9 +560,21 @@ class BoxService(private val service: Service, private val platformInterface: Pl
             if (status.value == Status.Stopping || status.value == Status.Stopped) {
                 return@withLock
             }
+            if (previousContent != null) {
+                val rollbackError = runCatching {
+                    server.startOrReloadService(previousContent, overrideOptions())
+                }.exceptionOrNull()
+                if (rollbackError == null && status.value == Status.Started) {
+                    alertWithoutStopping(Alert.CreateService, "${e.message} (rolled back)")
+                    return@withLock
+                }
+            }
             stopAndAlert(Alert.CreateService, e.message)
             return@withLock
         }
+        applyActiveLocalProxies(localEndpoints)
+        lastGoodContent = content
+        lastProfileName = profile.name
 
         if (server.needWIFIState()) {
             val wifiPermission =
@@ -532,6 +648,12 @@ class BoxService(private val service: Service, private val platformInterface: Pl
                 pendingStart?.cancelAndJoin()
                 lifecycleMutex.withLock {
                     if (serviceSessionSeq.get() != targetSession || status.value != Status.Stopping) return@withLock
+                    lastGoodContent = null
+                    synchronized(dnsResetLock) {
+                        dnsResetJob?.cancel()
+                        dnsResetJob = null
+                    }
+                    DefaultNetworkMonitor.clearDnsChangedObserver(dnsChangedObserver)
                     closeFileDescriptor()
                     clearActiveHttpProxy()
                     DefaultNetworkMonitor.stop()
@@ -571,12 +693,29 @@ class BoxService(private val service: Service, private val platformInterface: Pl
                 server = commandServer
                 commandServer = null
             }
+            val pendingDnsReset = synchronized(dnsResetLock) {
+                dnsResetJob.also { dnsResetJob = null }
+            }
+            pendingDnsReset?.cancelAndJoin()
             updates?.cancel()
             job?.cancelAndJoin()
             if (server != null) {
-                closeService(server)
-                server.use {
-                    it.goClose()
+                // Bound native teardown so a wedged closeService()/goClose() cannot freeze
+                // Status.Stopping forever (never killProcess since UI shares this process).
+                val closed = CompletableDeferred<Unit>()
+                Thread(
+                    {
+                        try {
+                            closeService(server)
+                            server.use { it.goClose() }
+                        } finally {
+                            closed.complete(Unit)
+                        }
+                    },
+                    "narabox-close-server",
+                ).apply { isDaemon = true }.start()
+                if (withTimeoutOrNull(CLOSE_SERVER_TIMEOUT_MS) { closed.await() } == null) {
+                    Log.w(TAG, "closeCommandServer timed out after ${CLOSE_SERVER_TIMEOUT_MS}ms; continuing stop")
                 }
             }
         }
@@ -594,6 +733,12 @@ class BoxService(private val service: Service, private val platformInterface: Pl
         withContext(NonCancellable) {
             val stillOwner = sessionId == null || serviceSessionSeq.get() == sessionId
             if (stillOwner && status.value != Status.Stopping) {
+                lastGoodContent = null
+                synchronized(dnsResetLock) {
+                    dnsResetJob?.cancel()
+                    dnsResetJob = null
+                }
+                DefaultNetworkMonitor.clearDnsChangedObserver(dnsChangedObserver)
                 Settings.startedByUser = false
                 Settings.dataStore.flush()
                 closeFileDescriptor()
@@ -652,6 +797,7 @@ class BoxService(private val service: Service, private val platformInterface: Pl
         }
 
         startJob = serviceScope.launch {
+            Settings.dataStore.initialize()
             lifecycleMutex.withLock {
                 if (!currentCoroutineContext().isActive || status.value != Status.Starting || serviceSessionSeq.get() != sessionId) {
                     return@withLock
@@ -694,6 +840,12 @@ class BoxService(private val service: Service, private val platformInterface: Pl
             idleModeUpdates.also { idleModeUpdates = null }
         }
         updates?.cancel()
+        lastGoodContent = null
+        synchronized(dnsResetLock) {
+            dnsResetJob?.cancel()
+            dnsResetJob = null
+        }
+        DefaultNetworkMonitor.clearDnsChangedObserver(dnsChangedObserver)
         idleModeScope.cancel()
         serviceScope.cancel()
         if (!stopInProgress.get()) {
@@ -715,8 +867,10 @@ class BoxService(private val service: Service, private val platformInterface: Pl
         }
         if (service is VPNService) {
             activeVpnLocalHttpProxy = null
+            activeVpnLocalSocksProxy = null
         } else {
             activeNormalHttpProxy = null
+            activeNormalSocksProxy = null
         }
         binder.close()
     }
@@ -785,7 +939,7 @@ class BoxService(private val service: Service, private val platformInterface: Pl
 
     override fun connectSSHAgent(): Int = -1
 
-    private suspend fun compileForVpnOrNormal(profileId: Long, rawContent: String): String {
+    private suspend fun compileForVpnOrNormal(profileId: Long, rawContent: String): Pair<String, CompiledLocalProxies> {
         val overrides = OverrideManager.listEnabledForProfile(profileId).map { item ->
             OverrideEntry(item, OverrideManager.readContent(item))
         }
@@ -823,13 +977,11 @@ class BoxService(private val service: Service, private val platformInterface: Pl
                 needsLegacyStackMigration,
             )
         ) {
-            val localEndpoint = RuntimeConfigHelper.extractLocalProxyEndpoint(rawContent)
-            if (effectiveRunMode == ServiceMode.NORMAL) {
-                activeNormalHttpProxy = localEndpoint
-            } else {
-                activeVpnLocalHttpProxy = localEndpoint
-            }
-            return rawContent
+            val localEndpoints = CompiledLocalProxies(
+                http = RuntimeConfigHelper.extractLocalProxyEndpoint(rawContent),
+                socks = RuntimeConfigHelper.extractLocalSocksEndpoint(rawContent),
+            )
+            return rawContent to localEndpoints
         }
         val result = ConfigCompiler.compile(
             rawConfig = rawContent,
@@ -842,13 +994,12 @@ class BoxService(private val service: Service, private val platformInterface: Pl
         if (result.error != null) {
             error(result.error)
         }
-        val localEndpoint = result.compiledObject?.let(RuntimeConfigHelper::extractLocalProxyEndpoint)
-            ?: RuntimeConfigHelper.extractLocalProxyEndpoint(result.compiledJson)
-        if (effectiveRunMode == ServiceMode.NORMAL) {
-            activeNormalHttpProxy = localEndpoint
-        } else {
-            activeVpnLocalHttpProxy = localEndpoint
-        }
-        return result.compiledJson
+        val localEndpoints = CompiledLocalProxies(
+            http = result.compiledObject?.let(RuntimeConfigHelper::extractLocalProxyEndpoint)
+                ?: RuntimeConfigHelper.extractLocalProxyEndpoint(result.compiledJson),
+            socks = result.compiledObject?.let(RuntimeConfigHelper::extractLocalSocksEndpoint)
+                ?: RuntimeConfigHelper.extractLocalSocksEndpoint(result.compiledJson),
+        )
+        return result.compiledJson to localEndpoints
     }
 }

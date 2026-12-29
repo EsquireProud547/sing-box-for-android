@@ -76,6 +76,48 @@ open class RoomPreferenceDataStore(createDao: () -> KeyValueEntity.Dao) : Prefer
         }
     }
 
+    /** Returns an immutable snapshot of all cached preference entries for backup/export. */
+    fun snapshotAll(): List<KeyValueEntity> {
+        val values = cache
+        return synchronized(writeAccess) {
+            values.values.toList()
+        }
+    }
+
+    /**
+     * Replaces all portable preferences (keys not in [excludedKeys]) with [entries] atomically
+     * in memory and enqueues the matching Room writes.
+     */
+    fun replacePortable(entries: List<KeyValueEntity>, excludedKeys: Set<String>) {
+        val values = cache
+        val touchedKeys = LinkedHashSet<String>()
+        synchronized(writeAccess) {
+            val keysToRemove = values.keys.filter { it !in excludedKeys }
+            for (k in keysToRemove) {
+                values.remove(k)
+                touchedKeys.add(k)
+            }
+            val filteredEntries = entries.filter { it.key.isNotBlank() && it.key !in excludedKeys }
+            for (entity in filteredEntries) {
+                values[entity.key] = entity
+                touchedKeys.add(entity.key)
+            }
+            check(
+                pendingWrites.trySend {
+                    for (k in keysToRemove) {
+                        kvPairDao.delete(k)
+                    }
+                    for (entity in filteredEntries) {
+                        kvPairDao.put(entity)
+                    }
+                }.isSuccess,
+            )
+        }
+        for (key in touchedKeys) {
+            fireChangeListener(key)
+        }
+    }
+
     override fun getBoolean(key: String, defValue: Boolean) = getBoolean(key) ?: defValue
 
     override fun getFloat(key: String, defValue: Float) = getFloat(key) ?: defValue

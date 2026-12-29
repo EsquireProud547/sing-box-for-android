@@ -53,7 +53,13 @@ class ServiceNotification(private val status: MutableLiveData<Status>, private v
 
     @OptIn(DelicateCoroutinesApi::class)
     private val commandClient =
-        CommandClient(GlobalScope, CommandClient.ConnectionType.Status, this, localOnly = true)
+        CommandClient(
+            GlobalScope,
+            CommandClient.ConnectionType.Status,
+            this,
+            localOnly = true,
+            statusIntervalNs = 2L * 1000 * 1000 * 1000,
+        )
     private var receiverRegistered = false
 
     private val notificationBuilderLock = Any()

@@ -51,7 +51,9 @@ class RootDaemonControllerScriptTest {
         assertTrue(script.contains("-D \"\$hk\" -j \"\$ch\""))
         assertTrue(script.contains("inet_goto)"))
         assertTrue(script.contains("inet6_goto)"))
-        assertTrue(script.endsWith("exit \"\$clean_rc\""))
+        val trimmedLines = script.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
+        assertEquals("(", trimmedLines.first())
+        assertEquals(listOf("exit \"\$clean_rc\"", ")"), trimmedLines.takeLast(2))
         // Flush loop must appear before delete loop so cross-chain references do not block -X.
         val flushIdx = script.indexOf("-F \"\$ch\"")
         val deleteIdx = script.indexOf("-X \"\$ch\"")
@@ -81,6 +83,7 @@ class RootDaemonControllerScriptTest {
         )
         assertTrue(script.contains("narabox-dns-out"))
         assertTrue(script.contains("narabox-dns-v6blk"))
+        assertTrue(script.contains("clean_chain \"\$IP6T\" mangle POSTROUTING narabox-dns-v6guard"))
         assertFalse(script.contains("clean_singtun_iptables \"\$IPT\""))
         assertFalse(script.contains("table 2022"))
         assertFalse(script.contains("ip rule del pref 1"))
@@ -112,6 +115,7 @@ class RootDaemonControllerScriptTest {
         assertFalse(defaultCmd.contains("--oom-killer-enabled"))
         assertFalse(defaultCmd.contains("--oom-killer-disabled"))
         assertFalse(defaultCmd.contains("--oom-memory-limit"))
+        assertTrue(defaultCmd.contains(" >> '/files/root-stderr.log'"))
 
         val enabledCmd = RootDaemonController.buildStartCommand(
             binPath = "/data/app/libboxcore.so",
@@ -423,7 +427,7 @@ class RootDaemonControllerScriptTest {
             }.start()
             assertEquals(0, pb.waitFor())
             val lines = iptLog.readLines().filter { it.isNotBlank() }
-            assertEquals(5, lines.size)
+            assertEquals(7, lines.size)
             assertTrue(lines.all { it.contains(" -S ") })
         } finally {
             tempDir.deleteRecursively()
@@ -722,6 +726,146 @@ class RootDaemonControllerScriptTest {
                 1,
                 ndcLines.count { it == "resolver flushnet 104" },
             )
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `buildResidualCleanupScript cleans narabox-v6-blk and buildStartCommand includes reload-fifo`() {
+        val script = RootDaemonController.buildResidualCleanupScript(
+            rulesFilePath = "/data/user/0/io.narabox.android/files/root-tun/root-tun-dns.rules",
+            legacyRulesFilePath = "/data/user/0/io.narabox.android/files/root-tun-dns.rules",
+            legacyPrioFilePath = "/data/user/0/io.narabox.android/files/root-tun-dns.prio",
+            includeSharedSingTun = false,
+        )
+        assertTrue(script.contains("""clean_chain "${'$'}IP6T" filter OUTPUT narabox-v6-blk"""))
+
+        val cmd = RootDaemonController.buildStartCommand(
+            binPath = "/app/libboxcore.so",
+            configPath = "/files/root-tun/startup.fifo",
+            baseDirPath = "/files/root-tun",
+            workingDirPath = "/work",
+            tempDirPath = "/tmp",
+            uid = 10350,
+            gid = 10350,
+            pidPath = "/files/root-tun.pid",
+            logPath = "/files/root-stderr.log",
+            oomKillerEnabled = false,
+            oomKillerDisabled = true,
+            oomMemoryLimitMB = 50,
+            reloadFifoPath = "/files/root-tun/reload.fifo",
+            fallbackConfigPath = "/files/root-tun/reload-fallback.json",
+        )
+        assertTrue(cmd.contains("--config-file '/files/root-tun/startup.fifo'"))
+        assertTrue(cmd.contains("--reload-fifo '/files/root-tun/reload.fifo'"))
+        assertTrue(cmd.contains("--fallback-config-file '/files/root-tun/reload-fallback.json'"))
+    }
+
+    @Test
+    fun `formatRuntimeMeta and parseRuntimeMeta round-trip non-sensitive proxy and routing metadata`() {
+        val meta = RootDaemonController.RuntimeMeta(
+            localProxy = "127.0.0.1" to 2081,
+            localSocks = "::1" to 1080,
+            extraTables = setOf(2022, 2099, 2050),
+            extraRuleIndexes = setOf(9000, 9100),
+            extraFallbackRuleIndexes = setOf(32768, 32800),
+        )
+        val formatted = RootDaemonController.formatRuntimeMeta(meta)
+        assertTrue(formatted.contains("local_proxy=127.0.0.1:2081"))
+        assertTrue(formatted.contains("local_socks=[::1]:1080"))
+        assertTrue(formatted.contains("tables=2050,2099"))
+        assertTrue(formatted.contains("rules=9100"))
+        assertTrue(formatted.contains("fallback_rules=32800"))
+
+        val parsed = RootDaemonController.parseRuntimeMeta(formatted)
+        assertEquals("127.0.0.1" to 2081, parsed.localProxy)
+        assertEquals("::1" to 1080, parsed.localSocks)
+        assertEquals(setOf(2050, 2099), parsed.extraTables)
+        assertEquals(setOf(9100), parsed.extraRuleIndexes)
+        assertEquals(setOf(32800), parsed.extraFallbackRuleIndexes)
+    }
+
+    @Test
+    fun `subshell-wrapped libsu scripts preserve persistent root shell stdin and clean fallback prio 32768`() {
+        val shBin = File("/bin/sh")
+        if (!shBin.exists()) return
+        val tempDir = Files.createTempDirectory("narabox-persistent-sh-").toFile()
+        try {
+            val ipLog = File(tempDir, "ip.log")
+            File(tempDir, "ip").apply {
+                writeText(
+                    """
+                    #!/bin/sh
+                    echo "$*" >> ${ipLog.absolutePath}
+                    case "$*" in
+                      *"rule show"*)
+                        echo "32768: not from all fwmark 0x200000/0x600000 lookup 987654321"
+                        echo "32766: from all lookup main"
+                        exit 0
+                        ;;
+                      *"rule del prio 32768 table 987654321"*)
+                        if grep -q "rule del prio 32768 table 987654321" ${ipLog.absolutePath} 2>/dev/null; then
+                          count=${'$'}(grep -c "rule del prio 32768 table 987654321" ${ipLog.absolutePath})
+                          [ "${'$'}count" -le 1 ] && exit 0
+                        fi
+                        exit 1
+                        ;;
+                    esac
+                    exit 1
+                    """.trimIndent() + "\n",
+                )
+                setExecutable(true)
+            }
+            File(tempDir, "ndc").apply {
+                writeText("#!/bin/sh\nexit 0\n")
+                setExecutable(true)
+            }
+            val ipt = File(tempDir, "iptables").apply {
+                writeText("#!/bin/sh\necho \"iptables: No chain/target/match by that name.\" >&2\nexit 1\n")
+                setExecutable(true)
+            }
+            val ip6t = File(tempDir, "ip6tables").apply {
+                writeText(ipt.readText())
+                setExecutable(true)
+            }
+
+            val cleanupScript = RootDaemonController.buildResidualCleanupScript(
+                rulesFilePath = File(tempDir, "missing.rules").absolutePath,
+                legacyRulesFilePath = File(tempDir, "missing-legacy.rules").absolutePath,
+                legacyPrioFilePath = File(tempDir, "missing.prio").absolutePath,
+                includeSharedSingTun = true,
+            )
+                .replace("IPT=/system/bin/iptables", "IPT=${ipt.absolutePath}")
+                .replace("IP6T=/system/bin/ip6tables", "IP6T=${ip6t.absolutePath}")
+
+            val stopScript = RootDaemonController.buildStopAndWaitScript(pid = 999999, expectedTicks = 12345L)
+            val signalScript = RootDaemonController.buildVerifiedSignalScript(pid = 999999, expectedTicks = 12345L, signal = "USR1")
+
+            // Simulate libsu's persistent shell feeding multiple jobs followed by END_CMD markers on stdin:
+            // previously bare `exit` killed /bin/sh before `__RET=$?; echo END_MARKER:$__RET` could run!
+            val persistentStdin = buildString {
+                append(signalScript).append("\n__RET=\$?; echo MARK_SIG:\$__RET\n")
+                append(stopScript).append("\n__RET=\$?; echo MARK_STOP:\$__RET\n")
+                append(cleanupScript).append("\n__RET=\$?; echo MARK_CLEAN:\$__RET\n")
+            }
+            val proc = ProcessBuilder("/bin/sh").apply {
+                environment()["PATH"] = "${tempDir.absolutePath}:${System.getenv("PATH")}"
+                redirectErrorStream(true)
+            }.start()
+            proc.outputStream.use { it.write(persistentStdin.toByteArray()) }
+            val out = proc.inputStream.bufferedReader().readText()
+            assertEquals(0, proc.waitFor())
+            assertTrue("signal script must not kill persistent shell: $out", out.contains("MARK_SIG:0"))
+            assertTrue("stop script must not kill persistent shell: $out", out.contains("MARK_STOP:0"))
+            assertTrue("cleanup script must not kill persistent shell: $out", out.contains("MARK_CLEAN:0"))
+
+            val loggedIp = ipLog.readText()
+            assertTrue(loggedIp.contains("route flush table 2022"))
+            assertTrue(loggedIp.contains("-6 route flush table 2022"))
+            assertTrue(loggedIp.contains("rule del prio 32768 table 987654321"))
+            assertTrue(loggedIp.contains("route flush table 987654321"))
+            assertFalse(loggedIp.contains("32766"))
         } finally {
             tempDir.deleteRecursively()
         }

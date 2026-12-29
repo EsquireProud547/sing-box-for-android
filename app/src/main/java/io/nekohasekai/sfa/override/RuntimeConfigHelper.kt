@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Process
 import io.nekohasekai.libbox.checkConfig
 import io.nekohasekai.sfa.R
+import io.nekohasekai.sfa.bg.LibsuConfig
 import io.nekohasekai.sfa.bg.RootPackageResolver
 import io.nekohasekai.sfa.constant.ServiceMode
 import io.nekohasekai.sfa.database.OverrideItem
@@ -19,6 +20,7 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import java.io.File
 import java.net.NetworkInterface
+import kotlin.concurrent.thread
 
 object RuntimeConfigHelper {
     fun buildRuntimeTunParams(
@@ -65,6 +67,11 @@ object RuntimeConfigHelper {
             interfaceFilterMode = Settings.tunInterfaceFilterMode,
             sharedInterfaces = Settings.tunSharedInterfaces.toList().sorted(),
             excludeInterfaces = Settings.tunExcludeInterfaces.toList().sorted(),
+            macFilterMode = Settings.tunMacFilterMode,
+            includeMacAddresses = Settings.tunIncludeMacAddresses.toList().sorted(),
+            excludeMacAddresses = Settings.tunExcludeMacAddresses.toList().sorted(),
+            bypassPorts = Settings.tunBypassPortsOrdered,
+            loopbackAddresses = Settings.tunLoopbackAddressesOrdered,
             bypassRuleSetTags = Settings.tunBypassRuleSetTags.toList().sorted(),
             routeRuleSetTags = Settings.tunRouteRuleSetTags.toList().sorted(),
             stack = Settings.tunStack,
@@ -170,6 +177,14 @@ object RuntimeConfigHelper {
         }
     }
 
+    private fun normalizeLocalListenHost(rawListen: String): String {
+        val trimmed = rawListen.trim()
+        return when (trimmed) {
+            "", "0.0.0.0", "::", "[::]", "localhost" -> "127.0.0.1"
+            else -> trimmed.removeSurrounding("[", "]")
+        }
+    }
+
     fun extractLocalProxyEndpoint(config: JsonObject): Pair<String, Int>? {
         val inbounds = config["inbounds"] as? JsonArray ?: return null
         return inbounds.firstNotNullOfOrNull { elem ->
@@ -180,11 +195,24 @@ object RuntimeConfigHelper {
             val hasUsers = (usersElem as? JsonArray)?.isNotEmpty() == true || usersElem is JsonObject
             val tlsEnabled = ((inb["tls"] as? JsonObject)?.get("enabled") as? JsonPrimitive)?.booleanOrNull == true
             if ((type == "mixed" || type == "http") && listenPort in 1..65535 && !hasUsers && !tlsEnabled) {
-                val rawListen = (inb["listen"] as? JsonPrimitive)?.contentOrNull.orEmpty().trim()
-                val host = when (rawListen) {
-                    "", "0.0.0.0", "::", "[::]" -> "127.0.0.1"
-                    else -> rawListen.removeSurrounding("[", "]")
-                }
+                val host = normalizeLocalListenHost((inb["listen"] as? JsonPrimitive)?.contentOrNull.orEmpty())
+                host to listenPort
+            } else {
+                null
+            }
+        }
+    }
+
+    fun extractLocalSocksEndpoint(config: JsonObject): Pair<String, Int>? {
+        val inbounds = config["inbounds"] as? JsonArray ?: return null
+        return inbounds.firstNotNullOfOrNull { elem ->
+            val inb = elem as? JsonObject ?: return@firstNotNullOfOrNull null
+            val type = (inb["type"] as? JsonPrimitive)?.contentOrNull
+            val listenPort = (inb["listen_port"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull() ?: 0
+            val usersElem = inb["users"]
+            val hasUsers = (usersElem as? JsonArray)?.isNotEmpty() == true || usersElem is JsonObject
+            if (type == "socks" && listenPort in 1..65535 && !hasUsers) {
+                val host = normalizeLocalListenHost((inb["listen"] as? JsonPrimitive)?.contentOrNull.orEmpty())
                 host to listenPort
             } else {
                 null
@@ -199,6 +227,39 @@ object RuntimeConfigHelper {
         return runCatching {
             extractLocalProxyEndpoint(YamlJsonCodec.parseConfigToJsonObject(rawContent))
         }.getOrNull()
+    }
+
+    fun extractLocalSocksEndpoint(rawContent: String): Pair<String, Int>? {
+        if (!rawContent.contains("socks")) return null
+        return runCatching {
+            extractLocalSocksEndpoint(YamlJsonCodec.parseConfigToJsonObject(rawContent))
+        }.getOrNull()
+    }
+
+    fun extractConfiguredFakeIpCidrs(config: JsonObject): List<String> {
+        val servers = (config["dns"] as? JsonObject)?.get("servers") as? JsonArray ?: return emptyList()
+        val cidrs = LinkedHashSet<String>()
+        for (elem in servers) {
+            val obj = elem as? JsonObject ?: continue
+            if ((obj["type"] as? JsonPrimitive)?.contentOrNull != "fakeip") continue
+            (obj["inet4_range"] as? JsonPrimitive)?.contentOrNull?.trim()
+                ?.takeIf { it.isNotEmpty() && RuntimeTunInjector.isValidCidr(it) }
+                ?.let(cidrs::add)
+            (obj["inet6_range"] as? JsonPrimitive)?.contentOrNull?.trim()
+                ?.takeIf { it.isNotEmpty() && RuntimeTunInjector.isValidCidr(it) }
+                ?.let(cidrs::add)
+        }
+        return cidrs.toList()
+    }
+
+    fun discoverActiveFakeIpCidrs(): List<String> {
+        val selectedId = Settings.selectedProfile
+        if (selectedId == -1L) return emptyList()
+        val profile = runCatching { ProfileManager.getBlocking(selectedId) }.getOrNull() ?: return emptyList()
+        val raw = runCatching { File(profile.typed.path).readText() }.getOrNull()
+            ?.takeIf { it.isNotBlank() } ?: return emptyList()
+        val parsed = runCatching { YamlJsonCodec.parseConfigToJsonObject(raw) }.getOrNull() ?: return emptyList()
+        return extractConfiguredFakeIpCidrs(parsed)
     }
 
     fun hasLocalProxyInbound(rawContent: String): Boolean {
@@ -271,6 +332,108 @@ object RuntimeConfigHelper {
             } ?: runCatching { YamlJsonCodec.parseConfigToJsonObject(raw) }.getOrNull()
             ?: return emptyList()
         return extractRuleSetTagsFromConfig(parsed)
+    }
+
+    enum class InterfaceRole {
+        LOCAL,
+        HOTSPOT,
+        USB_TETHER,
+        WIFI,
+        CELLULAR,
+        ETHERNET,
+        OTHER,
+    }
+
+    fun classifyInterfaceRole(name: String): InterfaceRole {
+        val lower = name.trim().lowercase()
+        return when {
+            lower == "lo" -> InterfaceRole.LOCAL
+            lower.startsWith("ap") || lower.startsWith("swlan") || lower == "wlan1" || lower == "wlan2" ->
+                InterfaceRole.HOTSPOT
+            lower.startsWith("rndis") || lower.startsWith("usb") || lower.startsWith("ncm") ->
+                InterfaceRole.USB_TETHER
+            lower.startsWith("wlan") || lower.startsWith("wifi") -> InterfaceRole.WIFI
+            lower.startsWith("rmnet") || lower.startsWith("ccmni") || lower.startsWith("seth_lte") ->
+                InterfaceRole.CELLULAR
+            lower.startsWith("eth") || lower.startsWith("en") -> InterfaceRole.ETHERNET
+            else -> InterfaceRole.OTHER
+        }
+    }
+
+    internal fun parseNeighborMacs(
+        ipNeighOutput: String,
+        procArpOutput: String = "",
+    ): List<NeighborMac> {
+        val byMac = LinkedHashMap<String, NeighborMac>()
+        for (rawLine in ipNeighOutput.lineSequence()) {
+            val tokens = rawLine.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+            if (tokens.size < 4) continue
+            val state = tokens.last().uppercase()
+            if (state == "FAILED" || state == "INCOMPLETE") continue
+            val ip = tokens[0]
+            val devIdx = tokens.indexOf("dev")
+            val lladdrIdx = tokens.indexOf("lladdr")
+            if (devIdx < 0 || devIdx + 1 >= tokens.size || lladdrIdx < 0 || lladdrIdx + 1 >= tokens.size) {
+                continue
+            }
+            val iface = tokens[devIdx + 1]
+            val mac = RuntimeTunInjector.normalizeMacAddress(tokens[lladdrIdx + 1]) ?: continue
+            byMac.putIfAbsent(mac, NeighborMac(mac = mac, ip = ip, iface = iface))
+        }
+        for (rawLine in procArpOutput.lineSequence().drop(1)) {
+            val tokens = rawLine.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+            if (tokens.size < 6) continue
+            val ip = tokens[0]
+            val flags = tokens[2]
+            if (flags == "0x0") continue
+            val mac = RuntimeTunInjector.normalizeMacAddress(tokens[3]) ?: continue
+            val iface = tokens[5]
+            byMac.putIfAbsent(mac, NeighborMac(mac = mac, ip = ip, iface = iface))
+        }
+        return byMac.values.sortedWith(
+            compareBy<NeighborMac>(
+                {
+                    when (classifyInterfaceRole(it.iface)) {
+                        InterfaceRole.HOTSPOT -> 0
+                        InterfaceRole.USB_TETHER -> 1
+                        InterfaceRole.ETHERNET -> 2
+                        InterfaceRole.WIFI -> 3
+                        else -> 4
+                    }
+                },
+                { it.iface },
+                { it.mac },
+            ),
+        )
+    }
+
+    fun discoverNeighborMacAddresses(): List<NeighborMac> {
+        val procArp = runCatching { File("/proc/net/arp").readText() }.getOrDefault("")
+        var ipNeigh = runCatching {
+            val proc = ProcessBuilder("ip", "neigh", "show").redirectErrorStream(true).start()
+            val killer = thread(isDaemon = true, name = "narabox-ip-neigh-timeout") {
+                try {
+                    Thread.sleep(3_000L)
+                    proc.destroy()
+                } catch (_: InterruptedException) {
+                }
+            }
+            try {
+                val out = proc.inputStream.bufferedReader().use { it.readText() }
+                proc.waitFor()
+                out
+            } finally {
+                killer.interrupt()
+                proc.destroy()
+            }
+        }.getOrDefault("")
+        if (ipNeigh.isBlank() && procArp.lineSequence().count() <= 1 && Settings.runMode == ServiceMode.ROOT_TUN) {
+            ipNeigh = runCatching {
+                val res = LibsuConfig.job("( ip neigh show 2>/dev/null; true )").exec()
+                res.out.joinToString("\n")
+            }.getOrDefault("")
+        }
+        return parseNeighborMacs(ipNeigh, procArp)
     }
 
     fun discoverNetworkInterfaces(): List<String> = runCatching {
@@ -367,6 +530,12 @@ object RuntimeConfigHelper {
         EffectivePreviewResult(error = e.message ?: e.toString())
     }
 }
+
+data class NeighborMac(
+    val mac: String,
+    val ip: String,
+    val iface: String,
+)
 
 data class EffectivePreviewResult(
     val profileName: String = "",

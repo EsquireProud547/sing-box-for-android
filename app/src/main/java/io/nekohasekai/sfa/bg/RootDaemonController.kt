@@ -3,12 +3,15 @@ package io.nekohasekai.sfa.bg
 import android.net.LocalSocket
 import android.net.LocalSocketAddress
 import android.os.Process
+import android.system.Os
+import android.system.OsConstants
 import android.util.Log
 import io.nekohasekai.libbox.newStandaloneCommandClient
 import io.nekohasekai.libbox.setCommandSocketPath
 import io.nekohasekai.sfa.Application
 import io.nekohasekai.sfa.database.Settings
 import io.nekohasekai.sfa.ktx.writeTextAtomically
+import io.nekohasekai.sfa.override.RuntimeConfigHelper
 import io.nekohasekai.sfa.override.YamlJsonCodec
 import io.nekohasekai.sfa.utils.DiagnosticRedaction
 import kotlinx.coroutines.CancellationException
@@ -29,8 +32,13 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import java.io.File
+import java.io.FileDescriptor
+import java.io.FileOutputStream
+import java.io.IOException
 import java.io.RandomAccessFile
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.SynchronousQueue
 import java.util.concurrent.ThreadFactory
 import java.util.concurrent.ThreadPoolExecutor
@@ -38,6 +46,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -45,6 +54,11 @@ object RootDaemonController {
     private const val STATE_FILE_NAME = "root-tun.state"
     private const val SHARED_DIRTY_FILE_NAME = "root-tun.shared-dirty"
     private const val CONFIG_FILE_NAME = "runtime-root.json"
+    private const val META_FILE_NAME = "root-tun.meta"
+    private const val BLOCK_IPV6_FLAG_FILE_NAME = "root-tun.block-ipv6"
+    private const val STARTUP_FIFO_NAME = "startup.fifo"
+    private const val RELOAD_FIFO_NAME = "reload.fifo"
+    private const val RELOAD_FALLBACK_FILE_NAME = "reload-fallback.json"
     private const val STDERR_FILE_NAME = "root-stderr.log"
     private const val PID_FILE_NAME = "root-tun.pid"
     private const val DNS_RULES_FILE_NAME = "root-tun-dns.rules"
@@ -52,14 +66,26 @@ object RootDaemonController {
     private const val BOOT_SCRIPT_PATH = "/data/adb/service.d/narabox_start.sh"
     private const val TERM_WAIT_MS = 9_000L
     private const val KILL_WAIT_MS = 3_000L
+    private const val SOCKET_PROBE_TIMEOUT_MS = 1_500L
+    private const val STARTUP_FIFO_WRITE_TIMEOUT_MS = 10_000L
 
     private val stopping = AtomicBoolean(false)
     private val operationMutex = Mutex()
+    private val reloadMutex = Mutex()
     private val bootScriptMutex = Mutex()
     private val _isSyncingBootScript = MutableStateFlow(false)
     val isSyncingBootScript: StateFlow<Boolean> = _isSyncingBootScript.asStateFlow()
     private val launchGeneration = AtomicLong(0L)
+
+    @Volatile
+    private var cachedLocalHttpProxy: Pair<String, Int>? = null
+
+    @Volatile
+    private var cachedLocalSocksProxy: Pair<String, Int>? = null
     private val rpcThreadSeq = AtomicInteger(0)
+
+    // Dedicated bounded executor with AbortPolicy so stalled reload RPCs can never fall back to
+    // CallerRunsPolicy and bypass withTimeout(45_000L) / invokeOnCancellation on the caller thread.
     private val rpcExecutor = ThreadPoolExecutor(
         0,
         4,
@@ -69,7 +95,22 @@ object RootDaemonController {
         ThreadFactory { r ->
             Thread(r, "narabox-root-rpc-${rpcThreadSeq.incrementAndGet()}").apply { isDaemon = true }
         },
-        ThreadPoolExecutor.CallerRunsPolicy(),
+        ThreadPoolExecutor.AbortPolicy(),
+    )
+    private val probeThreadSeq = AtomicInteger(0)
+
+    // Dedicated bounded executor with AbortPolicy so stalled probes can never fall back to
+    // CallerRunsPolicy and bypass SOCKET_PROBE_TIMEOUT_MS on the caller thread.
+    private val probeExecutor = ThreadPoolExecutor(
+        0,
+        2,
+        15L,
+        TimeUnit.SECONDS,
+        SynchronousQueue(),
+        ThreadFactory { r ->
+            Thread(r, "narabox-sock-probe-${probeThreadSeq.incrementAndGet()}").apply { isDaemon = true }
+        },
+        ThreadPoolExecutor.AbortPolicy(),
     )
     private val WHITESPACE_REGEX = Regex("\\s+")
 
@@ -85,6 +126,92 @@ object RootDaemonController {
         val startTimeTicks: Long,
     )
 
+    internal data class RuntimeMeta(
+        val localProxy: Pair<String, Int>? = null,
+        val localSocks: Pair<String, Int>? = null,
+        val extraTables: Set<Int> = emptySet(),
+        val extraRuleIndexes: Set<Int> = emptySet(),
+        val extraFallbackRuleIndexes: Set<Int> = emptySet(),
+    )
+
+    private class FifoDelivery(
+        private val fifoFile: File,
+        private val payload: ByteArray,
+    ) {
+        private val done = CountDownLatch(1)
+        private val errorRef = AtomicReference<Throwable?>(null)
+        private val fdRef = AtomicReference<FileDescriptor?>(null)
+        private val aborted = AtomicBoolean(false)
+        private val cleanedUp = AtomicBoolean(false)
+        private val writerThread = Thread(
+            {
+                try {
+                    // Open strictly with O_WRONLY (NO O_CREAT / O_TRUNC) so if narabox-root timed
+                    // out and unlinked the FIFO before open() runs, we fail with ENOENT instead of
+                    // creating a plaintext regular config file on disk.
+                    val openedFd = Os.open(fifoFile.absolutePath, OsConstants.O_WRONLY, 0)
+                    fdRef.set(openedFd)
+                    if (aborted.get()) {
+                        closeOwnedFd()
+                        return@Thread
+                    }
+                    val st = Os.fstat(openedFd)
+                    if (!OsConstants.S_ISFIFO(st.st_mode)) {
+                        closeOwnedFd()
+                        throw IOException("Refusing to write config to non-FIFO path")
+                    }
+                    val out = FileOutputStream(openedFd)
+                    if (!aborted.get()) {
+                        out.write(payload)
+                        out.flush()
+                    }
+                } catch (t: Throwable) {
+                    if (!aborted.get()) {
+                        errorRef.compareAndSet(null, t)
+                    }
+                } finally {
+                    closeOwnedFd()
+                    done.countDown()
+                }
+            },
+            "narabox-fifo-writer",
+        ).apply { isDaemon = true }
+
+        private fun closeOwnedFd() {
+            val fd = fdRef.getAndSet(null) ?: return
+            if (fd.valid()) {
+                runCatching { Os.close(fd) }
+            }
+        }
+
+        fun start(): FifoDelivery {
+            writerThread.start()
+            return this
+        }
+
+        fun awaitWritten(timeoutMs: Long): Boolean = done.await(timeoutMs, TimeUnit.MILLISECONDS)
+
+        fun error(): Throwable? = errorRef.get()
+
+        fun abortAndCleanup() {
+            if (!cleanedUp.compareAndSet(false, true)) return
+            aborted.set(true)
+            if (done.count > 0L) {
+                // Close any already-opened FIFO fd (unblocks stalled >64KB writes), and open
+                // O_RDONLY | O_NONBLOCK to pair-unblock a writer blocked inside open(O_WRONLY).
+                closeOwnedFd()
+                runCatching {
+                    val fd = Os.open(fifoFile.absolutePath, OsConstants.O_RDONLY or OsConstants.O_NONBLOCK, 0)
+                    runCatching { Os.close(fd) }
+                }
+                writerThread.interrupt()
+                done.await(500L, TimeUnit.MILLISECONDS)
+            }
+            closeOwnedFd()
+            runCatching { fifoFile.delete() }
+        }
+    }
+
     private fun filesDir(): File = Application.application.filesDir
 
     private fun workingDir(): File = Application.application.getExternalFilesDir(null) ?: filesDir()
@@ -97,12 +224,22 @@ object RootDaemonController {
 
     private fun configFile(): File = File(filesDir(), CONFIG_FILE_NAME)
 
+    private fun metaFile(): File = File(filesDir(), META_FILE_NAME)
+
     private fun stderrFile(): File = File(filesDir(), STDERR_FILE_NAME)
 
     private fun pidFile(): File = File(filesDir(), PID_FILE_NAME)
 
     // Dedicated directory for the root daemon: NEVER share filesDir/command.sock with libbox CommandServer.
     private fun rootBaseDir(): File = File(filesDir(), "root-tun")
+
+    private fun blockIpv6FlagFile(): File = File(rootBaseDir(), BLOCK_IPV6_FLAG_FILE_NAME)
+
+    private fun startupFifoFile(): File = File(rootBaseDir(), STARTUP_FIFO_NAME)
+
+    private fun reloadFifoFile(): File = File(rootBaseDir(), RELOAD_FIFO_NAME)
+
+    private fun reloadFallbackFile(): File = File(rootBaseDir(), RELOAD_FALLBACK_FILE_NAME)
 
     private fun dnsRulesFile(): File = File(rootBaseDir(), DNS_RULES_FILE_NAME)
 
@@ -111,6 +248,139 @@ object RootDaemonController {
     private fun commandSockFile(): File = File(rootBaseDir(), "command.sock")
 
     private fun commandSockTmpFile(): File = File(rootBaseDir(), "command.sock.tmp")
+
+    private fun formatHostPort(host: String, port: Int): String = if (host.contains(':') && !host.startsWith('[')) "[$host]:$port" else "$host:$port"
+
+    private fun parseHostPort(value: String): Pair<String, Int>? {
+        val colon = value.lastIndexOf(':')
+        if (colon <= 0 || colon >= value.lastIndex) return null
+        val host = value.substring(0, colon).trim().removeSurrounding("[", "]")
+        val port = value.substring(colon + 1).trim().toIntOrNull() ?: return null
+        return if (host.isNotBlank() && port in 1..65535) host to port else null
+    }
+
+    internal fun formatRuntimeMeta(meta: RuntimeMeta): String = buildString {
+        meta.localProxy?.let { (host, port) ->
+            if (host.isNotBlank() && port in 1..65535) {
+                append("local_proxy=").append(formatHostPort(host, port)).append('\n')
+            }
+        }
+        meta.localSocks?.let { (host, port) ->
+            if (host.isNotBlank() && port in 1..65535) {
+                append("local_socks=").append(formatHostPort(host, port)).append('\n')
+            }
+        }
+        val tables = meta.extraTables.filter { it > 0 && it != 2022 }.sorted()
+        if (tables.isNotEmpty()) {
+            append("tables=").append(tables.joinToString(",")).append('\n')
+        }
+        val rules = meta.extraRuleIndexes.filter { it > 0 && it != 9000 }.sorted()
+        if (rules.isNotEmpty()) {
+            append("rules=").append(rules.joinToString(",")).append('\n')
+        }
+        val fallbackRules = meta.extraFallbackRuleIndexes.filter { it > 0 && it != 32768 }.sorted()
+        if (fallbackRules.isNotEmpty()) {
+            append("fallback_rules=").append(fallbackRules.joinToString(",")).append('\n')
+        }
+    }
+
+    internal fun parseRuntimeMeta(raw: String): RuntimeMeta {
+        var localProxy: Pair<String, Int>? = null
+        var localSocks: Pair<String, Int>? = null
+        val tables = LinkedHashSet<Int>()
+        val rules = LinkedHashSet<Int>()
+        val fallbackRules = LinkedHashSet<Int>()
+        for (line in raw.lineSequence()) {
+            val trimmed = line.trim()
+            val eq = trimmed.indexOf('=')
+            if (eq <= 0) continue
+            val key = trimmed.substring(0, eq).trim()
+            val value = trimmed.substring(eq + 1).trim()
+            when (key) {
+                "local_proxy" -> parseHostPort(value)?.let { localProxy = it }
+                "local_socks" -> parseHostPort(value)?.let { localSocks = it }
+                "tables" -> value.split(',').mapNotNull { it.trim().toIntOrNull() }
+                    .filter { it > 0 && it != 2022 }
+                    .forEach(tables::add)
+                "rules" -> value.split(',').mapNotNull { it.trim().toIntOrNull() }
+                    .filter { it > 0 && it != 9000 }
+                    .forEach(rules::add)
+                "fallback_rules" -> value.split(',').mapNotNull { it.trim().toIntOrNull() }
+                    .filter { it > 0 && it != 32768 }
+                    .forEach(fallbackRules::add)
+            }
+        }
+        return RuntimeMeta(
+            localProxy = localProxy,
+            localSocks = localSocks,
+            extraTables = tables.toSet(),
+            extraRuleIndexes = rules.toSet(),
+            extraFallbackRuleIndexes = fallbackRules.toSet(),
+        )
+    }
+
+    private fun extractRuntimeMetaFromJson(compiledJson: String): RuntimeMeta {
+        val routing = extractConfiguredTunRoutingSpecFromText(compiledJson)
+        val localProxy = RuntimeConfigHelper.extractLocalProxyEndpoint(compiledJson)
+        val localSocks = RuntimeConfigHelper.extractLocalSocksEndpoint(compiledJson)
+        return RuntimeMeta(
+            localProxy = localProxy,
+            localSocks = localSocks,
+            extraTables = routing.tables,
+            extraRuleIndexes = routing.ruleIndexes,
+            extraFallbackRuleIndexes = routing.fallbackRuleIndexes,
+        )
+    }
+
+    private fun writeRuntimeMeta(meta: RuntimeMeta) {
+        cachedLocalHttpProxy = meta.localProxy
+        cachedLocalSocksProxy = meta.localSocks
+        val text = formatRuntimeMeta(meta)
+        val file = metaFile()
+        if (text.isEmpty()) {
+            file.delete()
+        } else {
+            runCatching { file.writeTextAtomically(text, ownerOnly = true) }
+        }
+    }
+
+    private fun readRuntimeMeta(): RuntimeMeta {
+        val file = metaFile()
+        if (!file.exists()) return RuntimeMeta()
+        val raw = runCatching { file.readText() }.getOrNull() ?: return RuntimeMeta()
+        return parseRuntimeMeta(raw)
+    }
+
+    /** Non-sensitive active local loopback HTTP/mixed proxy endpoint for ROOT_TUN mode. */
+    fun readActiveLocalHttpProxy(): Pair<String, Int>? = cachedLocalHttpProxy ?: readRuntimeMeta().localProxy.also {
+        if (it != null) cachedLocalHttpProxy = it
+    }
+
+    /** Non-sensitive active local loopback SOCKS5 proxy endpoint for ROOT_TUN mode. */
+    fun readActiveLocalSocksProxy(): Pair<String, Int>? = cachedLocalSocksProxy ?: readRuntimeMeta().localSocks.also {
+        if (it != null) cachedLocalSocksProxy = it
+    }
+
+    private fun writeBlockIpv6Flag(enabled: Boolean) {
+        val baseDir = rootBaseDir().apply { mkdirs() }
+        val file = File(baseDir, BLOCK_IPV6_FLAG_FILE_NAME)
+        runCatching {
+            file.writeTextAtomically(if (enabled) "1\n" else "0\n", ownerOnly = true)
+        }
+    }
+
+    private fun readBlockIpv6FlagText(): String? {
+        val file = blockIpv6FlagFile()
+        if (!file.exists()) return null
+        return runCatching { file.readText() }.getOrNull()
+    }
+
+    private fun createConfigFifo(fifo: File): Boolean = runCatching {
+        fifo.parentFile?.mkdirs()
+        fifo.delete()
+        Os.mkfifo(fifo.absolutePath, 0b110_000_000)
+        true
+    }.getOrDefault(false)
 
     /** Point libbox standalone command clients at the root daemon socket while Root TUN is active. */
     private val commandSocketPathLock = Any()
@@ -175,7 +445,9 @@ object RootDaemonController {
 
     private fun readProcStat(pid: Int): ProcStat? {
         if (pid <= 0) return null
-        val res = LibsuConfig.job("IFS= read -r stat_line < /proc/$pid/stat 2>/dev/null && printf '%s\\n' \"\$stat_line\"").exec()
+        val res = runCatching {
+            LibsuConfig.job("IFS= read -r stat_line < /proc/$pid/stat 2>/dev/null && printf '%s\\n' \"\$stat_line\"").exec()
+        }.getOrNull() ?: return null
         if (!res.isSuccess || res.out.isEmpty()) return null
         val statLine = res.out.firstOrNull() ?: return null
         val rparen = statLine.lastIndexOf(')')
@@ -193,7 +465,9 @@ object RootDaemonController {
     }
 
     private fun isNaraboxDaemonPid(pid: Int): Boolean {
-        val res = LibsuConfig.job("tr '\\000' ' ' < /proc/$pid/cmdline 2>/dev/null").exec()
+        val res = runCatching {
+            LibsuConfig.job("tr '\\000' ' ' < /proc/$pid/cmdline 2>/dev/null").exec()
+        }.getOrNull() ?: return false
         if (!res.isSuccess) return false
         return res.out.joinToString(" ").contains("narabox-root")
     }
@@ -227,12 +501,30 @@ object RootDaemonController {
     private fun isCommandSocketReady(): Boolean {
         val sock = commandSockFile()
         if (!sock.exists()) return false
-        return runCatching {
-            LocalSocket().use { client ->
-                client.connect(LocalSocketAddress(sock.absolutePath, LocalSocketAddress.Namespace.FILESYSTEM))
+        val client = LocalSocket()
+        val future = try {
+            probeExecutor.submit<Boolean> {
+                try {
+                    // Do NOT call client.soTimeout before connect(): Android LocalSocket has no
+                    // underlying fd until connect() runs and throws IOException("socket not created").
+                    // The connect() call is bounded externally by future.get(SOCKET_PROBE_TIMEOUT_MS).
+                    client.connect(LocalSocketAddress(sock.absolutePath, LocalSocketAddress.Namespace.FILESYSTEM))
+                    true
+                } finally {
+                    runCatching { client.close() }
+                }
             }
-            true
-        }.getOrDefault(false)
+        } catch (_: Throwable) {
+            runCatching { client.close() }
+            return false
+        }
+        return try {
+            future.get(SOCKET_PROBE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        } catch (_: Throwable) {
+            runCatching { client.close() }
+            future.cancel(true)
+            false
+        }
     }
 
     suspend fun probeRunning(): Boolean = withContext(Dispatchers.IO) {
@@ -250,11 +542,16 @@ object RootDaemonController {
             // here in case VPN auto_redirect is active). Persist a shared-dirty marker so the next
             // stopInternal() / ServiceTransitions pass still cleans crashed sing-tun chains & routes.
             if (hasNaraboxLeftoverArtifacts()) {
-                val (extraTables, extraRuleIndexes) = extractConfiguredTunRouting(configFile())
-                val mergedTables = parseSharedDirtyTables(sharedDirtyFile()) + extraTables
-                val mergedRuleIndexes = parseSharedDirtyRuleIndexes(sharedDirtyFile()) + extraRuleIndexes
+                val cfgRouting = extractConfiguredTunRoutingSpec(configFile())
+                val meta = readRuntimeMeta()
+                val mergedTables = parseSharedDirtyTables(sharedDirtyFile()) + cfgRouting.tables + meta.extraTables
+                val mergedRuleIndexes = parseSharedDirtyRuleIndexes(sharedDirtyFile()) + cfgRouting.ruleIndexes + meta.extraRuleIndexes
+                val mergedFallbackIndexes =
+                    parseSharedDirtyFallbackRuleIndexes(sharedDirtyFile()) + cfgRouting.fallbackRuleIndexes + meta.extraFallbackRuleIndexes
                 runCatching {
-                    sharedDirtyFile().writeTextAtomically(formatSharedDirtyMarker(mergedTables, mergedRuleIndexes))
+                    sharedDirtyFile().writeTextAtomically(
+                        formatSharedDirtyMarker(mergedTables, mergedRuleIndexes, mergedFallbackIndexes),
+                    )
                 }
                 val ownCleanOk = runResidualCleanupShell(includeSharedSingTun = false)
                 if (ownCleanOk) {
@@ -262,6 +559,13 @@ object RootDaemonController {
                 }
                 stateFile().delete()
                 pidFile().delete()
+                cachedLocalHttpProxy = null
+                cachedLocalSocksProxy = null
+                metaFile().delete()
+                blockIpv6FlagFile().delete()
+                startupFifoFile().delete()
+                reloadFifoFile().delete()
+                reloadFallbackFile().delete()
                 commandSockFile().delete()
                 commandSockTmpFile().delete()
             }
@@ -273,6 +577,8 @@ object RootDaemonController {
     private fun hasNaraboxLeftoverArtifacts(): Boolean {
         val legacyRules = File(filesDir(), DNS_RULES_FILE_NAME)
         return stateFile().exists() || pidFile().exists() ||
+            metaFile().exists() || blockIpv6FlagFile().exists() ||
+            startupFifoFile().exists() || reloadFifoFile().exists() || reloadFallbackFile().exists() ||
             commandSockFile().exists() || commandSockTmpFile().exists() ||
             dnsRulesFile().exists() || dnsDirtyFile().exists() || legacyRules.exists()
     }
@@ -283,6 +589,7 @@ object RootDaemonController {
     internal fun formatSharedDirtyMarker(
         extraTables: Set<Int>,
         extraRuleIndexes: Set<Int> = emptySet(),
+        extraFallbackRuleIndexes: Set<Int> = emptySet(),
     ): String {
         val tableTokens = extraTables
             .filter { it > 0 && it != 2022 }
@@ -292,7 +599,11 @@ object RootDaemonController {
             .filter { it > 0 && it != 9000 }
             .sorted()
             .map { "rule:$it" }
-        return (tableTokens + ruleTokens)
+        val fallbackTokens = extraFallbackRuleIndexes
+            .filter { it > 0 && it != 32768 }
+            .sorted()
+            .map { "fallback:$it" }
+        return (tableTokens + ruleTokens + fallbackTokens)
             .joinToString(",")
             .ifEmpty { "dirty" }
     }
@@ -323,12 +634,28 @@ object RootDaemonController {
         }.getOrDefault(emptySet())
     }
 
+    internal fun parseSharedDirtyFallbackRuleIndexes(file: File): Set<Int> {
+        if (!file.exists()) return emptySet()
+        return runCatching {
+            file.readText()
+                .split(',', '\n', ' ')
+                .mapNotNull { token ->
+                    val trimmed = token.trim()
+                    if (!trimmed.startsWith("fallback:")) return@mapNotNull null
+                    trimmed.removePrefix("fallback:").toIntOrNull()
+                }
+                .filter { it > 0 && it != 32768 }
+                .toSet()
+        }.getOrDefault(emptySet())
+    }
+
     suspend fun start(
         compiledJson: String,
         onGenerationAssigned: ((Long) -> Unit)? = null,
     ): Result<Unit> = withContext(Dispatchers.IO) {
         operationMutex.withLock {
             var launchedPid: Int? = null
+            var startupFifoDelivery: FifoDelivery? = null
             try {
                 val bin = binaryFile()
                 require(bin.exists()) { "libboxcore.so missing at ${bin.absolutePath}" }
@@ -340,22 +667,41 @@ object RootDaemonController {
                 val gen = launchGeneration.incrementAndGet()
                 onGenerationAssigned?.invoke(gen)
 
-                val cfg = configFile()
-                cfg.writeTextAtomically(compiledJson, ownerOnly = true)
-
-                val logFile = stderrFile()
-                logFile.delete()
-                logFile.writeText("")
-
                 val myUid = Process.myUid()
                 val workDir = workingDir().apply { mkdirs() }
                 val tempDir = Application.application.cacheDir.apply { mkdirs() }
                 val baseDir = rootBaseDir().apply { mkdirs() }
                 val pidPath = pidFile().absolutePath
 
+                // Clear any legacy plaintext runtime-root.json on disk and persist only
+                // non-sensitive runtime metadata (local proxy port & custom table/rule indexes).
+                configFile().delete()
+                writeRuntimeMeta(extractRuntimeMetaFromJson(compiledJson))
+                writeBlockIpv6Flag(!Settings.tunIpv6Enabled && Settings.tunRootBlockIpv6)
+
+                val startupFifo = startupFifoFile()
+                val reloadFifo = reloadFifoFile().apply { delete() }
+                val reloadFallback = reloadFallbackFile().apply { delete() }
+                val configArgPath: String
+                if (createConfigFifo(startupFifo)) {
+                    configArgPath = startupFifo.absolutePath
+                    startupFifoDelivery = FifoDelivery(
+                        startupFifo,
+                        compiledJson.toByteArray(StandardCharsets.UTF_8),
+                    ).start()
+                } else {
+                    val cfg = configFile()
+                    cfg.writeTextAtomically(compiledJson, ownerOnly = true)
+                    configArgPath = cfg.absolutePath
+                }
+
+                val logFile = stderrFile()
+                logFile.delete()
+                logFile.writeText("")
+
                 val cmd = buildStartCommand(
                     binPath = bin.absolutePath,
-                    configPath = cfg.absolutePath,
+                    configPath = configArgPath,
                     baseDirPath = baseDir.absolutePath,
                     workingDirPath = workDir.absolutePath,
                     tempDirPath = tempDir.absolutePath,
@@ -366,16 +712,32 @@ object RootDaemonController {
                     oomKillerEnabled = Settings.oomKillerEnabled,
                     oomKillerDisabled = Settings.oomKillerDisabled,
                     oomMemoryLimitMB = Settings.oomMemoryLimitMB,
+                    reloadFifoPath = reloadFifo.absolutePath,
+                    fallbackConfigPath = reloadFallback.absolutePath,
                 )
 
                 val launchRes = runCancellableRootCommand(cmd)
                 if (!launchRes.isSuccess) {
+                    startupFifoDelivery?.abortAndCleanup()
                     val sanitizedErr = DiagnosticRedaction.sanitizeRootOutput(launchRes.err.joinToString("\n"))
                     error("Failed to launch narabox-root: $sanitizedErr")
                 }
                 val pid = launchRes.out.lastOrNull { it.trim().toIntOrNull() != null }?.trim()?.toInt()
                     ?: error("Failed to capture narabox-root PID")
                 launchedPid = pid
+
+                if (startupFifoDelivery != null) {
+                    val written = startupFifoDelivery.awaitWritten(STARTUP_FIFO_WRITE_TIMEOUT_MS)
+                    val writeErr = startupFifoDelivery.error()
+                    startupFifoDelivery.abortAndCleanup()
+                    startupFifoDelivery = null
+                    if (!written || writeErr != null) {
+                        val tail = DiagnosticRedaction.sanitizeRootOutput(readLogTail(logFile))
+                        stopInternal(fallbackPid = pid)
+                        val detail = writeErr?.message ?: "timed out delivering config over FIFO"
+                        error("Failed to pass config to narabox-root: $detail\n$tail")
+                    }
+                }
 
                 var trackedPid = pid
                 var ticks = readProcStat(trackedPid)?.ticks ?: 0L
@@ -439,9 +801,11 @@ object RootDaemonController {
                 stopInternal(fallbackPid = trackedPid)
                 error("Timed out waiting for narabox-root command.sock\n$tail")
             } catch (e: CancellationException) {
+                startupFifoDelivery?.abortAndCleanup()
                 stopInternal(fallbackPid = launchedPid)
                 throw e
             } catch (e: Throwable) {
+                startupFifoDelivery?.abortAndCleanup()
                 // Never leave a half-launched daemon, config or state file behind on errors
                 // after the initial stopInternal().
                 runCatching { stopInternal(fallbackPid = launchedPid) }
@@ -451,67 +815,104 @@ object RootDaemonController {
     }
 
     suspend fun reload(compiledJson: String): Result<Unit> = withContext(Dispatchers.IO) {
-        try {
-            val cfg = configFile()
-            val (state, oldContent, generation) = operationMutex.withLock {
-                val currentState = readState() ?: error("Root TUN daemon is not running")
-                if (!isProcessAlive(currentState)) {
-                    applyCommandSocketPath(false)
-                    error("Root TUN daemon process is gone")
-                }
-                // Point standalone command clients at <filesDir>/root-tun/command.sock while the root daemon runs.
-                applyCommandSocketPath(true)
-                val previous = if (cfg.exists()) cfg.readText() else null
-                cfg.writeTextAtomically(compiledJson, ownerOnly = true)
-                Triple(currentState, previous, launchGeneration.get())
-            }
-
-            var rpcSucceeded = false
+        reloadMutex.withLock {
             try {
-                // Use the same synchronous gRPC ManagedService.ReloadService path as VPN mode
-                // so config errors or failed reloads are reported to the caller immediately.
-                // Go's naraboxroot.ServiceReload enforces a 40s server-side deadline; the 45s
-                // outer timeout guards against transport-level hangs and is converted to a failure.
-                // operationMutex is deliberately released across the blocking RPC so stop() can
-                // abort the daemon promptly instead of waiting 45s.
-                Application.application.setupLibbox()
-                if (stopping.get() || launchGeneration.get() != generation) {
-                    error("Root TUN daemon stopped or restarted during reload")
+                val reloadFifo = reloadFifoFile()
+                val reloadFallback = reloadFallbackFile()
+                var reloadFifoDelivery: FifoDelivery? = null
+                var wroteFallbackFile = false
+                val previousBlockFlag: String?
+                val (state, generation) = operationMutex.withLock {
+                    val currentState = readState() ?: error("Root TUN daemon is not running")
+                    if (!isProcessAlive(currentState)) {
+                        applyCommandSocketPath(false)
+                        error("Root TUN daemon process is gone")
+                    }
+                    // Point standalone command clients at <filesDir>/root-tun/command.sock while the root daemon runs.
+                    applyCommandSocketPath(true)
+                    previousBlockFlag = readBlockIpv6FlagText()
+                    writeBlockIpv6Flag(!Settings.tunIpv6Enabled && Settings.tunRootBlockIpv6)
+                    reloadFallback.delete()
+                    if (createConfigFifo(reloadFifo)) {
+                        reloadFifoDelivery = FifoDelivery(
+                            reloadFifo,
+                            compiledJson.toByteArray(StandardCharsets.UTF_8),
+                        ).start()
+                    } else {
+                        // Dedicated ephemeral fallback file read and immediately unlinked by narabox-root.
+                        reloadFallback.writeTextAtomically(compiledJson, ownerOnly = true)
+                        wroteFallbackFile = true
+                    }
+                    currentState to launchGeneration.get()
                 }
-                withTimeout(45_000L) {
-                    callCancellableReload()
-                    rpcSucceeded = true
-                }
-                if (!isProcessAlive(state)) {
-                    error("Root TUN daemon exited during reload")
-                }
-                Result.success(Unit)
-            } catch (e: TimeoutCancellationException) {
-                withContext(NonCancellable) {
+
+                var rpcSucceeded = false
+                try {
+                    // Use the same synchronous gRPC ManagedService.ReloadService path as VPN mode
+                    // so config errors or failed reloads are reported to the caller immediately.
+                    // Go's naraboxroot.ServiceReload enforces a 40s server-side deadline; the 45s
+                    // outer timeout guards against transport-level hangs and is converted to a failure.
+                    // operationMutex is deliberately released across the blocking RPC so stop() can
+                    // abort the daemon promptly instead of waiting 45s.
+                    Application.application.setupLibbox()
+                    if (stopping.get() || launchGeneration.get() != generation) {
+                        error("Root TUN daemon stopped or restarted during reload")
+                    }
+                    withTimeout(45_000L) {
+                        callCancellableReload()
+                        rpcSucceeded = true
+                    }
+                    if (!isProcessAlive(state)) {
+                        error("Root TUN daemon exited during reload")
+                    }
                     operationMutex.withLock {
-                        if (!rpcSucceeded && oldContent != null && !stopping.get() && launchGeneration.get() == generation && stateFile().exists()) {
-                            restoreConfigFile(cfg, oldContent)
+                        if (!stopping.get() && launchGeneration.get() == generation && stateFile().exists()) {
+                            writeRuntimeMeta(extractRuntimeMetaFromJson(compiledJson))
                         }
                     }
-                }
-                Result.failure(IllegalStateException("Timed out waiting for Root TUN reload", e))
-            } catch (t: Throwable) {
-                // Daemon rolls back in memory to its last good config; restore disk config to match
-                // unless the daemon is being stopped (which deletes runtime-root.json) or restarted.
-                // Run under NonCancellable so caller cancellation does not skip the mutex/restore.
-                withContext(NonCancellable) {
-                    operationMutex.withLock {
-                        if (!rpcSucceeded && oldContent != null && !stopping.get() && launchGeneration.get() == generation && stateFile().exists()) {
-                            restoreConfigFile(cfg, oldContent)
+                    Result.success(Unit)
+                } catch (e: TimeoutCancellationException) {
+                    withContext(NonCancellable) {
+                        reloadFifoDelivery?.abortAndCleanup()
+                        if (wroteFallbackFile) runCatching { reloadFallback.delete() }
+                        operationMutex.withLock {
+                            if (!rpcSucceeded && !stopping.get() && launchGeneration.get() == generation && stateFile().exists()) {
+                                restoreBlockIpv6Flag(previousBlockFlag)
+                            }
                         }
                     }
+                    Result.failure(IllegalStateException("Timed out waiting for Root TUN reload", e))
+                } catch (t: Throwable) {
+                    // Daemon rolls back in memory to lastGoodConfig + lastGoodBlockIPv6Data; restore
+                    // disk flag file to match and remove any ephemeral fallback file.
+                    withContext(NonCancellable) {
+                        reloadFifoDelivery?.abortAndCleanup()
+                        if (wroteFallbackFile) runCatching { reloadFallback.delete() }
+                        operationMutex.withLock {
+                            if (!rpcSucceeded && !stopping.get() && launchGeneration.get() == generation && stateFile().exists()) {
+                                restoreBlockIpv6Flag(previousBlockFlag)
+                            }
+                        }
+                    }
+                    throw t
+                } finally {
+                    reloadFifoDelivery?.abortAndCleanup()
+                    if (wroteFallbackFile) runCatching { reloadFallback.delete() }
                 }
-                throw t
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                Result.failure(e)
             }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Throwable) {
-            Result.failure(e)
+        }
+    }
+
+    private fun restoreBlockIpv6Flag(previousBlockFlag: String?) {
+        val file = blockIpv6FlagFile()
+        if (previousBlockFlag != null) {
+            runCatching { file.writeTextAtomically(previousBlockFlag, ownerOnly = true) }
+        } else {
+            runCatching { file.delete() }
         }
     }
 
@@ -521,19 +922,18 @@ object RootDaemonController {
             // Closing the underlying gRPC connection cancels Go's c.ctx and unblocks JNI serviceReload().
             runCatching { client.disconnect() }
         }
-        rpcExecutor.execute {
-            try {
-                client.use { it.serviceReload() }
-                if (cont.isActive) cont.resume(Unit)
-            } catch (t: Throwable) {
-                if (cont.isActive) cont.resumeWithException(t)
+        try {
+            rpcExecutor.execute {
+                try {
+                    client.use { it.serviceReload() }
+                    if (cont.isActive) cont.resume(Unit)
+                } catch (t: Throwable) {
+                    if (cont.isActive) cont.resumeWithException(t)
+                }
             }
-        }
-    }
-
-    private fun restoreConfigFile(cfg: File, oldContent: String) {
-        runCatching {
-            cfg.writeTextAtomically(oldContent, ownerOnly = true)
+        } catch (e: RejectedExecutionException) {
+            runCatching { client.disconnect() }
+            if (cont.isActive) cont.resumeWithException(e)
         }
     }
 
@@ -572,11 +972,19 @@ object RootDaemonController {
         oomKillerEnabled: Boolean,
         oomKillerDisabled: Boolean,
         oomMemoryLimitMB: Int,
+        reloadFifoPath: String? = null,
+        fallbackConfigPath: String? = null,
     ): String = buildString {
         append("nohup ")
         append(shellQuote(binPath))
         append(" narabox-root")
         append(" --config-file ").append(shellQuote(configPath))
+        if (!reloadFifoPath.isNullOrBlank()) {
+            append(" --reload-fifo ").append(shellQuote(reloadFifoPath))
+        }
+        if (!fallbackConfigPath.isNullOrBlank()) {
+            append(" --fallback-config-file ").append(shellQuote(fallbackConfigPath))
+        }
         append(" --base-dir ").append(shellQuote(baseDirPath))
         append(" --working-dir ").append(shellQuote(workingDirPath))
         append(" --temp-dir ").append(shellQuote(tempDirPath))
@@ -594,24 +1002,29 @@ object RootDaemonController {
                 append(" --oom-memory-limit ").append(oomMemoryLimitMB.toLong() * 1024L * 1024L)
             }
         }
-        append(" > ").append(shellQuote(logPath))
+        // Open in append mode (O_APPEND) so narabox-root's periodic ftruncate(0) log rotation never
+        // leaves sparse NUL holes at the old file offset (logFile.writeText("") clears it on start).
+        append(" >> ").append(shellQuote(logPath))
         append(" 2>&1 </dev/null & echo $!")
     }
 
     internal fun buildVerifiedSignalScript(pid: Int, expectedTicks: Long, signal: String): String = """
-        IFS= read -r stat_line < /proc/$pid/stat 2>/dev/null || exit 0
-        rest=${'$'}{stat_line##*) }
-        set -f
-        set -- ${'$'}rest
-        set +f
-        [ "${'$'}1" != "Z" ] && [ "${'$'}{20}" = "$expectedTicks" ] && kill -$signal $pid 2>/dev/null || true
+        (
+          IFS= read -r stat_line < /proc/$pid/stat 2>/dev/null || exit 0
+          rest=${'$'}{stat_line##*) }
+          set -f
+          set -- ${'$'}rest
+          set +f
+          [ "${'$'}1" != "Z" ] && [ "${'$'}{20}" = "$expectedTicks" ] && kill -$signal $pid 2>/dev/null || true
+        )
     """.trimIndent()
 
     /**
      * Single-shell stop script: verifies non-zombie state and starttime ticks (when expectedTicks > 0)
      * before sending SIGTERM and before escalating to SIGKILL, avoiding PID-reuse TOCTOU and replacing
      * up to ~120 per-100ms Java->su round-trips with one root shell invocation (using POSIX sh
-     * builtin `read` to avoid forking `cat` on every poll iteration).
+     * builtin `read` to avoid forking `cat` on every poll iteration). Wrapped in a POSIX subshell
+     * `(...)` so `exit` never terminates libsu's persistent `su` shell process.
      */
     internal fun buildStopAndWaitScript(
         pid: Int,
@@ -625,38 +1038,25 @@ object RootDaemonController {
             "true"
         }
         return """
-            is_target_alive() {
-              IFS= read -r stat_line < /proc/$pid/stat 2>/dev/null || return 1
-              rest=${'$'}{stat_line##*) }
-              set -f
-              set -- ${'$'}rest
-              set +f
-              [ "${'$'}1" != "Z" ] && $ticksCheck
-            }
-            if ! is_target_alive; then
-              echo NOT_RUNNING
-              exit 0
-            fi
-            kill -TERM $pid 2>/dev/null || true
-            i=0
-            while [ "${'$'}i" -lt $termWaitTenths ]; do
+            (
+              is_target_alive() {
+                IFS= read -r stat_line < /proc/$pid/stat 2>/dev/null || return 1
+                rest=${'$'}{stat_line##*) }
+                set -f
+                set -- ${'$'}rest
+                set +f
+                [ "${'$'}1" != "Z" ] && $ticksCheck
+              }
               if ! is_target_alive; then
-                echo EXITED_CLEAN
+                echo NOT_RUNNING
                 exit 0
               fi
-              if sleep 0.1 2>/dev/null; then
-                i=${'$'}((i + 1))
-              else
-                sleep 1
-                i=${'$'}((i + 10))
-              fi
-            done
-            if is_target_alive; then
-              kill -KILL $pid 2>/dev/null || true
+              kill -TERM $pid 2>/dev/null || true
               i=0
-              while [ "${'$'}i" -lt $killWaitTenths ]; do
+              while [ "${'$'}i" -lt $termWaitTenths ]; do
                 if ! is_target_alive; then
-                  break
+                  echo EXITED_CLEAN
+                  exit 0
                 fi
                 if sleep 0.1 2>/dev/null; then
                   i=${'$'}((i + 1))
@@ -665,32 +1065,75 @@ object RootDaemonController {
                   i=${'$'}((i + 10))
                 fi
               done
-              echo KILLED
-            else
-              echo EXITED_CLEAN
-            fi
+              if is_target_alive; then
+                kill -KILL $pid 2>/dev/null || true
+                i=0
+                while [ "${'$'}i" -lt $killWaitTenths ]; do
+                  if ! is_target_alive; then
+                    break
+                  fi
+                  if sleep 0.1 2>/dev/null; then
+                    i=${'$'}((i + 1))
+                  else
+                    sleep 1
+                    i=${'$'}((i + 10))
+                  fi
+                done
+                echo KILLED
+              else
+                echo EXITED_CLEAN
+              fi
+            )
         """.trimIndent()
     }
 
-    internal fun extractConfiguredTunRouting(cfg: File): Pair<Set<Int>, Set<Int>> {
-        if (!cfg.exists()) return emptySet<Int>() to emptySet()
+    internal data class ConfiguredTunRoutingSpec(
+        val tables: Set<Int> = emptySet(),
+        val ruleIndexes: Set<Int> = emptySet(),
+        val fallbackRuleIndexes: Set<Int> = emptySet(),
+    )
+
+    internal fun extractConfiguredTunRoutingSpec(cfg: File): ConfiguredTunRoutingSpec {
+        if (!cfg.exists()) return ConfiguredTunRoutingSpec()
         return runCatching {
-            val obj = YamlJsonCodec.parseConfigToJsonObject(cfg.readText())
-            val inbounds = obj["inbounds"] as? JsonArray ?: return@runCatching emptySet<Int>() to emptySet()
-            val tables = LinkedHashSet<Int>()
-            val ruleIndexes = LinkedHashSet<Int>()
-            for (elem in inbounds) {
-                val inb = elem as? JsonObject ?: continue
-                if ((inb["type"] as? JsonPrimitive)?.contentOrNull != "tun") continue
-                (inb["iproute2_table_index"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull()
-                    ?.takeIf { it > 0 && it != 2022 }
-                    ?.let(tables::add)
-                (inb["iproute2_rule_index"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull()
-                    ?.takeIf { it > 0 && it != 9000 }
-                    ?.let(ruleIndexes::add)
-            }
-            tables.toSet() to ruleIndexes.toSet()
-        }.getOrDefault(emptySet<Int>() to emptySet())
+            extractConfiguredTunRoutingSpecFromText(cfg.readText())
+        }.getOrDefault(ConfiguredTunRoutingSpec())
+    }
+
+    internal fun extractConfiguredTunRoutingSpecFromText(rawText: String): ConfiguredTunRoutingSpec = runCatching {
+        val obj = YamlJsonCodec.parseConfigToJsonObject(rawText)
+        val inbounds = obj["inbounds"] as? JsonArray ?: return@runCatching ConfiguredTunRoutingSpec()
+        val tables = LinkedHashSet<Int>()
+        val ruleIndexes = LinkedHashSet<Int>()
+        val fallbackRuleIndexes = LinkedHashSet<Int>()
+        for (elem in inbounds) {
+            val inb = elem as? JsonObject ?: continue
+            if ((inb["type"] as? JsonPrimitive)?.contentOrNull != "tun") continue
+            (inb["iproute2_table_index"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull()
+                ?.takeIf { it > 0 && it != 2022 }
+                ?.let(tables::add)
+            (inb["iproute2_rule_index"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull()
+                ?.takeIf { it > 0 && it != 9000 }
+                ?.let(ruleIndexes::add)
+            (inb["iproute2_auto_redirect_fallback_rule_index"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull()
+                ?.takeIf { it > 0 && it != 32768 }
+                ?.let(fallbackRuleIndexes::add)
+        }
+        ConfiguredTunRoutingSpec(
+            tables = tables.toSet(),
+            ruleIndexes = ruleIndexes.toSet(),
+            fallbackRuleIndexes = fallbackRuleIndexes.toSet(),
+        )
+    }.getOrDefault(ConfiguredTunRoutingSpec())
+
+    internal fun extractConfiguredTunRouting(cfg: File): Pair<Set<Int>, Set<Int>> {
+        val spec = extractConfiguredTunRoutingSpec(cfg)
+        return spec.tables to spec.ruleIndexes
+    }
+
+    internal fun extractConfiguredTunRoutingFromText(rawText: String): Pair<Set<Int>, Set<Int>> {
+        val spec = extractConfiguredTunRoutingSpecFromText(rawText)
+        return spec.tables to spec.ruleIndexes
     }
 
     internal fun extractConfiguredRouteTables(cfg: File): Set<Int> = extractConfiguredTunRouting(cfg).first
@@ -735,9 +1178,12 @@ object RootDaemonController {
         applyCommandSocketPath(false)
         val hadLeftovers = hasLeftoverState()
         val hadSharedDirty = sharedDirtyFile().exists()
-        val (cfgTables, cfgRuleIndexes) = extractConfiguredTunRouting(configFile())
-        val extraTables = cfgTables + parseSharedDirtyTables(sharedDirtyFile())
-        val extraRuleIndexes = cfgRuleIndexes + parseSharedDirtyRuleIndexes(sharedDirtyFile())
+        val cfgRouting = extractConfiguredTunRoutingSpec(configFile())
+        val meta = readRuntimeMeta()
+        val extraTables = cfgRouting.tables + meta.extraTables + parseSharedDirtyTables(sharedDirtyFile())
+        val extraRuleIndexes = cfgRouting.ruleIndexes + meta.extraRuleIndexes + parseSharedDirtyRuleIndexes(sharedDirtyFile())
+        val extraFallbackRuleIndexes =
+            cfgRouting.fallbackRuleIndexes + meta.extraFallbackRuleIndexes + parseSharedDirtyFallbackRuleIndexes(sharedDirtyFile())
         var target: DaemonState? = null
         var exitedCleanlyOnTerm = false
         var needsResidualCleanup = false
@@ -772,6 +1218,7 @@ object RootDaemonController {
                         includeSharedSingTun = true,
                         extraRouteTables = extraTables,
                         extraRuleIndexes = extraRuleIndexes,
+                        extraFallbackRuleIndexes = extraFallbackRuleIndexes,
                     )
                 }.getOrDefault(false)
             }
@@ -779,6 +1226,13 @@ object RootDaemonController {
             stateFile().delete()
             pidFile().delete()
             configFile().delete()
+            cachedLocalHttpProxy = null
+            cachedLocalSocksProxy = null
+            metaFile().delete()
+            blockIpv6FlagFile().delete()
+            startupFifoFile().delete()
+            reloadFifoFile().delete()
+            reloadFallbackFile().delete()
             commandSockFile().delete()
             commandSockTmpFile().delete()
             if (sharedCleanupSucceeded) {
@@ -786,7 +1240,9 @@ object RootDaemonController {
                 dnsDirtyFile().delete()
             } else if (needsResidualCleanup) {
                 runCatching {
-                    sharedDirtyFile().writeTextAtomically(formatSharedDirtyMarker(extraTables, extraRuleIndexes))
+                    sharedDirtyFile().writeTextAtomically(
+                        formatSharedDirtyMarker(extraTables, extraRuleIndexes, extraFallbackRuleIndexes),
+                    )
                 }
             }
 
@@ -806,6 +1262,7 @@ object RootDaemonController {
         includeSharedSingTun: Boolean = true,
         extraRouteTables: Set<Int> = emptySet(),
         extraRuleIndexes: Set<Int> = emptySet(),
+        extraFallbackRuleIndexes: Set<Int> = emptySet(),
     ): Boolean {
         val script = buildResidualCleanupScript(
             rulesFilePath = dnsRulesFile().absolutePath,
@@ -814,8 +1271,14 @@ object RootDaemonController {
             includeSharedSingTun = includeSharedSingTun,
             extraRouteTables = extraRouteTables,
             extraRuleIndexes = extraRuleIndexes,
+            extraFallbackRuleIndexes = extraFallbackRuleIndexes,
         )
-        return LibsuConfig.job(script).exec().isSuccess
+        val res = LibsuConfig.job(script).exec()
+        if (!res.isSuccess) {
+            val diag = DiagnosticRedaction.sanitizeRootOutput((res.err + res.out).takeLast(8).joinToString(" | "))
+            Log.w("RootDaemonController", "residual cleanup shell failed (shared=$includeSharedSingTun, code=${res.code}): $diag")
+        }
+        return res.isSuccess
     }
 
     internal fun buildResidualCleanupScript(
@@ -825,6 +1288,7 @@ object RootDaemonController {
         includeSharedSingTun: Boolean = true,
         extraRouteTables: Set<Int> = emptySet(),
         extraRuleIndexes: Set<Int> = emptySet(),
+        extraFallbackRuleIndexes: Set<Int> = emptySet(),
     ): String {
         val rulesPath = shellQuote(rulesFilePath)
         val rulesTmpPath = shellQuote("$rulesFilePath.tmp")
@@ -833,15 +1297,18 @@ object RootDaemonController {
         val legacyPrioPath = shellQuote(legacyPrioFilePath)
         val tablesToClean = (setOf(2022) + extraRouteTables.filter { it > 0 }).sorted()
         val ruleIndexesToClean = (setOf(9000) + extraRuleIndexes.filter { it > 0 }).sorted()
+        val fallbackRuleIndexesToClean = (setOf(32768) + extraFallbackRuleIndexes.filter { it > 0 }).sorted()
         val sharedCleanScript = if (includeSharedSingTun) {
             val tableLoops = tablesToClean.joinToString("\n") { table ->
                 """
             i=0
             while [ "${'$'}i" -lt 1024 ] && ip rule del table $table >/dev/null 2>&1; do i=${'$'}((i + 1)); done
             [ "${'$'}i" -ge 1024 ] && clean_rc=1
+            ip route flush table $table >/dev/null 2>&1 || true
             i=0
             while [ "${'$'}i" -lt 1024 ] && ip -6 rule del table $table >/dev/null 2>&1; do i=${'$'}((i + 1)); done
             [ "${'$'}i" -ge 1024 ] && clean_rc=1
+            ip -6 route flush table $table >/dev/null 2>&1 || true
                 """.trimIndent()
             }
             // Mirror sing-tun unsetRules(): remove all rules in [ruleStart, ruleStart + 10] so
@@ -862,12 +1329,19 @@ object RootDaemonController {
             done
                 """.trimIndent()
             }
+            val fallbackLoops = fallbackRuleIndexesToClean.joinToString("\n") { fbPrio ->
+                """
+            clean_fallback_prio "" $fbPrio
+            clean_fallback_prio -6 $fbPrio
+                """.trimIndent()
+            }
             """
             clean_singtun_iptables "${'$'}IPT"
             clean_singtun_iptables "${'$'}IP6T"
 
             $tableLoops
             $ruleIndexLoops
+            $fallbackLoops
             flush_pref1_tables ""
             i=0
             while [ "${'$'}i" -lt 32 ] && ip rule del pref 1 >/dev/null 2>&1; do i=${'$'}((i + 1)); done
@@ -881,6 +1355,7 @@ object RootDaemonController {
             ""
         }
         return """
+            (
             clean_rc=0
             IPT=/system/bin/iptables
             [ -x "${'$'}IPT" ] || IPT=${'$'}(command -v iptables 2>/dev/null || echo iptables)
@@ -972,6 +1447,47 @@ ${'$'}rule_out
 EOF
             }
 
+            clean_fallback_prio() {
+              fam="${'$'}1"; fb_prio="${'$'}2"
+              if [ -n "${'$'}fam" ]; then
+                rule_out=${'$'}(ip "${'$'}fam" rule show 2>/dev/null || true)
+              else
+                rule_out=${'$'}(ip rule show 2>/dev/null || true)
+              fi
+              while IFS= read -r line; do
+                case "${'$'}line" in
+                  "${'$'}fb_prio":*fwmark*lookup*)
+                    prev=""
+                    set -f
+                    set -- ${'$'}line
+                    set +f
+                    for tok in "${'$'}@"; do
+                      if [ "${'$'}prev" = "lookup" ]; then
+                        case "${'$'}tok" in
+                          ""|*[!0-9]*) ;;
+                          0|253|254|255) ;;
+                          *)
+                            i=0
+                            if [ -n "${'$'}fam" ]; then
+                              while [ "${'$'}i" -lt 64 ] && ip "${'$'}fam" rule del prio "${'$'}fb_prio" table "${'$'}tok" >/dev/null 2>&1; do i=${'$'}((i + 1)); done
+                              ip "${'$'}fam" route flush table "${'$'}tok" >/dev/null 2>&1 || true
+                            else
+                              while [ "${'$'}i" -lt 64 ] && ip rule del prio "${'$'}fb_prio" table "${'$'}tok" >/dev/null 2>&1; do i=${'$'}((i + 1)); done
+                              ip route flush table "${'$'}tok" >/dev/null 2>&1 || true
+                            fi
+                            [ "${'$'}i" -ge 64 ] && clean_rc=1
+                            ;;
+                        esac
+                      fi
+                      prev="${'$'}tok"
+                    done
+                    ;;
+                esac
+              done <<EOF
+${'$'}rule_out
+EOF
+            }
+
             clean_chain() {
               bin="${'$'}1"; tbl="${'$'}2"; hk="${'$'}3"; ch="${'$'}4"
               command -v "${'$'}bin" >/dev/null 2>&1 || return 0
@@ -1044,6 +1560,8 @@ EOF
             clean_chain "${'$'}IP6T" nat OUTPUT narabox-dns-out
             clean_chain "${'$'}IP6T" mangle OUTPUT narabox-dns-mark
             clean_chain "${'$'}IP6T" filter OUTPUT narabox-dns-v6blk
+            clean_chain "${'$'}IP6T" mangle POSTROUTING narabox-dns-v6guard
+            clean_chain "${'$'}IP6T" filter OUTPUT narabox-v6-blk
 
             extract_singtun_del_rules() {
               while IFS= read -r line; do
@@ -1230,6 +1748,7 @@ EOF
             }
             flush_android_dns_cache
             exit "${'$'}clean_rc"
+            )
         """.trimIndent()
     }
 
@@ -1247,7 +1766,7 @@ EOF
                 val script = buildBootScript(Application.application.packageName)
                 val tmpPath = "$BOOT_SCRIPT_PATH.tmp"
                 val res = LibsuConfig.job(
-                    "mkdir -p /data/adb/service.d && { printf '%s\\n' ${shellQuote(script)} > ${shellQuote(tmpPath)} && chmod 755 ${shellQuote(tmpPath)} && mv -f ${shellQuote(tmpPath)} ${shellQuote(BOOT_SCRIPT_PATH)}; } || { rm -f ${shellQuote(tmpPath)}; exit 1; }",
+                    "( mkdir -p /data/adb/service.d && { printf '%s\\n' ${shellQuote(script)} > ${shellQuote(tmpPath)} && chmod 755 ${shellQuote(tmpPath)} && mv -f ${shellQuote(tmpPath)} ${shellQuote(BOOT_SCRIPT_PATH)}; } || { rm -f ${shellQuote(tmpPath)}; exit 1; } )",
                 ).exec()
                 if (!res.isSuccess) {
                     error("Failed to write boot script: ${res.err.joinToString("\n")}")

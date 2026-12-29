@@ -25,11 +25,14 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.AdminPanelSettings
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Route
 import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
@@ -51,6 +54,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -67,9 +71,15 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavController
 import io.nekohasekai.sfa.R
+import io.nekohasekai.sfa.bg.PreflightCheckId
+import io.nekohasekai.sfa.bg.PreflightResult
+import io.nekohasekai.sfa.bg.PreflightStatus
 import io.nekohasekai.sfa.compose.topbar.LocalScaffoldPadding
 import io.nekohasekai.sfa.compose.topbar.OverrideTopBar
+import io.nekohasekai.sfa.constant.ServiceMode
+import io.nekohasekai.sfa.ktx.clipboardText
 import io.nekohasekai.sfa.utils.ExitInfoClient
+import io.nekohasekai.sfa.utils.ProbeRoutingKind
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -79,6 +89,10 @@ fun DiagnosticsScreen(
 ) {
     val state by viewModel.uiState.collectAsState()
     val context = LocalContext.current
+
+    LaunchedEffect(Unit) {
+        viewModel.refreshRoutingStatus()
+    }
 
     OverrideTopBar {
         TopAppBar(
@@ -105,6 +119,60 @@ fun DiagnosticsScreen(
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        // 0. Active diagnostic routing context banner
+        val routePathSummary = when (state.routingKind) {
+            ProbeRoutingKind.DIRECT_STOPPED -> stringResource(R.string.diagnostics_route_stopped)
+            ProbeRoutingKind.VPN_TUN -> stringResource(R.string.diagnostics_route_vpn_tun)
+            ProbeRoutingKind.LOCAL_PROXY -> if (state.activeServiceMode == ServiceMode.ROOT_TUN) {
+                stringResource(R.string.diagnostics_route_root_proxy, state.proxyEndpointLabel)
+            } else {
+                stringResource(R.string.diagnostics_route_normal_proxy, state.proxyEndpointLabel)
+            }
+            ProbeRoutingKind.MISSING_LOCAL_PROXY -> if (state.activeServiceMode == ServiceMode.ROOT_TUN) {
+                stringResource(R.string.diagnostics_missing_root_local_proxy)
+            } else {
+                stringResource(R.string.diagnostics_missing_normal_local_proxy)
+            }
+        }
+        val isMissingProxy = state.routingKind == ProbeRoutingKind.MISSING_LOCAL_PROXY
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            color = if (isMissingProxy) {
+                MaterialTheme.colorScheme.errorContainer
+            } else {
+                MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f)
+            },
+            shape = RoundedCornerShape(12.dp),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Route,
+                    contentDescription = null,
+                    tint = if (isMissingProxy) {
+                        MaterialTheme.colorScheme.onErrorContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSecondaryContainer
+                    },
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(modifier = Modifier.width(10.dp))
+                Text(
+                    text = routePathSummary,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (isMissingProxy) {
+                        MaterialTheme.colorScheme.onErrorContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSecondaryContainer
+                    },
+                )
+            }
+        }
+
         // 1. Exit IP & ASN card
         Card(
             modifier = Modifier.fillMaxWidth(),
@@ -269,6 +337,14 @@ fun DiagnosticsScreen(
                         style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    if (res.bypassedCore) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = stringResource(R.string.diagnostics_dns_bypass_note),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.tertiary,
+                        )
+                    }
                     Spacer(modifier = Modifier.height(6.dp))
                     if (res.error != null) {
                         Text(
@@ -398,9 +474,14 @@ fun DiagnosticsScreen(
                                 CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                             }
 
-                            probe.reachable == true && probe.latencyMs != null -> {
+                            probe.reachable == true -> {
+                                val label = if (probe.latencyMs != null) {
+                                    "${probe.httpCode ?: 200} · ${probe.latencyMs}ms"
+                                } else {
+                                    "${probe.httpCode ?: 200}"
+                                }
                                 Text(
-                                    text = "${probe.httpCode} · ${probe.latencyMs}ms",
+                                    text = label,
                                     style = MaterialTheme.typography.labelMedium.copy(
                                         fontFamily = FontFamily.Monospace,
                                         fontFeatureSettings = "tnum",
@@ -410,9 +491,17 @@ fun DiagnosticsScreen(
                             }
 
                             probe.reachable == false -> {
+                                val failLabel = when {
+                                    probe.httpCode != null && probe.latencyMs != null -> "HTTP ${probe.httpCode} · ${probe.latencyMs}ms"
+                                    probe.httpCode != null -> "HTTP ${probe.httpCode}"
+                                    else -> stringResource(R.string.diagnostics_failed)
+                                }
                                 Text(
-                                    text = probe.httpCode?.let { "HTTP $it" } ?: stringResource(R.string.diagnostics_failed),
-                                    style = MaterialTheme.typography.labelMedium,
+                                    text = failLabel,
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontFamily = if (probe.httpCode != null) FontFamily.Monospace else FontFamily.Default,
+                                        fontFeatureSettings = "tnum",
+                                    ),
                                     color = MaterialTheme.colorScheme.error,
                                 )
                             }
@@ -430,7 +519,169 @@ fun DiagnosticsScreen(
             }
         }
 
-        // 4. FCM Push Diagnostics shortcut
+        // 4. Root TUN Kernel Capability Preflight card
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        ) {
+            Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.AdminPanelSettings,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = stringResource(R.string.diagnostics_preflight_title),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        val report = state.preflightReport
+                        if (report != null && !state.preflightLoading) {
+                            IconButton(
+                                onClick = {
+                                    val text = report.toPlainTextReport(
+                                        labelForCheck = { checkId -> context.getString(preflightCheckLabelRes(checkId)) },
+                                        labelForResult = { res -> context.getString(preflightResultLabelRes(res)) },
+                                    )
+                                    val copied = runCatching { clipboardText = text }.isSuccess
+                                    Toast.makeText(
+                                        context,
+                                        if (copied) R.string.copied_to_clipboard else R.string.error_title,
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                },
+                                modifier = Modifier.size(32.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.ContentCopy,
+                                    contentDescription = stringResource(R.string.per_app_proxy_action_copy),
+                                    modifier = Modifier.size(18.dp),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        TextButton(
+                            onClick = viewModel::runRootTunPreflight,
+                            enabled = !state.preflightLoading,
+                        ) {
+                            if (state.preflightLoading) {
+                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            } else {
+                                Text(stringResource(R.string.diagnostics_preflight_action))
+                            }
+                        }
+                    }
+                }
+                val report = state.preflightReport
+                if (report == null) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = stringResource(R.string.diagnostics_preflight_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    val resultColor = when (report.result) {
+                        PreflightResult.PASSED -> MaterialTheme.colorScheme.primary
+                        PreflightResult.PASSED_WITH_WARNINGS -> MaterialTheme.colorScheme.tertiary
+                        PreflightResult.UNSUPPORTED -> MaterialTheme.colorScheme.error
+                        PreflightResult.INCONCLUSIVE -> MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                    Text(
+                        text = stringResource(preflightResultLabelRes(report.result)),
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
+                        color = resultColor,
+                    )
+                    val metaParts = buildList {
+                        val kernelInfo = listOf(report.kernelRelease, report.architecture)
+                            .filter { it.isNotBlank() }
+                            .joinToString(" / ")
+                        if (kernelInfo.isNotBlank()) add(kernelInfo)
+                        add(
+                            stringResource(
+                                R.string.diagnostics_preflight_summary,
+                                report.passCount,
+                                report.warnCount,
+                                report.failCount,
+                            ),
+                        )
+                    }
+                    Text(
+                        text = metaParts.joinToString(" · "),
+                        style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    report.findings.forEachIndexed { idx, finding ->
+                        if (idx > 0) {
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = stringResource(preflightCheckLabelRes(finding.id)),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                                if (finding.detail.isNotBlank()) {
+                                    Text(
+                                        text = finding.detail,
+                                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            val (badgeBg, badgeFg) = when (finding.status) {
+                                PreflightStatus.PASS ->
+                                    MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.onPrimaryContainer
+                                PreflightStatus.WARN ->
+                                    MaterialTheme.colorScheme.tertiaryContainer to MaterialTheme.colorScheme.onTertiaryContainer
+                                PreflightStatus.FAIL ->
+                                    MaterialTheme.colorScheme.errorContainer to MaterialTheme.colorScheme.onErrorContainer
+                                PreflightStatus.UNKNOWN ->
+                                    MaterialTheme.colorScheme.surfaceContainerHighest to MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                            Surface(color = badgeBg, shape = RoundedCornerShape(4.dp)) {
+                                Text(
+                                    text = finding.status.name,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = badgeFg,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 5. FCM Push Diagnostics shortcut
         Card(
             modifier = Modifier.fillMaxWidth(),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
@@ -445,7 +696,8 @@ fun DiagnosticsScreen(
                 supportingContent = {
                     Text(
                         stringResource(R.string.diagnostics_fcm_summary),
-                        style = MaterialTheme.typography.bodySmall,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 },
                 leadingContent = {
@@ -457,7 +709,7 @@ fun DiagnosticsScreen(
                 },
                 trailingContent = {
                     Icon(
-                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -477,6 +729,24 @@ fun DiagnosticsScreen(
             )
         }
     }
+}
+
+private fun preflightResultLabelRes(result: PreflightResult): Int = when (result) {
+    PreflightResult.PASSED -> R.string.diagnostics_preflight_result_passed
+    PreflightResult.PASSED_WITH_WARNINGS -> R.string.diagnostics_preflight_result_warnings
+    PreflightResult.UNSUPPORTED -> R.string.diagnostics_preflight_result_unsupported
+    PreflightResult.INCONCLUSIVE -> R.string.diagnostics_preflight_result_inconclusive
+}
+
+private fun preflightCheckLabelRes(id: PreflightCheckId): Int = when (id) {
+    PreflightCheckId.ROOT_ACCESS -> R.string.diagnostics_preflight_check_root
+    PreflightCheckId.TUN_DEVICE -> R.string.diagnostics_preflight_check_tun
+    PreflightCheckId.IPTABLES -> R.string.diagnostics_preflight_check_iptables
+    PreflightCheckId.IPTABLES_RESTORE -> R.string.diagnostics_preflight_check_iptables_restore
+    PreflightCheckId.IP6TABLES -> R.string.diagnostics_preflight_check_ip6tables
+    PreflightCheckId.AUTO_REDIRECT -> R.string.diagnostics_preflight_check_auto_redirect
+    PreflightCheckId.IPV6_POLICY_ROUTE -> R.string.diagnostics_preflight_check_ipv6_route
+    PreflightCheckId.RESIDUAL_STATE -> R.string.diagnostics_preflight_check_residual
 }
 
 internal fun openFcmDiagnostics(context: Context): Boolean {

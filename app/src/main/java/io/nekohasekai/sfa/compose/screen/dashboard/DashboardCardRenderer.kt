@@ -1,16 +1,22 @@
 package io.nekohasekai.sfa.compose.screen.dashboard
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import io.nekohasekai.sfa.compose.navigation.NewProfileArgs
 import io.nekohasekai.sfa.constant.Status
 import io.nekohasekai.sfa.database.Profile
 import io.nekohasekai.sfa.utils.CommandClient
+import kotlinx.coroutines.flow.StateFlow
 
 @Composable
 fun DashboardCardRenderer(
     cardGroup: CardGroup,
     uiState: DashboardUiState,
+    debugMetricsFlow: StateFlow<DashboardDebugMetrics>,
+    connectionsMetricsFlow: StateFlow<DashboardConnectionsMetrics>,
+    trafficMetricsFlow: StateFlow<DashboardTrafficMetrics>,
     serviceStatus: Status = Status.Stopped,
     onClashModeSelected: (String) -> Unit,
     onSystemProxyToggle: (Boolean) -> Unit,
@@ -69,10 +75,8 @@ fun DashboardCardRenderer(
 
         CardGroup.UploadTraffic -> {
             if (uiState.trafficVisible) {
-                UploadTrafficCard(
-                    uplink = uiState.uplink,
-                    uplinkTotal = uiState.uplinkTotal,
-                    uplinkHistory = uiState.uplinkHistory,
+                LiveUploadTrafficCard(
+                    trafficMetricsFlow = trafficMetricsFlow,
                     modifier = modifier,
                 )
             }
@@ -80,10 +84,8 @@ fun DashboardCardRenderer(
 
         CardGroup.DownloadTraffic -> {
             if (uiState.trafficVisible) {
-                DownloadTrafficCard(
-                    downlink = uiState.downlink,
-                    downlinkTotal = uiState.downlinkTotal,
-                    downlinkHistory = uiState.downlinkHistory,
+                LiveDownloadTrafficCard(
+                    trafficMetricsFlow = trafficMetricsFlow,
                     modifier = modifier,
                 )
             }
@@ -91,9 +93,8 @@ fun DashboardCardRenderer(
 
         CardGroup.Debug -> {
             if (uiState.isStatusVisible) {
-                DebugCard(
-                    memory = uiState.memory,
-                    goroutines = uiState.goroutines,
+                LiveDebugCard(
+                    debugMetricsFlow = debugMetricsFlow,
                     modifier = modifier,
                 )
             }
@@ -101,9 +102,8 @@ fun DashboardCardRenderer(
 
         CardGroup.Connections -> {
             if (uiState.trafficVisible) {
-                ConnectionsCard(
-                    connectionsIn = uiState.connectionsIn,
-                    connectionsOut = uiState.connectionsOut,
+                LiveConnectionsCard(
+                    connectionsMetricsFlow = connectionsMetricsFlow,
                     modifier = modifier,
                 )
             }
@@ -144,4 +144,58 @@ fun DashboardCardRenderer(
             )
         }
     }
+}
+
+@Composable
+private fun LiveUploadTrafficCard(
+    trafficMetricsFlow: StateFlow<DashboardTrafficMetrics>,
+    modifier: Modifier = Modifier,
+) {
+    val metrics by trafficMetricsFlow.collectAsState()
+    UploadTrafficCard(
+        uplink = metrics.uplink,
+        uplinkTotal = metrics.uplinkTotal,
+        uplinkHistory = metrics.uplinkHistory,
+        modifier = modifier,
+    )
+}
+
+@Composable
+private fun LiveDownloadTrafficCard(
+    trafficMetricsFlow: StateFlow<DashboardTrafficMetrics>,
+    modifier: Modifier = Modifier,
+) {
+    val metrics by trafficMetricsFlow.collectAsState()
+    DownloadTrafficCard(
+        downlink = metrics.downlink,
+        downlinkTotal = metrics.downlinkTotal,
+        downlinkHistory = metrics.downlinkHistory,
+        modifier = modifier,
+    )
+}
+
+@Composable
+private fun LiveDebugCard(
+    debugMetricsFlow: StateFlow<DashboardDebugMetrics>,
+    modifier: Modifier = Modifier,
+) {
+    val metrics by debugMetricsFlow.collectAsState()
+    DebugCard(
+        memory = metrics.memory,
+        goroutines = metrics.goroutines,
+        modifier = modifier,
+    )
+}
+
+@Composable
+private fun LiveConnectionsCard(
+    connectionsMetricsFlow: StateFlow<DashboardConnectionsMetrics>,
+    modifier: Modifier = Modifier,
+) {
+    val metrics by connectionsMetricsFlow.collectAsState()
+    ConnectionsCard(
+        connectionsIn = metrics.connectionsIn,
+        connectionsOut = metrics.connectionsOut,
+        modifier = modifier,
+    )
 }

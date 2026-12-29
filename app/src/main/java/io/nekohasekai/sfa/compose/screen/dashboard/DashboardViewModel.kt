@@ -1,5 +1,6 @@
 package io.nekohasekai.sfa.compose.screen.dashboard
 
+import androidx.compose.runtime.Immutable
 import androidx.lifecycle.viewModelScope
 import io.nekohasekai.libbox.OutboundGroup
 import io.nekohasekai.libbox.StatusMessage
@@ -42,6 +43,8 @@ import org.json.JSONArray
 import org.json.JSONException
 import java.util.Collections
 
+internal val ZERO_TRAFFIC_HISTORY: List<Float> = List(30) { 0f }
+
 enum class CardGroup(val pairGroup: CardPairGroup? = null) {
     RouteExit,
     ClashMode,
@@ -58,6 +61,29 @@ enum class CardPairGroup {
     Statistics,
 }
 
+@Immutable
+data class DashboardDebugMetrics(
+    val memory: String = "",
+    val goroutines: String = "",
+)
+
+@Immutable
+data class DashboardConnectionsMetrics(
+    val connectionsIn: String = "0",
+    val connectionsOut: String = "0",
+    val connectionsCount: Int = 0,
+)
+
+@Immutable
+data class DashboardTrafficMetrics(
+    val uplink: String = "0 B/s",
+    val downlink: String = "0 B/s",
+    val uplinkTotal: String = "0 B",
+    val downlinkTotal: String = "0 B",
+    val uplinkHistory: List<Float> = ZERO_TRAFFIC_HISTORY,
+    val downlinkHistory: List<Float> = ZERO_TRAFFIC_HISTORY,
+)
+
 data class DashboardUiState(
     val serviceStatus: Status = Status.Stopped,
     val profiles: List<Profile> = emptyList(),
@@ -66,7 +92,6 @@ data class DashboardUiState(
     val isLoading: Boolean = false,
     val hasGroups: Boolean = false,
     val groupsCount: Int = 0,
-    val connectionsCount: Int = 0,
     val serviceStartTime: Long? = null,
     val deprecatedNotes: List<DeprecatedNote> = emptyList(),
     val showDeprecatedDialog: Boolean = false,
@@ -74,20 +99,9 @@ data class DashboardUiState(
     val showProfilePickerSheet: Boolean = false,
     val updatingProfileId: Long? = null,
     val updatedProfileId: Long? = null,
-    // Status
-    val memory: String = "",
-    val goroutines: String = "",
+    // Status visibility (structural; high-frequency metrics live in separate StateFlows)
     val isStatusVisible: Boolean = false,
-    // Traffic
     val trafficVisible: Boolean = false,
-    val connectionsIn: String = "0",
-    val connectionsOut: String = "0",
-    val uplink: String = "0 B/s",
-    val downlink: String = "0 B/s",
-    val uplinkTotal: String = "0 B",
-    val downlinkTotal: String = "0 B",
-    val uplinkHistory: List<Float> = List(30) { 0f },
-    val downlinkHistory: List<Float> = List(30) { 0f },
     // Clash Mode
     val clashModeVisible: Boolean = false,
     val clashModes: List<String> = emptyList(),
@@ -138,8 +152,63 @@ class DashboardViewModel :
     CommandClient.Handler {
     private val _serviceStatus = MutableStateFlow(Status.Stopped)
     val serviceStatus: StateFlow<Status> = _serviceStatus.asStateFlow()
+
+    // Dedicated high-frequency telemetry streams so 1 Hz updates only recompose leaf cards
+    // instead of MainActivity.App(), NavHost, DashboardScreen, and unrelated cards.
+    private val _debugMetrics = MutableStateFlow(DashboardDebugMetrics())
+    val debugMetrics: StateFlow<DashboardDebugMetrics> = _debugMetrics.asStateFlow()
+
+    private val _connectionsMetrics = MutableStateFlow(DashboardConnectionsMetrics())
+    val connectionsMetrics: StateFlow<DashboardConnectionsMetrics> = _connectionsMetrics.asStateFlow()
+
+    private val _trafficMetrics = MutableStateFlow(DashboardTrafficMetrics())
+    val trafficMetrics: StateFlow<DashboardTrafficMetrics> = _trafficMetrics.asStateFlow()
+
     private var reloadStartedAtJob: Job? = null
     private var exitInfoJob: Job? = null
+
+    // Raw status caches (Main thread only) to avoid per-second JNI formatBytes() & list churn while idle.
+    private var lastMemoryBytes: Long = -1L
+    private var lastMemoryFormatted: String = ""
+    private var lastUplinkBytes: Long = -1L
+    private var lastUplinkFormatted: String = "0 B/s"
+    private var lastDownlinkBytes: Long = -1L
+    private var lastDownlinkFormatted: String = "0 B/s"
+    private var lastUplinkTotalBytes: Long = -1L
+    private var lastUplinkTotalFormatted: String = "0 B"
+    private var lastDownlinkTotalBytes: Long = -1L
+    private var lastDownlinkTotalFormatted: String = "0 B"
+    private var lastGoroutines: Int = -1
+    private var lastGoroutinesFormatted: String = ""
+    private var lastConnectionsIn: Int = -1
+    private var lastConnectionsInFormatted: String = "0"
+    private var lastConnectionsOut: Int = -1
+    private var lastConnectionsOutFormatted: String = "0"
+    private var uplinkHistoryHasNonZero: Boolean = false
+    private var downlinkHistoryHasNonZero: Boolean = false
+
+    private fun resetStatusCaches(resetHistoryFlags: Boolean) {
+        lastMemoryBytes = -1L
+        lastMemoryFormatted = ""
+        lastUplinkBytes = -1L
+        lastUplinkFormatted = "0 B/s"
+        lastDownlinkBytes = -1L
+        lastDownlinkFormatted = "0 B/s"
+        lastUplinkTotalBytes = -1L
+        lastUplinkTotalFormatted = "0 B"
+        lastDownlinkTotalBytes = -1L
+        lastDownlinkTotalFormatted = "0 B"
+        lastGoroutines = -1
+        lastGoroutinesFormatted = ""
+        lastConnectionsIn = -1
+        lastConnectionsInFormatted = "0"
+        lastConnectionsOut = -1
+        lastConnectionsOutFormatted = "0"
+        if (resetHistoryFlags) {
+            uplinkHistoryHasNonZero = false
+            downlinkHistoryHasNonZero = false
+        }
+    }
 
     internal val commandClient =
         CommandClient(
@@ -192,8 +261,12 @@ class DashboardViewModel :
         }
         viewModelScope.launch {
             ExitInfoClient.cachedInfo.collect { info ->
-                if (info != null && _serviceStatus.value == Status.Started) {
-                    updateState { copy(exitInfo = info, exitInfoError = null) }
+                if (_serviceStatus.value == Status.Started) {
+                    if (info != null) {
+                        updateState { copy(exitInfo = info, exitInfoError = null) }
+                    } else {
+                        updateState { copy(exitInfo = null) }
+                    }
                 }
             }
         }
@@ -555,11 +628,14 @@ class DashboardViewModel :
                 if (isRemote) {
                     return
                 }
+                resetStatusCaches(resetHistoryFlags = true)
+                _debugMetrics.value = DashboardDebugMetrics()
+                _connectionsMetrics.value = DashboardConnectionsMetrics()
+                _trafficMetrics.value = DashboardTrafficMetrics()
                 updateState {
                     copy(
                         hasGroups = false,
                         groupsCount = 0,
-                        connectionsCount = 0,
                         serviceStartTime = null,
                         clashModeVisible = false,
                         routeBreadcrumbs = RouteBreadcrumbSummary(),
@@ -568,16 +644,6 @@ class DashboardViewModel :
                         exitInfoError = null,
                         systemProxyVisible = false,
                         trafficVisible = false,
-                        memory = "",
-                        goroutines = "",
-                        connectionsIn = "0",
-                        connectionsOut = "0",
-                        uplink = "0 B/s",
-                        downlink = "0 B/s",
-                        uplinkTotal = "0 B",
-                        downlinkTotal = "0 B",
-                        uplinkHistory = List(30) { 0f },
-                        downlinkHistory = List(30) { 0f },
                     )
                 }
             }
@@ -664,6 +730,7 @@ class DashboardViewModel :
     }
 
     fun selectClashMode(mode: String) {
+        val changed = mode != currentState.selectedClashMode
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 CommandTarget.useStandaloneClient { it.setClashMode(mode) }
@@ -672,7 +739,12 @@ class DashboardViewModel :
                     updateState {
                         copy(selectedClashMode = mode)
                     }
+                    if (changed && _serviceStatus.value == Status.Started && CardGroup.RouteExit in currentState.visibleCards) {
+                        refreshExitInfo(forceRefresh = true, initialDelayMs = 400L)
+                    }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 sendError(e)
             }
@@ -694,40 +766,170 @@ class DashboardViewModel :
 
     override fun onDisconnected() {
         viewModelScope.launch(Dispatchers.Main) {
+            resetStatusCaches(resetHistoryFlags = false)
+            _debugMetrics.value = DashboardDebugMetrics()
             updateState {
                 copy(
-                    memory = "",
-                    goroutines = "",
                     isStatusVisible = false,
                 )
             }
         }
     }
 
+    private fun advanceTrafficHistory(
+        current: List<Float>,
+        nextBytes: Long,
+        hadNonZero: Boolean,
+    ): Pair<List<Float>, Boolean> {
+        if (nextBytes == 0L && !hadNonZero) {
+            return current to false
+        }
+        val nextVal = nextBytes.toFloat()
+        val size = current.size.coerceAtLeast(1)
+        var hasNonZero = nextVal != 0f
+        val updated = ArrayList<Float>(size)
+        for (i in 1 until size) {
+            val v = current[i]
+            if (v != 0f) hasNonZero = true
+            updated.add(v)
+        }
+        updated.add(nextVal)
+        return if (hasNonZero) {
+            updated to true
+        } else {
+            ZERO_TRAFFIC_HISTORY to false
+        }
+    }
+
     override fun updateStatus(status: StatusMessage) {
         viewModelScope.launch(Dispatchers.Main) {
-            updateState {
-                // Update history by adding new values and removing old ones
-                val newUplinkHistory = (uplinkHistory.drop(1) + status.uplink.toFloat())
-                val newDownlinkHistory = (downlinkHistory.drop(1) + status.downlink.toFloat())
+            val memoryBytes = status.memory
+            val newMemory = if (memoryBytes == lastMemoryBytes) {
+                lastMemoryFormatted
+            } else {
+                formatBytes(memoryBytes).also {
+                    lastMemoryBytes = memoryBytes
+                    lastMemoryFormatted = it
+                }
+            }
+            val goroutinesCount = status.goroutines
+            val newGoroutines = if (goroutinesCount == lastGoroutines) {
+                lastGoroutinesFormatted
+            } else {
+                goroutinesCount.toString().also {
+                    lastGoroutines = goroutinesCount
+                    lastGoroutinesFormatted = it
+                }
+            }
+            val connsIn = status.connectionsIn
+            val newConnectionsIn = if (connsIn == lastConnectionsIn) {
+                lastConnectionsInFormatted
+            } else {
+                connsIn.toString().also {
+                    lastConnectionsIn = connsIn
+                    lastConnectionsInFormatted = it
+                }
+            }
+            val connsOut = status.connectionsOut
+            val newConnectionsOut = if (connsOut == lastConnectionsOut) {
+                lastConnectionsOutFormatted
+            } else {
+                connsOut.toString().also {
+                    lastConnectionsOut = connsOut
+                    lastConnectionsOutFormatted = it
+                }
+            }
+            val uplinkBytes = status.uplink
+            val newUplink = if (uplinkBytes == lastUplinkBytes) {
+                lastUplinkFormatted
+            } else {
+                "${formatBytes(uplinkBytes)}/s".also {
+                    lastUplinkBytes = uplinkBytes
+                    lastUplinkFormatted = it
+                }
+            }
+            val downlinkBytes = status.downlink
+            val newDownlink = if (downlinkBytes == lastDownlinkBytes) {
+                lastDownlinkFormatted
+            } else {
+                "${formatBytes(downlinkBytes)}/s".also {
+                    lastDownlinkBytes = downlinkBytes
+                    lastDownlinkFormatted = it
+                }
+            }
+            val uplinkTotalBytes = status.uplinkTotal
+            val newUplinkTotal = if (uplinkTotalBytes == lastUplinkTotalBytes) {
+                lastUplinkTotalFormatted
+            } else {
+                formatBytes(uplinkTotalBytes).also {
+                    lastUplinkTotalBytes = uplinkTotalBytes
+                    lastUplinkTotalFormatted = it
+                }
+            }
+            val downlinkTotalBytes = status.downlinkTotal
+            val newDownlinkTotal = if (downlinkTotalBytes == lastDownlinkTotalBytes) {
+                lastDownlinkTotalFormatted
+            } else {
+                formatBytes(downlinkTotalBytes).also {
+                    lastDownlinkTotalBytes = downlinkTotalBytes
+                    lastDownlinkTotalFormatted = it
+                }
+            }
 
-                // Format the total values
-                val newUplinkTotal = formatBytes(status.uplinkTotal)
-                val newDownlinkTotal = formatBytes(status.downlinkTotal)
+            if (status.trafficAvailable && !currentState.trafficVisible) {
+                // Only flip trafficVisible once per service session; never emit uiState on 1 Hz ticks.
+                updateState {
+                    if (trafficVisible) this else copy(trafficVisible = true)
+                }
+            }
 
-                copy(
-                    memory = formatBytes(status.memory),
-                    goroutines = status.goroutines.toString(),
-                    // Only set trafficVisible to true, never back to false from status updates
-                    trafficVisible = if (status.trafficAvailable) true else trafficVisible,
-                    connectionsCount = status.connectionsIn,
-                    connectionsIn = status.connectionsIn.toString(),
-                    connectionsOut = status.connectionsOut.toString(),
-                    uplink = "${formatBytes(status.uplink)}/s",
-                    downlink = "${formatBytes(status.downlink)}/s",
-                    // Only update total values if they've actually changed
-                    uplinkTotal = if (newUplinkTotal != uplinkTotal) newUplinkTotal else uplinkTotal,
-                    downlinkTotal = if (newDownlinkTotal != downlinkTotal) newDownlinkTotal else downlinkTotal,
+            val curDebug = _debugMetrics.value
+            if (newMemory != curDebug.memory || newGoroutines != curDebug.goroutines) {
+                _debugMetrics.value = DashboardDebugMetrics(
+                    memory = newMemory,
+                    goroutines = newGoroutines,
+                )
+            }
+
+            val curConns = _connectionsMetrics.value
+            if (
+                connsIn != curConns.connectionsCount ||
+                newConnectionsIn != curConns.connectionsIn ||
+                newConnectionsOut != curConns.connectionsOut
+            ) {
+                _connectionsMetrics.value = DashboardConnectionsMetrics(
+                    connectionsIn = newConnectionsIn,
+                    connectionsOut = newConnectionsOut,
+                    connectionsCount = connsIn,
+                )
+            }
+
+            val curTraffic = _trafficMetrics.value
+            val (newUplinkHistory, upNonZero) = advanceTrafficHistory(
+                curTraffic.uplinkHistory,
+                uplinkBytes,
+                uplinkHistoryHasNonZero,
+            )
+            uplinkHistoryHasNonZero = upNonZero
+            val (newDownlinkHistory, downNonZero) = advanceTrafficHistory(
+                curTraffic.downlinkHistory,
+                downlinkBytes,
+                downlinkHistoryHasNonZero,
+            )
+            downlinkHistoryHasNonZero = downNonZero
+            if (
+                newUplink != curTraffic.uplink ||
+                newDownlink != curTraffic.downlink ||
+                newUplinkTotal != curTraffic.uplinkTotal ||
+                newDownlinkTotal != curTraffic.downlinkTotal ||
+                newUplinkHistory !== curTraffic.uplinkHistory ||
+                newDownlinkHistory !== curTraffic.downlinkHistory
+            ) {
+                _trafficMetrics.value = DashboardTrafficMetrics(
+                    uplink = newUplink,
+                    downlink = newDownlink,
+                    uplinkTotal = newUplinkTotal,
+                    downlinkTotal = newDownlinkTotal,
                     uplinkHistory = newUplinkHistory,
                     downlinkHistory = newDownlinkHistory,
                 )
@@ -749,8 +951,12 @@ class DashboardViewModel :
 
     override fun updateClashMode(newMode: String) {
         viewModelScope.launch(Dispatchers.Main) {
+            val prevMode = currentState.selectedClashMode
             updateState {
                 copy(selectedClashMode = newMode)
+            }
+            if (prevMode.isNotBlank() && prevMode != newMode && _serviceStatus.value == Status.Started && CardGroup.RouteExit in currentState.visibleCards) {
+                refreshExitInfo(forceRefresh = true, initialDelayMs = 400L)
             }
         }
     }
@@ -767,10 +973,17 @@ class DashboardViewModel :
                 delay(initialDelayMs)
             }
             if (_serviceStatus.value != Status.Started) return@launch
+            val stateSnapshot = currentState
+            val routeLeaf = stateSnapshot.routeBreadcrumbs.fullPath.lastOrNull().orEmpty()
+            val clashMode = stateSnapshot.selectedClashMode
             withContext(Dispatchers.Main) {
                 updateState { copy(exitInfoLoading = true, exitInfoError = null) }
             }
-            val result = ExitInfoClient.fetchExitInfo(forceRefresh = forceRefresh)
+            val result = ExitInfoClient.fetchExitInfo(
+                forceRefresh = forceRefresh,
+                routeLeaf = routeLeaf,
+                clashMode = clashMode,
+            )
             withContext(Dispatchers.Main) {
                 if (_serviceStatus.value != Status.Started) {
                     updateState { copy(exitInfoLoading = false) }
@@ -795,6 +1008,9 @@ class DashboardViewModel :
         val hasGroups = newGroups.isNotEmpty()
         val count = newGroups.size
         viewModelScope.launch(Dispatchers.Main) {
+            val prevLeaf = currentState.routeBreadcrumbs.fullPath.lastOrNull().orEmpty()
+            val newLeaf = breadcrumbs.fullPath.lastOrNull().orEmpty()
+            val leafSwitched = prevLeaf.isNotEmpty() && newLeaf.isNotEmpty() && prevLeaf != newLeaf
             updateState {
                 if (hasGroups == this.hasGroups && count == this.groupsCount && breadcrumbs == this.routeBreadcrumbs) {
                     this
@@ -805,6 +1021,9 @@ class DashboardViewModel :
                         routeBreadcrumbs = breadcrumbs,
                     )
                 }
+            }
+            if (leafSwitched && _serviceStatus.value == Status.Started && CardGroup.RouteExit in currentState.visibleCards) {
+                refreshExitInfo(forceRefresh = true, initialDelayMs = 600L)
             }
         }
     }

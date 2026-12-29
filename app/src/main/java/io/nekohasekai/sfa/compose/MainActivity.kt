@@ -128,6 +128,7 @@ import io.nekohasekai.sfa.compose.screen.connections.ConnectionDetailsScreen
 import io.nekohasekai.sfa.compose.screen.connections.ConnectionsPage
 import io.nekohasekai.sfa.compose.screen.connections.ConnectionsViewModel
 import io.nekohasekai.sfa.compose.screen.connections.rememberConnectionDetails
+import io.nekohasekai.sfa.compose.screen.dashboard.DashboardConnectionsMetrics
 import io.nekohasekai.sfa.compose.screen.dashboard.DashboardViewModel
 import io.nekohasekai.sfa.compose.screen.dashboard.GroupsCard
 import io.nekohasekai.sfa.compose.screen.dashboard.groups.GroupsViewModel
@@ -158,6 +159,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -1078,34 +1080,23 @@ class MainActivity :
                         modifier = Modifier.fillMaxSize(),
                     )
                     if (!useNavigationRail) {
-                        if (isRemote) {
-                            RemoteStatusBar(
-                                visible = !isSubScreen,
-                                serverName = remoteServer?.displayName ?: "",
-                                isConnected = remoteConnected,
-                                startTime = remoteStartedAt,
-                                groupsCount = dashboardUiState.groupsCount,
-                                hasGroups = dashboardUiState.hasGroups,
-                                onGroupsClick = { showGroupsSheet = true },
-                                connectionsCount = dashboardUiState.connectionsCount,
-                                onConnectionsClick = { showConnectionsSheet = true },
-                                onDisconnectClick = { RemoteControlManager.exitRemoteControl() },
-                                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = bottomOverlayPadding),
-                            )
-                        } else {
-                            ServiceStatusBar(
-                                visible = showStatusBar && !isSubScreen,
-                                serviceStatus = currentServiceStatus,
-                                startTime = dashboardUiState.serviceStartTime,
-                                groupsCount = dashboardUiState.groupsCount,
-                                hasGroups = dashboardUiState.hasGroups,
-                                onGroupsClick = { showGroupsSheet = true },
-                                connectionsCount = dashboardUiState.connectionsCount,
-                                onConnectionsClick = { showConnectionsSheet = true },
-                                onStopClick = { dashboardViewModel.toggleService() },
-                                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = bottomOverlayPadding),
-                            )
-                        }
+                        LiveStatusBarOverlay(
+                            isRemote = isRemote,
+                            visible = if (isRemote) !isSubScreen else showStatusBar && !isSubScreen,
+                            remoteServerName = remoteServer?.displayName ?: "",
+                            remoteConnected = remoteConnected,
+                            remoteStartedAt = remoteStartedAt,
+                            serviceStatus = currentServiceStatus,
+                            serviceStartTime = dashboardUiState.serviceStartTime,
+                            groupsCount = dashboardUiState.groupsCount,
+                            hasGroups = dashboardUiState.hasGroups,
+                            connectionsMetricsFlow = dashboardViewModel.connectionsMetrics,
+                            onGroupsClick = { showGroupsSheet = true },
+                            onConnectionsClick = { showConnectionsSheet = true },
+                            onDisconnectClick = { RemoteControlManager.exitRemoteControl() },
+                            onStopClick = { dashboardViewModel.toggleService() },
+                            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = bottomOverlayPadding),
+                        )
                     }
 
                     val showPadFab = useNavigationRail && !isSubScreen && (showStartFab || showStatusBar)
@@ -1591,6 +1582,55 @@ class MainActivity :
     override fun onDestroy() {
         connection.disconnect()
         super.onDestroy()
+    }
+
+    @Composable
+    private fun LiveStatusBarOverlay(
+        isRemote: Boolean,
+        visible: Boolean,
+        remoteServerName: String,
+        remoteConnected: Boolean,
+        remoteStartedAt: Long?,
+        serviceStatus: Status,
+        serviceStartTime: Long?,
+        groupsCount: Int,
+        hasGroups: Boolean,
+        connectionsMetricsFlow: StateFlow<DashboardConnectionsMetrics>,
+        onGroupsClick: () -> Unit,
+        onConnectionsClick: () -> Unit,
+        onDisconnectClick: () -> Unit,
+        onStopClick: () -> Unit,
+        modifier: Modifier = Modifier,
+    ) {
+        val connectionsMetrics by connectionsMetricsFlow.collectAsState()
+        if (isRemote) {
+            RemoteStatusBar(
+                visible = visible,
+                serverName = remoteServerName,
+                isConnected = remoteConnected,
+                startTime = remoteStartedAt,
+                groupsCount = groupsCount,
+                hasGroups = hasGroups,
+                onGroupsClick = onGroupsClick,
+                connectionsCount = connectionsMetrics.connectionsCount,
+                onConnectionsClick = onConnectionsClick,
+                onDisconnectClick = onDisconnectClick,
+                modifier = modifier,
+            )
+        } else {
+            ServiceStatusBar(
+                visible = visible,
+                serviceStatus = serviceStatus,
+                startTime = serviceStartTime,
+                groupsCount = groupsCount,
+                hasGroups = hasGroups,
+                onGroupsClick = onGroupsClick,
+                connectionsCount = connectionsMetrics.connectionsCount,
+                onConnectionsClick = onConnectionsClick,
+                onStopClick = onStopClick,
+                modifier = modifier,
+            )
+        }
     }
 
     @Composable

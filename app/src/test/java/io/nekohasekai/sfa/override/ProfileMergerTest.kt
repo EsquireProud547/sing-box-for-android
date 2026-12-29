@@ -1180,4 +1180,38 @@ class ProfileMergerTest {
         val meshObj = merged["services"]!!.jsonArray[0].jsonObject["mesh_with"]!!.jsonObject
         assertEquals("[Base] relay", meshObj["detour"]!!.jsonPrimitive.content)
     }
+
+    @Test
+    fun `merge strips secondary node detour targeting unmerged secondary endpoint even when base shares endpoint tag`() {
+        val base = """
+            {
+              "endpoints": [
+                { "type": "wireguard", "tag": "wg-ep" }
+              ],
+              "outbounds": [
+                { "type": "selector", "tag": "Proxy", "outbounds": ["base-node"] },
+                { "type": "socks", "tag": "base-node", "server": "1.1.1.1", "server_port": 1080, "detour": "wg-ep" }
+              ]
+            }
+        """.trimIndent()
+        val sub = """
+            {
+              "endpoints": [
+                { "type": "tailscale", "tag": "wg-ep" }
+              ],
+              "outbounds": [
+                { "type": "socks", "tag": "sub-node", "server": "2.2.2.2", "server_port": 1080, "detour": "wg-ep" }
+              ]
+            }
+        """.trimIndent()
+        val merged = YamlJsonCodec.parseConfigToJsonObject(
+            ProfileMerger.merge(listOf("Base" to base, "Sub" to sub), addPrefix = true, deduplicate = true),
+        )
+        val outbounds = merged["outbounds"]!!.jsonArray.associateBy { it.jsonObject["tag"]!!.jsonPrimitive.content }
+        assertEquals("wg-ep", outbounds["[Base] base-node"]!!.jsonObject["detour"]!!.jsonPrimitive.content)
+        assertNull(
+            "secondary node detour pointing to unmerged secondary endpoint must not silently route into base endpoint",
+            outbounds["[Sub] sub-node"]!!.jsonObject["detour"],
+        )
+    }
 }

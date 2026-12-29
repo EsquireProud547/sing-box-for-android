@@ -39,6 +39,11 @@ data class RuntimeTunParams(
     val interfaceFilterMode: String = "",
     val sharedInterfaces: List<String> = emptyList(),
     val excludeInterfaces: List<String> = emptyList(),
+    val macFilterMode: String = "",
+    val includeMacAddresses: List<String> = emptyList(),
+    val excludeMacAddresses: List<String> = emptyList(),
+    val bypassPorts: List<String> = emptyList(),
+    val loopbackAddresses: List<String> = emptyList(),
     val bypassRuleSetTags: List<String> = emptyList(),
     val routeRuleSetTags: List<String> = emptyList(),
     // P1 & P2 Network Performance Tuning
@@ -112,6 +117,7 @@ data class RuntimeTunParams(
             (dnsMode != "disabled" && dnsAddresses.any { it.isNotBlank() }) ||
             routeAddresses.any { it.isNotBlank() } ||
             routeExcludeAddresses.any { it.isNotBlank() } ||
+            bypassPorts.any { it.isNotBlank() } ||
             stack.isNotBlank() ||
             udpMapping.isNotBlank() ||
             udpFiltering.isNotBlank() ||
@@ -129,6 +135,9 @@ data class RuntimeTunParams(
         const val IFACE_FILTER_ALL = "all"
         const val IFACE_FILTER_INCLUDE = "include"
         const val IFACE_FILTER_EXCLUDE = "exclude"
+        const val MAC_FILTER_ALL = "all"
+        const val MAC_FILTER_INCLUDE = "include"
+        const val MAC_FILTER_EXCLUDE = "exclude"
         const val ALL_UID_EXCLUDE_RANGE = "0:4294967294"
     }
 }
@@ -208,18 +217,84 @@ object RuntimeTunInjector {
         "tls_spoof_method",
     )
 
-    // Loopback (127.0.0.0/8, ::1/128) is deliberately absent: Android VpnService.Builder rejects
-    // loopback routes with IllegalArgumentException("Bad address"), and loopback never enters TUN.
+    // Loopback (127.0.0.0/8, ::1/128) and unspecified ::/128 are deliberately absent: Android
+    // VpnService.Builder rejects them with IllegalArgumentException("Bad address"), and loopback
+    // never enters TUN. Include RFC 1918/6598/3927, documentation, NAT64, and multicast ranges.
     private val privateIpv4Cidrs = listOf(
+        "0.0.0.0/8",
         "10.0.0.0/8",
         "100.64.0.0/10",
         "169.254.0.0/16",
         "172.16.0.0/12",
+        "192.0.0.0/24",
+        "192.0.2.0/24",
         "192.168.0.0/16",
+        "198.51.100.0/24",
+        "203.0.113.0/24",
+        "224.0.0.0/4",
+        "240.0.0.0/4",
     )
     private val privateIpv6Cidrs = listOf(
+        "100::/64",
+        "2001:db8::/32",
         "fc00::/7",
         "fe80::/10",
+        "ff00::/8",
+    )
+
+    private val NON_NARROWING_DNS_RULE_KEYS = setOf(
+        "type",
+        "mode",
+        "action",
+        "invert",
+        "inbound",
+        "network",
+        "protocol",
+        "port",
+        "port_range",
+        "rules",
+        "outbound",
+        "method",
+        "no_drop",
+        "sniffer",
+        "timeout",
+        "override_address",
+        "override_port",
+        "network_strategy",
+        "fallback_delay",
+        "udp_disable_domain_unmapping",
+        "udp_connect",
+        "udp_timeout",
+        "tls_fragment",
+        "tls_fragment_fallback_delay",
+        "tls_record_fragment",
+        "tls_spoof",
+        "tls_spoof_method",
+    )
+
+    private val NON_NARROWING_PRIVATE_RULE_KEYS = setOf(
+        "ip_is_private",
+        "invert",
+        "action",
+        "outbound",
+    )
+
+    private val NON_NARROWING_PORT853_REJECT_KEYS = setOf(
+        "action",
+        "invert",
+        "inbound",
+        "network",
+        "port",
+        "port_range",
+        "ip_cidr",
+        "method",
+        "no_drop",
+    )
+
+    data class DnsHijackCoverage(
+        val hasRouteRules: Boolean,
+        val hasUdp53Hijack: Boolean,
+        val hasTcp53Hijack: Boolean,
     )
 
     fun inject(base: JsonObject, params: RuntimeTunParams): JsonObject {
@@ -244,7 +319,7 @@ object RuntimeTunInjector {
                         type == "mixed" || type == "http" || type == "socks"
                     }
                     if (!hasLocalProxy) {
-                        filtered.add(createLocalMixedInbound(filtered))
+                        filtered.add(createLocalMixedInbound(filtered, root))
                     }
                     root["inbounds"] = JsonArray(filtered)
                 }
@@ -429,7 +504,7 @@ object RuntimeTunInjector {
                     }
                 }
                 if (params.appendHttpProxy && (tunIndex >= 0 || params.ensureTunInbound)) {
-                    injectVpnHttpProxy(tunMap, inboundsList)
+                    injectVpnHttpProxy(tunMap, inboundsList, root)
                 }
             } else if (params.runMode == ServiceMode.ROOT_TUN) {
                 val cleanedIfaceName = params.interfaceName.trim()
@@ -474,12 +549,15 @@ object RuntimeTunInjector {
                         val cleanedSharedIfaces = params.sharedInterfaces
                             .map { it.trim() }
                             .filter { it.isNotEmpty() && isValidInterfaceName(it) }
-                        if (cleanedSharedIfaces.isNotEmpty()) {
-                            val existingIfaces = asStringList(tunMap["include_interface"])
-                            val ifaces = (listOf("lo") + existingIfaces + cleanedSharedIfaces).distinct()
-                            tunMap["include_interface"] = JsonArray(ifaces.map { JsonPrimitive(it) })
-                            tunMap.remove("exclude_interface")
-                        }
+                        // Always keep "lo" in include_interface even when sharedInterfaces is empty:
+                        // in sing-tun (redirect_linux.go / tun_linux.go), omitting include_interface
+                        // degrades to capturing every forwarded/hotspot ingress interface, whereas
+                        // ["lo"] preserves local OUTPUT capture while blocking all forwarded ingress.
+                        val existingIfaces = asStringList(tunMap["include_interface"])
+                            .filter { isValidInterfaceName(it) }
+                        val ifaces = (listOf("lo") + existingIfaces + cleanedSharedIfaces).distinct()
+                        tunMap["include_interface"] = JsonArray(ifaces.map { JsonPrimitive(it) })
+                        tunMap.remove("exclude_interface")
                     }
                     RuntimeTunParams.IFACE_FILTER_EXCLUDE -> {
                         val cleanedExcludeIfaces = params.excludeInterfaces
@@ -487,10 +565,57 @@ object RuntimeTunInjector {
                             .filter { it.isNotEmpty() && isValidInterfaceName(it) }
                         if (cleanedExcludeIfaces.isNotEmpty()) {
                             val existingExcludes = asStringList(tunMap["exclude_interface"])
+                                .filter { isValidInterfaceName(it) }
                             val ifaces = (existingExcludes + cleanedExcludeIfaces).distinct()
                             tunMap["exclude_interface"] = JsonArray(ifaces.map { JsonPrimitive(it) })
                             tunMap.remove("include_interface")
                         }
+                    }
+                }
+
+                // Downstream MAC filtering & custom loopback redirect addresses apply in sing-tun
+                // auto_redirect iptables PREROUTING/OUTPUT rules.
+                if (params.autoRedirect) {
+                    val effectiveMacMode = when (params.macFilterMode) {
+                        RuntimeTunParams.MAC_FILTER_ALL,
+                        RuntimeTunParams.MAC_FILTER_INCLUDE,
+                        RuntimeTunParams.MAC_FILTER_EXCLUDE,
+                        -> params.macFilterMode
+                        else -> RuntimeTunParams.MAC_FILTER_ALL
+                    }
+                    when (effectiveMacMode) {
+                        RuntimeTunParams.MAC_FILTER_INCLUDE -> {
+                            val cleanedMacs = params.includeMacAddresses
+                                .mapNotNull(::normalizeMacAddress)
+                                .distinct()
+                            if (cleanedMacs.isNotEmpty()) {
+                                val existingMacs = asStringList(tunMap["include_mac_address"])
+                                    .mapNotNull(::normalizeMacAddress)
+                                val merged = (existingMacs + cleanedMacs).distinct()
+                                tunMap["include_mac_address"] = JsonArray(merged.map { JsonPrimitive(it) })
+                                tunMap.remove("exclude_mac_address")
+                            }
+                        }
+                        RuntimeTunParams.MAC_FILTER_EXCLUDE -> {
+                            val cleanedMacs = params.excludeMacAddresses
+                                .mapNotNull(::normalizeMacAddress)
+                                .distinct()
+                            if (cleanedMacs.isNotEmpty()) {
+                                val existingMacs = asStringList(tunMap["exclude_mac_address"])
+                                    .mapNotNull(::normalizeMacAddress)
+                                val merged = (existingMacs + cleanedMacs).distinct()
+                                tunMap["exclude_mac_address"] = JsonArray(merged.map { JsonPrimitive(it) })
+                                tunMap.remove("include_mac_address")
+                            }
+                        }
+                    }
+
+                    val cleanedLoopbacks = params.loopbackAddresses
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() && isValidLoopbackAddress(it) && (params.ipv6Enabled || !it.contains(':')) }
+                        .distinct()
+                    if (cleanedLoopbacks.isNotEmpty()) {
+                        tunMap["loopback_address"] = JsonArray(cleanedLoopbacks.map { JsonPrimitive(it) })
                     }
                 }
 
@@ -546,12 +671,13 @@ object RuntimeTunInjector {
                     applyRootBypassDirect(root, routeObj)
                 }
                 if (params.ensureLocalProxyInbound && !hasUnauthenticatedLocalProxyInbound(inboundsList)) {
-                    inboundsList.add(createLocalMixedInbound(inboundsList))
+                    inboundsList.add(createLocalMixedInbound(inboundsList, root))
                 }
                 routeModified = true
             }
 
             val updatedTun = JsonObject(tunMap)
+            val hasEffectiveTun = tunIndex >= 0 || params.runMode == ServiceMode.ROOT_TUN || params.ensureTunInbound
             if (tunIndex >= 0) {
                 inboundsList[tunIndex] = updatedTun
                 root["inbounds"] = JsonArray(inboundsList)
@@ -560,6 +686,32 @@ object RuntimeTunInjector {
                 // (user selected VPN Service on a profile without a tun inbound).
                 inboundsList.add(0, updatedTun)
                 root["inbounds"] = JsonArray(inboundsList)
+            }
+
+            if (hasEffectiveTun && params.bypassPorts.isNotEmpty()) {
+                val useKernelBypass = params.runMode == ServiceMode.ROOT_TUN && params.autoRedirect
+                if (ensurePortBypassRule(root, routeObj, params.bypassPorts, useKernelBypass)) {
+                    routeModified = true
+                }
+            }
+
+            // Fast-reject Android Opportunistic Private DNS (TCP/853) directed at the virtual TUN
+            // DNS IP(s) inside the TUN subnet: in sing-box 1.15 protocol/tun/inbound.go, TCP
+            // connections to dnsHijackAddress are stamped Protocol="dns" regardless of port, so a
+            // TLS ClientHello on port 853 would otherwise hang inside the plaintext DNS hijack
+            // parser until timeout. Real external DoT servers outside the TUN subnet are untouched.
+            if (hasEffectiveTun) {
+                val rawDnsMode = (tunMap["dns_mode"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                val tunAutoRoute = (tunMap["auto_route"] as? JsonPrimitive)?.booleanOrNull == true ||
+                    (tunMap["auto_redirect"] as? JsonPrimitive)?.booleanOrNull == true
+                val effectiveDnsMode = rawDnsMode.ifBlank { if (tunAutoRoute) "hijack" else "disabled" }
+                if (effectiveDnsMode == "hijack") {
+                    val virtualTunDns = resolveVirtualTunDnsAddresses(tunMap)
+                    val tunTag = (tunMap["tag"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                    if (virtualTunDns.isNotEmpty() && ensurePrivateDnsPort853RejectRule(routeObj, virtualTunDns, tunTag)) {
+                        routeModified = true
+                    }
+                }
             }
         }
 
@@ -627,10 +779,14 @@ object RuntimeTunInjector {
         return JsonObject(root)
     }
 
-    private fun createLocalMixedInbound(existingInbounds: List<JsonElement>): JsonObject {
+    private fun createLocalMixedInbound(
+        existingInbounds: List<JsonElement>,
+        root: Map<String, JsonElement> = emptyMap(),
+    ): JsonObject {
         val usedPorts = existingInbounds.mapNotNull { elem ->
             ((elem as? JsonObject)?.get("listen_port") as? JsonPrimitive)?.contentOrNull?.toIntOrNull()
-        }.toSet()
+        }.toMutableSet()
+        extractExternalControllerPort(root)?.let(usedPorts::add)
         val usedTags = existingInbounds.mapNotNull { elem ->
             ((elem as? JsonObject)?.get("tag") as? JsonPrimitive)?.contentOrNull
         }.toSet()
@@ -652,6 +808,16 @@ object RuntimeTunInjector {
                 "listen_port" to JsonPrimitive(candidate),
             ),
         )
+    }
+
+    private fun extractExternalControllerPort(root: Map<String, JsonElement>): Int? {
+        val expObj = root["experimental"] as? JsonObject ?: return null
+        val clashApi = expObj["clash_api"] as? JsonObject ?: return null
+        val controller = (clashApi["external_controller"] as? JsonPrimitive)?.contentOrNull?.trim()
+            ?.takeIf { it.isNotEmpty() } ?: return null
+        val colonIdx = controller.lastIndexOf(':')
+        if (colonIdx < 0 || colonIdx == controller.lastIndex) return null
+        return controller.substring(colonIdx + 1).toIntOrNull()?.takeIf { it in 1..65535 }
     }
 
     private fun applyRootUidPolicy(
@@ -718,48 +884,196 @@ object RuntimeTunInjector {
         }
 
         // Per-app disabled: preserve profile UID filters while ensuring myUid is excluded
-        // and applying explicit rootProcessPolicy overrides.
+        // and applying explicit rootProcessPolicy overrides with full interval normalization.
         val existingInclude = asIntList(tunMap["include_uid"])
         val existingIncludeRanges = asStringList(tunMap["include_uid_range"])
         val existingExclude = asIntList(tunMap["exclude_uid"])
-        val excludeSet = LinkedHashSet<Int>(existingExclude)
+        val existingExcludeRanges = asStringList(tunMap["exclude_uid_range"])
+        val hadIncludeFilter = existingInclude.isNotEmpty() || existingIncludeRanges.isNotEmpty()
+
+        val includeUidsWork = existingInclude.map { it.toLong() }.toMutableList()
+        var includeRangesWork = existingIncludeRanges.toList()
+        val excludeUidsWork = existingExclude.map { it.toLong() }.toMutableList()
+        var excludeRangesWork = existingExcludeRanges.toList()
         if (params.myUid >= 0) {
-            excludeSet.add(params.myUid)
+            excludeUidsWork.add(params.myUid.toLong())
         }
+
         when (rootPolicy) {
             RuntimeTunParams.ROOT_POLICY_INCLUDE -> {
                 if (params.myUid != 0) {
-                    excludeSet.remove(0)
+                    val (normExUids, normExRanges) = stripUidFromIntervals(
+                        targetUid = 0L,
+                        uids = excludeUidsWork,
+                        ranges = excludeRangesWork,
+                    )
+                    excludeUidsWork.clear()
+                    excludeUidsWork.addAll(normExUids)
+                    excludeRangesWork = normExRanges
                 }
-                if (existingInclude.isNotEmpty() || existingIncludeRanges.isNotEmpty()) {
-                    val nextInclude = (existingInclude + 0).filter { it != params.myUid }.distinct().sorted()
-                    tunMap["include_uid"] = JsonArray(nextInclude.map { JsonPrimitive(it) })
+                if (hadIncludeFilter && params.myUid != 0) {
+                    includeUidsWork.add(0L)
+                }
+                // If profile specifies include_android_user without user 0, include user 0 so
+                // UID 0 (root / netd) is not silently excluded by user-space filtering.
+                val existingUsers = asIntList(tunMap["include_android_user"])
+                if (existingUsers.isNotEmpty() && 0 !in existingUsers) {
+                    tunMap["include_android_user"] = JsonArray((listOf(0) + existingUsers).distinct().sorted().map { JsonPrimitive(it) })
                 }
             }
             RuntimeTunParams.ROOT_POLICY_EXCLUDE -> {
-                excludeSet.add(0)
-                if (existingInclude.isNotEmpty()) {
-                    val nextInclude = existingInclude.filter { it != 0 }.distinct().sorted()
-                    if (nextInclude.isEmpty() && existingIncludeRanges.isEmpty()) {
-                        tunMap.remove("include_uid")
-                        tunMap["exclude_uid_range"] = JsonArray(
-                            (asStringList(tunMap["exclude_uid_range"]) + RuntimeTunParams.ALL_UID_EXCLUDE_RANGE)
-                                .distinct()
-                                .map { JsonPrimitive(it) },
-                        )
-                    } else if (nextInclude.isNotEmpty()) {
-                        tunMap["include_uid"] = JsonArray(nextInclude.map { JsonPrimitive(it) })
-                    } else {
-                        tunMap.remove("include_uid")
-                    }
+                excludeUidsWork.add(0L)
+                if (hadIncludeFilter) {
+                    val (normIncUids, normIncRanges) = stripUidFromIntervals(
+                        targetUid = 0L,
+                        uids = includeUidsWork,
+                        ranges = includeRangesWork,
+                    )
+                    includeUidsWork.clear()
+                    includeUidsWork.addAll(normIncUids)
+                    includeRangesWork = normIncRanges
                 }
             }
         }
-        if (excludeSet.isNotEmpty()) {
-            tunMap["exclude_uid"] = JsonArray(excludeSet.sorted().map { JsonPrimitive(it) })
-        } else if (tunMap.containsKey("exclude_uid")) {
-            tunMap.remove("exclude_uid")
+
+        val (finalIncUids, finalIncRanges) = normalizeUidIntervals(includeUidsWork, includeRangesWork)
+        val (finalExUids, finalExRanges) = normalizeUidIntervals(excludeUidsWork, excludeRangesWork)
+
+        if (hadIncludeFilter && finalIncUids.isEmpty() && finalIncRanges.isEmpty()) {
+            // Stripping UID 0 emptied a profile's include filter; keep blocking all valid UIDs
+            // so sing-tun does not treat empty include as "capture every UID".
+            tunMap.remove("include_uid")
+            tunMap.remove("include_uid_range")
+            val mergedAllEx = normalizeUidIntervals(
+                finalExUids,
+                finalExRanges + RuntimeTunParams.ALL_UID_EXCLUDE_RANGE,
+            )
+            writeUidFilterFields(tunMap, "exclude_uid", "exclude_uid_range", mergedAllEx.first, mergedAllEx.second)
+        } else {
+            writeUidFilterFields(tunMap, "include_uid", "include_uid_range", finalIncUids, finalIncRanges)
+            writeUidFilterFields(tunMap, "exclude_uid", "exclude_uid_range", finalExUids, finalExRanges)
         }
+    }
+
+    private fun writeUidFilterFields(
+        tunMap: LinkedHashMap<String, JsonElement>,
+        uidKey: String,
+        rangeKey: String,
+        uids: List<Long>,
+        ranges: List<String>,
+    ) {
+        if (uids.isNotEmpty()) {
+            tunMap[uidKey] = JsonArray(uids.map { JsonPrimitive(it) })
+        } else if (tunMap.containsKey(uidKey)) {
+            tunMap.remove(uidKey)
+        }
+        if (ranges.isNotEmpty()) {
+            tunMap[rangeKey] = JsonArray(ranges.map { JsonPrimitive(it) })
+        } else if (tunMap.containsKey(rangeKey)) {
+            tunMap.remove(rangeKey)
+        }
+    }
+
+    private data class UidInterval(val start: Long, val end: Long)
+
+    private fun parseUidIntervalToken(raw: String): UidInterval? {
+        val colonIdx = raw.indexOf(':')
+        if (colonIdx <= 0 || colonIdx == raw.lastIndex) return null
+        val start = parseUint32Literal(raw.substring(0, colonIdx)) ?: return null
+        val end = parseUint32Literal(raw.substring(colonIdx + 1)) ?: return null
+        if (start > end) return null
+        return UidInterval(start, end)
+    }
+
+    private fun parseUint32Literal(raw: String): Long? {
+        val s = raw.trim()
+        if (s.isEmpty()) return null
+        val parsed = if (s.startsWith("0x", ignoreCase = true)) {
+            s.substring(2).toLongOrNull(16)
+        } else {
+            s.toLongOrNull(10)
+        } ?: return null
+        return parsed.takeIf { it in 0L..0xFFFF_FFFFL }
+    }
+
+    /**
+     * Sorts and merges single UIDs and `start:end` ranges using 64-bit bounds to avoid uint32
+     * overflow, returning minimal single UIDs and disjoint ranges.
+     */
+    internal fun normalizeUidIntervals(
+        uids: List<Long>,
+        ranges: List<String>,
+    ): Pair<List<Long>, List<String>> {
+        val intervals = ArrayList<UidInterval>(uids.size + ranges.size)
+        for (uid in uids) {
+            if (uid in 0L..0xFFFF_FFFFL) {
+                intervals.add(UidInterval(uid, uid))
+            }
+        }
+        val unparsedRanges = mutableListOf<String>()
+        for (raw in ranges) {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) continue
+            val parsed = parseUidIntervalToken(trimmed)
+            if (parsed != null) {
+                intervals.add(parsed)
+            } else {
+                unparsedRanges.add(trimmed)
+            }
+        }
+        if (intervals.isEmpty()) {
+            return emptyList<Long>() to unparsedRanges.distinct()
+        }
+        intervals.sortWith(compareBy<UidInterval>({ it.start }, { it.end }))
+        val merged = ArrayList<UidInterval>(intervals.size)
+        for (curr in intervals) {
+            if (merged.isEmpty() || curr.start > merged.last().end + 1L) {
+                merged.add(curr)
+            } else if (curr.end > merged.last().end) {
+                merged[merged.lastIndex] = merged.last().copy(end = curr.end)
+            }
+        }
+        val outUids = ArrayList<Long>()
+        val outRanges = ArrayList<String>()
+        for (iv in merged) {
+            if (iv.start == iv.end) {
+                outUids.add(iv.start)
+            } else {
+                outRanges.add("${iv.start}:${iv.end}")
+            }
+        }
+        outRanges.addAll(unparsedRanges.distinct())
+        return outUids to outRanges
+    }
+
+    /**
+     * Removes a single [targetUid] from UID lists and splits any interval containing it
+     * (e.g. removing UID 0 from `0:999` yields `1:999`, or removing 0 from `0:1` yields single UID 1).
+     */
+    internal fun stripUidFromIntervals(
+        targetUid: Long,
+        uids: List<Long>,
+        ranges: List<String>,
+    ): Pair<List<Long>, List<String>> {
+        val (normUids, normRanges) = normalizeUidIntervals(uids, ranges)
+        val outUids = normUids.filterTo(ArrayList()) { it != targetUid }
+        val outRanges = ArrayList<String>()
+        for (raw in normRanges) {
+            val iv = parseUidIntervalToken(raw)
+            if (iv == null || targetUid !in iv.start..iv.end) {
+                outRanges.add(raw)
+                continue
+            }
+            if (iv.start < targetUid) {
+                val leftEnd = targetUid - 1L
+                if (iv.start == leftEnd) outUids.add(iv.start) else outRanges.add("${iv.start}:$leftEnd")
+            }
+            if (iv.end > targetUid) {
+                val rightStart = targetUid + 1L
+                if (rightStart == iv.end) outUids.add(iv.end) else outRanges.add("$rightStart:${iv.end}")
+            }
+        }
+        return normalizeUidIntervals(outUids, outRanges)
     }
 
     /**
@@ -871,6 +1185,90 @@ object RuntimeTunInjector {
         return !isLoopbackBytes(bytes) && !isUnspecifiedBytes(bytes)
     }
 
+    private fun isMulticastBytes(bytes: ByteArray): Boolean = when {
+        bytes.size == 4 -> (bytes[0].toInt() and 0xF0) == 0xE0
+        bytes.size == 16 && isMappedIpv4(bytes) -> (bytes[12].toInt() and 0xF0) == 0xE0
+        bytes.size == 16 -> (bytes[0].toInt() and 0xFF) == 0xFF
+        else -> false
+    }
+
+    /**
+     * Validates a numeric IP address for `tun.loopback_address` (used by sing-tun `auto_redirect`
+     * to reroute loopback-targeted TCP traffic). Rejects CIDRs, hostnames, unspecified, and multicast.
+     */
+    fun isValidLoopbackAddress(raw: String): Boolean {
+        val bytes = parseNumericIpBytes(raw) ?: return false
+        return !isUnspecifiedBytes(bytes) && !isMulticastBytes(bytes)
+    }
+
+    /**
+     * Validates and normalizes an Ethernet MAC address (`aa:bb:cc:dd:ee:ff` or `aa-bb-cc-dd-ee-ff`)
+     * to lowercase colon form. Rejects all-zero and broadcast (`ff:ff:ff:ff:ff:ff`) addresses.
+     */
+    fun normalizeMacAddress(raw: String): String? {
+        val text = raw.trim()
+        if (text.isEmpty()) return null
+        val sep = when {
+            text.contains(':') && !text.contains('-') -> ':'
+            text.contains('-') && !text.contains(':') -> '-'
+            else -> return null
+        }
+        val parts = text.split(sep)
+        if (parts.size != 6) return null
+        val normalized = ArrayList<String>(6)
+        for (part in parts) {
+            if (part.length != 2 || !part.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) {
+                return null
+            }
+            normalized.add(part.lowercase())
+        }
+        val result = normalized.joinToString(":")
+        if (result == "00:00:00:00:00:00" || result == "ff:ff:ff:ff:ff:ff") return null
+        return result
+    }
+
+    fun isValidMacAddress(raw: String): Boolean = normalizeMacAddress(raw) != null
+
+    /**
+     * Validates and normalizes a port (`22`) or port range (`6881:6889` / `6881-6889`) token
+     * into sing-box `port` / `port_range` format (`1..65535`).
+     */
+    fun normalizeBypassPortToken(raw: String): String? {
+        val text = raw.trim()
+        if (text.isEmpty()) return null
+        val sepIdx = text.indexOfAny(charArrayOf(':', '-'))
+        if (sepIdx < 0) {
+            if (!text.all { it in '0'..'9' }) return null
+            val port = text.toIntOrNull() ?: return null
+            return if (port in 1..65535) port.toString() else null
+        }
+        if (text.indexOfAny(charArrayOf(':', '-'), sepIdx + 1) >= 0) return null
+        val startStr = text.substring(0, sepIdx).trim()
+        val endStr = text.substring(sepIdx + 1).trim()
+        if (startStr.isEmpty() || endStr.isEmpty()) return null
+        if (!startStr.all { it in '0'..'9' } || !endStr.all { it in '0'..'9' }) return null
+        val start = startStr.toIntOrNull() ?: return null
+        val end = endStr.toIntOrNull() ?: return null
+        if (start !in 1..65535 || end !in 1..65535 || start > end) return null
+        return if (start == end) start.toString() else "$start:$end"
+    }
+
+    fun isValidBypassPortToken(raw: String): Boolean = normalizeBypassPortToken(raw) != null
+
+    internal fun parseBypassPortTokens(tokens: List<String>): Pair<List<Int>, List<String>> {
+        val singlePorts = LinkedHashSet<Int>()
+        val portRanges = LinkedHashSet<String>()
+        for (raw in tokens) {
+            val normalized = normalizeBypassPortToken(raw) ?: continue
+            if (':' in normalized) {
+                portRanges.add(normalized)
+            } else {
+                singlePorts.add(normalized.toInt())
+            }
+        }
+        return singlePorts.sorted() to portRanges.toList()
+    }
+
     private fun parsePrefixLength(raw: String): Int? {
         if (raw.isEmpty() || (raw.length > 1 && raw[0] == '0') || !raw.all { it in '0'..'9' }) return null
         return raw.toIntOrNull()
@@ -904,6 +1302,7 @@ object RuntimeTunInjector {
     private fun injectVpnHttpProxy(
         tunMap: LinkedHashMap<String, JsonElement>,
         inboundsList: MutableList<JsonElement>,
+        root: Map<String, JsonElement> = emptyMap(),
     ) {
         val existingProxyInbound = inboundsList.firstNotNullOfOrNull { elem ->
             val obj = elem as? JsonObject ?: return@firstNotNullOfOrNull null
@@ -925,7 +1324,7 @@ object RuntimeTunInjector {
             }
             port = existingProxyInbound["listen_port"]!!.jsonPrimitive.content.toInt()
         } else {
-            val mixed = createLocalMixedInbound(inboundsList)
+            val mixed = createLocalMixedInbound(inboundsList, root)
             host = mixed["listen"]!!.jsonPrimitive.content
             port = mixed["listen_port"]!!.jsonPrimitive.content.toInt()
             inboundsList.add(mixed)
@@ -963,7 +1362,7 @@ object RuntimeTunInjector {
         return protected
     }
 
-    private fun cidrsOverlap(cidrA: String, cidrB: String): Boolean {
+    internal fun cidrsOverlap(cidrA: String, cidrB: String): Boolean {
         val (bytesA, prefixA) = parseCidrBytes(cidrA) ?: return false
         val (bytesB, prefixB) = parseCidrBytes(cidrB) ?: return false
         if (bytesA.size != bytesB.size) return false
@@ -1031,6 +1430,48 @@ object RuntimeTunInjector {
         return newTag to true
     }
 
+    private fun ensurePortBypassRule(
+        root: LinkedHashMap<String, JsonElement>,
+        routeObj: LinkedHashMap<String, JsonElement>,
+        bypassPortTokens: List<String>,
+        useKernelBypass: Boolean,
+    ): Boolean {
+        val (ports, portRanges) = parseBypassPortTokens(bypassPortTokens)
+        if (ports.isEmpty() && portRanges.isEmpty()) return false
+        val rules = (routeObj["rules"] as? JsonArray)?.toMutableList() ?: mutableListOf()
+        val (directTag, isPlainDirect) = resolveOrCreateDirectOutbound(root)
+        val ruleMap = LinkedHashMap<String, JsonElement>()
+        if (ports.isNotEmpty()) {
+            ruleMap["port"] = JsonArray(ports.map { JsonPrimitive(it) })
+        }
+        if (portRanges.isNotEmpty()) {
+            ruleMap["port_range"] = JsonArray(portRanges.map { JsonPrimitive(it) })
+        }
+        ruleMap["outbound"] = JsonPrimitive(directTag)
+        if (useKernelBypass && isPlainDirect) {
+            ruleMap["action"] = JsonPrimitive("bypass")
+        }
+        // Insert before the first `sniff` rule so sing-box `auto_redirect` can honor this rule
+        // during kernel pre-match, while staying after any leading non-sniff `hijack-dns` rules.
+        var insertIndex = 0
+        for (i in rules.indices) {
+            val obj = rules[i] as? JsonObject ?: continue
+            val action = (obj["action"] as? JsonPrimitive)?.contentOrNull
+            if (action == "sniff") {
+                insertIndex = i
+                break
+            }
+            if (action == "hijack-dns") {
+                insertIndex = i + 1
+            } else {
+                break
+            }
+        }
+        rules.add(insertIndex, JsonObject(ruleMap))
+        routeObj["rules"] = JsonArray(rules)
+        return true
+    }
+
     private fun ensurePrivateIpBypassRule(
         root: LinkedHashMap<String, JsonElement>,
         routeObj: LinkedHashMap<String, JsonElement>,
@@ -1039,8 +1480,13 @@ object RuntimeTunInjector {
         val rules = (routeObj["rules"] as? JsonArray)?.toMutableList() ?: mutableListOf()
         val hasPrivateRule = rules.any { elem ->
             val obj = elem as? JsonObject ?: return@any false
-            (obj["ip_is_private"] as? JsonPrimitive)?.booleanOrNull == true &&
-                (obj["invert"] as? JsonPrimitive)?.booleanOrNull != true
+            if ((obj["ip_is_private"] as? JsonPrimitive)?.booleanOrNull != true) return@any false
+            if ((obj["invert"] as? JsonPrimitive)?.booleanOrNull == true) return@any false
+            if (obj.keys.any { it !in NON_NARROWING_PRIVATE_RULE_KEYS }) return@any false
+            val action = (obj["action"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+            // An outbound-less `action: "bypass"` is skipped in sing-box post-sniff matchRule().
+            if (action == "bypass" && extractOutboundRefTag(obj["outbound"]) == null) return@any false
+            action.isEmpty() || action == "route" || action == "bypass"
         }
         if (hasPrivateRule) return false
         var lastPreRuleIndex = -1
@@ -1181,11 +1627,319 @@ object RuntimeTunInjector {
         return isValidIpAddress(text) || isValidCidr(text)
     }
 
+    private fun resolveVirtualTunDnsAddresses(tunMap: LinkedHashMap<String, JsonElement>): List<String> {
+        val tunAddresses = asStringList(tunMap["address"])
+        if (tunAddresses.isEmpty()) return emptyList()
+        val explicitDns = asStringList(tunMap["dns_address"])
+        if (explicitDns.isNotEmpty()) {
+            // Only target DNS IPs inside the TUN's own subnet so real external DoT servers
+            // (e.g. 1.1.1.1:853 or 8.8.8.8:853) are never rejected.
+            return explicitDns
+                .map { it.trim() }
+                .filter { dns -> dns.isNotEmpty() && isValidDnsAddress(dns) && tunAddresses.any { cidrsOverlap(it, dns) } }
+                .distinct()
+        }
+        val out = mutableListOf<String>()
+        val firstV4 = tunAddresses.firstOrNull { !it.contains(':') }
+        if (firstV4 != null) {
+            nextHostAddressInPrefix(firstV4)?.let(out::add)
+        }
+        val firstV6 = tunAddresses.firstOrNull { it.contains(':') }
+        if (firstV6 != null) {
+            nextHostAddressInPrefix(firstV6)?.let(out::add)
+        }
+        return out
+    }
+
+    private fun nextHostAddressInPrefix(cidr: String): String? {
+        val (bytes, prefix) = parseCidrBytes(cidr) ?: return null
+        val maxPrefix = bytes.size * 8
+        // Mirror sing-tun HasNextAddress(p, 1): need room for at least +1 host within the subnet.
+        if (prefix > maxPrefix - 2) return null
+        val next = bytes.copyOf()
+        var carry = 1
+        for (i in next.lastIndex downTo 0) {
+            val sum = (next[i].toInt() and 0xFF) + carry
+            next[i] = (sum and 0xFF).toByte()
+            carry = sum ushr 8
+            if (carry == 0) break
+        }
+        if (carry != 0) return null
+        val formatted = formatNumericIpBytes(next)
+        return if (cidrsOverlap(cidr, formatted)) formatted else null
+    }
+
+    private fun formatNumericIpBytes(bytes: ByteArray): String {
+        if (bytes.size == 4) {
+            return "${bytes[0].toInt() and 0xFF}.${bytes[1].toInt() and 0xFF}.${bytes[2].toInt() and 0xFF}.${bytes[3].toInt() and 0xFF}"
+        }
+        val groups = IntArray(8) { i ->
+            ((bytes[i * 2].toInt() and 0xFF) shl 8) or (bytes[i * 2 + 1].toInt() and 0xFF)
+        }
+        // RFC 5952 longest zero-run compression
+        var bestStart = -1
+        var bestLen = 1
+        var curStart = -1
+        var curLen = 0
+        for (i in 0..7) {
+            if (groups[i] == 0) {
+                if (curStart < 0) curStart = i
+                curLen++
+                if (curLen > bestLen) {
+                    bestStart = curStart
+                    bestLen = curLen
+                }
+            } else {
+                curStart = -1
+                curLen = 0
+            }
+        }
+        val sb = StringBuilder()
+        var i = 0
+        while (i < 8) {
+            if (i == bestStart) {
+                sb.append("::")
+                i += bestLen
+            } else {
+                if (sb.isNotEmpty() && sb[sb.lastIndex] != ':') sb.append(':')
+                sb.append(groups[i].toString(16))
+                i++
+            }
+        }
+        return sb.toString()
+    }
+
+    private fun ensurePrivateDnsPort853RejectRule(
+        routeObj: LinkedHashMap<String, JsonElement>,
+        virtualTunDnsIps: List<String>,
+        tunTag: String = "",
+    ): Boolean {
+        val targetCidrs = virtualTunDnsIps.map { ip ->
+            if (ip.contains(':')) "$ip/128" else "$ip/32"
+        }.distinct()
+        if (targetCidrs.isEmpty()) return false
+        val rules = (routeObj["rules"] as? JsonArray)?.toMutableList() ?: mutableListOf()
+        // Only rules strictly BEFORE the first hijack-dns rule can intercept virtual TUN DNS TCP/853
+        // before sing-box 1.15's protocol/tun/inbound.go:651 Protocol="dns" stamp hits hijack-dns.
+        val firstHijackIdx = rules.indexOfFirst { elem ->
+            ((elem as? JsonObject)?.get("action") as? JsonPrimitive)?.contentOrNull == "hijack-dns"
+        }
+        val prefixRules = if (firstHijackIdx >= 0) rules.subList(0, firstHijackIdx) else rules
+        val alreadyCovered = prefixRules.any { elem ->
+            val obj = elem as? JsonObject ?: return@any false
+            if ((obj["action"] as? JsonPrimitive)?.contentOrNull != "reject") return@any false
+            if ((obj["invert"] as? JsonPrimitive)?.booleanOrNull == true) return@any false
+            if (obj.keys.any { it !in NON_NARROWING_PORT853_REJECT_KEYS }) return@any false
+            val inbounds = asStringList(obj["inbound"])
+            if (!inboundMatchesTun(inbounds, tunTag)) return@any false
+            val networks = asStringList(obj["network"]).map { it.lowercase() }
+            if (networks.isNotEmpty() && "tcp" !in networks) return@any false
+            val ports = asIntList(obj["port"])
+            val portRanges = asStringList(obj["port_range"])
+            if (853 !in ports && portRanges.none { portRangeContains(it, 853) }) return@any false
+            val ruleCidrs = asStringList(obj["ip_cidr"])
+            ruleCidrs.isEmpty() || targetCidrs.all { target -> ruleCidrs.any { cidrsOverlap(it, target) } }
+        }
+        if (alreadyCovered) return false
+        val ruleMap = LinkedHashMap<String, JsonElement>()
+        ruleMap["network"] = JsonPrimitive("tcp")
+        ruleMap["port"] = JsonPrimitive(853)
+        ruleMap["ip_cidr"] = JsonArray(targetCidrs.map { JsonPrimitive(it) })
+        ruleMap["action"] = JsonPrimitive("reject")
+        rules.add(0, JsonObject(ruleMap))
+        routeObj["rules"] = JsonArray(rules)
+        return true
+    }
+
+    fun analyzeDnsHijackCoverage(config: JsonObject): DnsHijackCoverage {
+        val tunInbounds = (config["inbounds"] as? JsonArray)
+            ?.mapNotNull { elem ->
+                val obj = elem as? JsonObject ?: return@mapNotNull null
+                if ((obj["type"] as? JsonPrimitive)?.contentOrNull != "tun") return@mapNotNull null
+                val netNs = (obj["netns"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+                if (netNs.isNotEmpty()) return@mapNotNull null
+                obj
+            }.orEmpty()
+        val tunObj = tunInbounds.firstOrNull { obj ->
+            val rawDnsMode = (obj["dns_mode"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+            val autoRoute = (obj["auto_route"] as? JsonPrimitive)?.booleanOrNull == true ||
+                (obj["auto_redirect"] as? JsonPrimitive)?.booleanOrNull == true
+            rawDnsMode.ifBlank { if (autoRoute) "hijack" else "disabled" } == "hijack"
+        } ?: tunInbounds.firstOrNull { obj ->
+            val rawDnsMode = (obj["dns_mode"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+            rawDnsMode.isEmpty() || rawDnsMode == "hijack"
+        }
+        val tunTag = (tunObj?.get("tag") as? JsonPrimitive)?.contentOrNull.orEmpty()
+        val explicitDnsAddress = asStringList(tunObj?.get("dns_address")).isNotEmpty()
+        val rules = (config["route"] as? JsonObject)?.get("rules") as? JsonArray
+        if (rules == null || rules.isEmpty()) {
+            return DnsHijackCoverage(hasRouteRules = false, hasUdp53Hijack = false, hasTcp53Hijack = false)
+        }
+        var seenUdpSniff = false
+        var seenTcpSniff = false
+        var udpShadowed = false
+        var tcpShadowed = false
+        var hasUdp53 = false
+        var hasTcp53 = false
+        for (elem in rules) {
+            val obj = elem as? JsonObject ?: continue
+            val isInverted = (obj["invert"] as? JsonPrimitive)?.booleanOrNull == true
+            val action = (obj["action"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+            val allowUdpProtoDns = !explicitDnsAddress || seenUdpSniff
+            val allowTcpProtoDns = !explicitDnsAddress || seenTcpSniff
+            when (action) {
+                "sniff" -> {
+                    if (!isInverted &&
+                        (obj["type"] as? JsonPrimitive)?.contentOrNull != "logical" &&
+                        obj.keys.none { it !in NON_NARROWING_DNS_RULE_KEYS } &&
+                        inboundMatchesTun(asStringList(obj["inbound"]), tunTag) &&
+                        asStringList(obj["protocol"]).isEmpty() &&
+                        snifferAllowsDns(asStringList(obj["sniffer"])) &&
+                        rulePortAllows53(asIntList(obj["port"]), asStringList(obj["port_range"]))
+                    ) {
+                        val (uNet, tNet) = networksAllowDns(asStringList(obj["network"]))
+                        if (uNet) seenUdpSniff = true
+                        if (tNet) seenTcpSniff = true
+                    }
+                }
+                "hijack-dns" -> {
+                    if (!isInverted) {
+                        val (u, t) = ruleCoversDns53(obj, tunTag, allowUdpProtoDns, allowTcpProtoDns)
+                        if (u && !udpShadowed) hasUdp53 = true
+                        if (t && !tcpShadowed) hasTcp53 = true
+                    }
+                }
+                "", "route", "reject", "bypass" -> {
+                    val (u, t) = if (isInverted) {
+                        invertedRuleCoversDns53(obj, tunTag, allowUdpProtoDns, allowTcpProtoDns)
+                    } else {
+                        ruleCoversDns53(obj, tunTag, allowUdpProtoDns, allowTcpProtoDns)
+                    }
+                    if (u) udpShadowed = true
+                    if (t && (action != "bypass" || extractOutboundRefTag(obj["outbound"]) != null)) {
+                        tcpShadowed = true
+                    }
+                }
+            }
+            if (hasUdp53 && hasTcp53) break
+        }
+        return DnsHijackCoverage(hasRouteRules = true, hasUdp53Hijack = hasUdp53, hasTcp53Hijack = hasTcp53)
+    }
+
+    private fun snifferAllowsDns(sniffers: List<String>): Boolean = sniffers.isEmpty() || sniffers.any { it.trim().equals("dns", ignoreCase = true) }
+
+    private fun rulePortAllows53(ports: List<Int>, portRanges: List<String>): Boolean = (ports.isEmpty() && portRanges.isEmpty()) || 53 in ports || portRanges.any { portRangeContains(it, 53) }
+
+    private fun invertedRuleCoversDns53(
+        rule: JsonObject,
+        tunTag: String,
+        allowUdpProtoDns: Boolean,
+        allowTcpProtoDns: Boolean,
+    ): Pair<Boolean, Boolean> {
+        if ((rule["type"] as? JsonPrimitive)?.contentOrNull == "logical") return false to false
+        if (rule.keys.any { it !in NON_NARROWING_DNS_RULE_KEYS }) return false to false
+        if (!inboundMatchesTun(asStringList(rule["inbound"]), tunTag)) return true to true
+        if (!rulePortAllows53(asIntList(rule["port"]), asStringList(rule["port_range"]))) return true to true
+        val (uNet, tNet) = networksAllowDns(asStringList(rule["network"]))
+        val protocols = asStringList(rule["protocol"])
+        val hasDnsProto = protocols.any { it.trim().equals("dns", ignoreCase = true) }
+        val uProto = protocols.isEmpty() || (allowUdpProtoDns && hasDnsProto)
+        val tProto = protocols.isEmpty() || (allowTcpProtoDns && hasDnsProto)
+        return !(uNet && uProto) to !(tNet && tProto)
+    }
+
+    private fun inboundMatchesTun(inbounds: List<String>, tunTag: String): Boolean {
+        if (inbounds.isEmpty()) return true
+        if (tunTag.isEmpty()) return false
+        return tunTag in inbounds
+    }
+
+    private fun ruleCoversDns53(
+        rule: JsonObject,
+        tunTag: String,
+        allowUdpProtoDns: Boolean,
+        allowTcpProtoDns: Boolean,
+    ): Pair<Boolean, Boolean> {
+        if ((rule["invert"] as? JsonPrimitive)?.booleanOrNull == true) return false to false
+        if (rule.keys.any { it !in NON_NARROWING_DNS_RULE_KEYS }) return false to false
+        if ((rule["type"] as? JsonPrimitive)?.contentOrNull == "logical") {
+            val subRules = rule["rules"] as? JsonArray ?: return false to false
+            if (subRules.isEmpty()) return false to false
+            val mode = (rule["mode"] as? JsonPrimitive)?.contentOrNull
+            if (mode == "and") {
+                var udpOk = true
+                var tcpOk = true
+                for (subElem in subRules) {
+                    val sub = subElem as? JsonObject ?: return false to false
+                    val (su, st) = ruleCoversDns53(sub, tunTag, allowUdpProtoDns, allowTcpProtoDns)
+                    if (!su && !st) return false to false
+                    udpOk = udpOk && su
+                    tcpOk = tcpOk && st
+                }
+                return udpOk to tcpOk
+            }
+            var udp = false
+            var tcp = false
+            for (subElem in subRules) {
+                val sub = subElem as? JsonObject ?: continue
+                val (su, st) = ruleCoversDns53(sub, tunTag, allowUdpProtoDns, allowTcpProtoDns)
+                udp = udp || su
+                tcp = tcp || st
+            }
+            return udp to tcp
+        }
+        if (!inboundMatchesTun(asStringList(rule["inbound"]), tunTag)) return false to false
+        val (uDns, tDns) = ruleSpecifiesDns53PerTransport(rule, allowUdpProtoDns, allowTcpProtoDns)
+        if (!uDns && !tDns) return false to false
+        val (uNet, tNet) = networksAllowDns(asStringList(rule["network"]))
+        return (uDns && uNet) to (tDns && tNet)
+    }
+
+    private fun networksAllowDns(networks: List<String>): Pair<Boolean, Boolean> {
+        if (networks.isEmpty()) return true to true
+        val lower = networks.map { it.trim().lowercase() }
+        return ("udp" in lower) to ("tcp" in lower)
+    }
+
+    private fun ruleSpecifiesDns53PerTransport(
+        rule: JsonObject,
+        allowUdpProtoDns: Boolean,
+        allowTcpProtoDns: Boolean,
+    ): Pair<Boolean, Boolean> {
+        val protocols = asStringList(rule["protocol"])
+        val ports = asIntList(rule["port"])
+        val portRanges = asStringList(rule["port_range"])
+        val hasProto = protocols.isNotEmpty()
+        val hasPort = ports.isNotEmpty() || portRanges.isNotEmpty()
+        if (!hasProto && !hasPort) return true to true
+        if (hasPort && !rulePortAllows53(ports, portRanges)) return false to false
+        if (!hasProto) return true to true
+        if (!protocols.any { it.trim().equals("dns", ignoreCase = true) }) return false to false
+        return allowUdpProtoDns to allowTcpProtoDns
+    }
+
+    private fun portRangeContains(raw: String, targetPort: Int): Boolean {
+        val parts = raw.trim().split(':', limit = 2)
+        if (parts.size != 2) return false
+        val startStr = parts[0].trim()
+        val endStr = parts[1].trim()
+        val start = if (startStr.isEmpty()) 0 else startStr.toIntOrNull() ?: return false
+        val end = if (endStr.isEmpty()) 65535 else endStr.toIntOrNull() ?: return false
+        return targetPort in start..end
+    }
+
     fun isValidInterfaceName(raw: String): Boolean {
         val text = raw.trim()
-        if (text.isEmpty() || text.length > 15) return false
-        if (text == "." || text == "..") return false
-        return text.all { ch -> ch.code in 0x21..0x7E && ch != '/' }
+        if (text.isEmpty() || text.toByteArray(Charsets.UTF_8).size > 15) return false
+        if (text == "." || text == ".." || text.endsWith('+')) return false
+        return text.all { ch ->
+            ch.code in 0x21..0x7E &&
+                ch != '/' &&
+                ch != '*' &&
+                ch != '"' &&
+                ch != '\'' &&
+                ch != '\\'
+        }
     }
 
     private fun applyLogOptions(
@@ -1554,8 +2308,13 @@ object RuntimeTunInjector {
         var changed = false
         val inboundMap = LinkedHashMap<String, JsonElement>(obj)
 
-        // Tailcat inbound embeds DialerOptions directly (option/tailcat.go TailcatInboundOptions).
-        if ((inboundMap["type"] as? JsonPrimitive)?.contentOrNull == "tailcat" &&
+        // Tailcat inbound embeds DialerOptions directly (option/tailcat.go TailcatInboundOptions);
+        // Hysteria2 inbound copies ListenOptions.RoutingMark into mappingDialerOptions when
+        // realm.port_mapping.enabled == true (protocol/hysteria2/inbound.go:176-185).
+        val inboundType = (inboundMap["type"] as? JsonPrimitive)?.contentOrNull
+        val hy2PortMappingEnabled = inboundType == "hysteria2" &&
+            (((inboundMap["realm"] as? JsonObject)?.get("port_mapping") as? JsonObject)?.get("enabled") as? JsonPrimitive)?.booleanOrNull == true
+        if ((inboundType == "tailcat" || hy2PortMappingEnabled) &&
             inboundMap.remove("routing_mark") != null
         ) {
             changed = true

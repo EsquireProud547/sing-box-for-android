@@ -1,8 +1,8 @@
 package io.nekohasekai.sfa.utils
 
-import io.nekohasekai.sfa.bg.ServiceTransitions
+import io.nekohasekai.sfa.Application
+import io.nekohasekai.sfa.R
 import io.nekohasekai.sfa.constant.ServiceMode
-import io.nekohasekai.sfa.database.Settings
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -19,7 +19,6 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.longOrNull
 import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
-import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.URL
 import java.nio.charset.StandardCharsets
@@ -31,6 +30,7 @@ data class ExitNetworkInfo(
     val country: String = "",
     val countryCode: String = "",
     val fetchedAtMs: Long = System.currentTimeMillis(),
+    val contextKey: String = "",
 ) {
     val asnOperatorSummary: String
         get() = listOf(asn, organization)
@@ -40,12 +40,15 @@ data class ExitNetworkInfo(
 
 /**
  * Probes the observed egress IP and ASN/operator metadata with multi-endpoint fallback and
- * in-memory caching shared between the Dashboard card and the Diagnostics screen.
+ * context-scoped caching shared between the Dashboard card and the Diagnostics screen.
  */
 object ExitInfoClient {
     private const val MAX_JSON_BYTES = 64 * 1024
     private const val CONNECT_TIMEOUT_MS = 6_000
     private const val READ_TIMEOUT_MS = 8_000
+    private const val CACHE_TTL_MS = 60_000L
+
+    private val LEADING_ASN_REGEX = Regex("""^(?i)AS\d+\s+""")
 
     private val ENDPOINTS = listOf(
         "https://api.ip.sb/geoip",
@@ -60,19 +63,49 @@ object ExitInfoClient {
         _cachedInfo.value = null
     }
 
-    /** Masks the middle segments of an IPv4 or IPv6 address for privacy display. */
+    /**
+     * Builds a fingerprint of the active routing state so cached pre-VPN (Stopped) ISP exit info
+     * or an earlier proxy node's exit info is never served after starting/switching routes.
+     */
+    internal fun buildRoutingContextKey(
+        routing: ResolvedProbeRouting,
+        routeLeaf: String = "",
+        clashMode: String = "",
+    ): String = "${routing.kind.name}|${routing.activeServiceMode}|${routing.endpointLabel}|$clashMode|$routeLeaf"
+
+    fun currentRoutingContextKey(
+        routeLeaf: String = "",
+        clashMode: String = "",
+    ): String = buildRoutingContextKey(HTTPClient.resolveActiveProbeRouting(), routeLeaf, clashMode)
+
+    private fun isValidIpv4Address(text: String): Boolean {
+        val parts = text.split('.')
+        return parts.size == 4 && parts.all { part ->
+            part.isNotEmpty() && part.length <= 3 && part.all { it in '0'..'9' } && part.toIntOrNull() in 0..255
+        }
+    }
+
+    /** Masks the middle segments of an IPv4 or IPv6 (including IPv4-mapped IPv6) address for privacy display. */
     fun maskIpAddress(ip: String): String {
-        val trimmed = ip.trim()
+        val trimmed = ip.trim().substringBefore('%')
         if (trimmed.isEmpty()) return ""
-        val ipv4Parts = trimmed.split('.')
-        if (ipv4Parts.size == 4 && ipv4Parts.all { it.toIntOrNull() in 0..255 }) {
+        if (isValidIpv4Address(trimmed)) {
+            val ipv4Parts = trimmed.split('.')
             return "${ipv4Parts[0]}.•••.•••.${ipv4Parts[3]}"
         }
         if (trimmed.contains(':')) {
-            val parts = trimmed.split(':').filter { it.isNotEmpty() }
+            val rawParts = trimmed.split(':').filter { it.isNotEmpty() }
+            if (rawParts.isEmpty()) return "••••:••••"
+            val tail = rawParts.last()
+            if (isValidIpv4Address(tail)) {
+                // Never leave embedded IPv4 (e.g. ::ffff:1.2.3.4 or 64:ff9b::1.2.3.4) unmasked.
+                val v4Last = tail.substringAfterLast('.')
+                val head = rawParts.first()
+                return "$head:••••:•••.$v4Last"
+            }
             return when {
-                parts.size >= 2 -> "${parts.first()}:••••:••••:${parts.last()}"
-                else -> "••••:••••"
+                rawParts.size >= 2 -> "${rawParts.first()}:••••:••••:$tail"
+                else -> "${rawParts.first()}:••••:••••"
             }
         }
         return "••••••"
@@ -84,8 +117,12 @@ object ExitInfoClient {
 
     private fun JsonObject.longField(key: String): Long? = (this[key] as? JsonPrimitive)?.longOrNull
 
-    /** Parses GeoIP/ASN JSON responses from ip.sb, ipwho.is, or ipinfo.io. */
-    internal fun parseExitInfoJson(rawJson: String, nowMs: Long = System.currentTimeMillis()): ExitNetworkInfo? {
+    /** Parses GeoIP/ASN JSON responses from ip.sb, ipwho.is, ipinfo.io, or ipapi-compatible providers. */
+    internal fun parseExitInfoJson(
+        rawJson: String,
+        nowMs: Long = System.currentTimeMillis(),
+        contextKey: String = "",
+    ): ExitNetworkInfo? {
         if (rawJson.isBlank()) return null
         val obj = runCatching { json.parseToJsonElement(rawJson) as? JsonObject }.getOrNull() ?: return null
         val successVal = (obj["success"] as? JsonPrimitive)?.booleanOrNull
@@ -122,19 +159,24 @@ object ExitInfoClient {
                 .ifBlank { obj.stringField("isp") }
         }
 
-        // ipinfo.io encodes "AS13335 Cloudflare, Inc." inside `org`
-        if (asn.isEmpty() && org.isEmpty()) {
+        // ipinfo.io & ipapi formats encode org in `org` (either "AS13335 Cloudflare, Inc." or
+        // plain "Cloudflare, Inc." alongside a separate `asn` field).
+        if (org.isEmpty()) {
             val rawOrg = obj.stringField("org")
-            if (rawOrg.startsWith("AS", ignoreCase = true)) {
-                val spaceIdx = rawOrg.indexOf(' ')
-                if (spaceIdx > 2) {
-                    asn = rawOrg.substring(0, spaceIdx).uppercase()
-                    org = rawOrg.substring(spaceIdx + 1).trim()
+            if (rawOrg.isNotEmpty()) {
+                if (asn.isEmpty() && rawOrg.startsWith("AS", ignoreCase = true)) {
+                    val spaceIdx = rawOrg.indexOf(' ')
+                    if (spaceIdx > 2 && rawOrg.substring(2, spaceIdx).all { it.isDigit() }) {
+                        asn = rawOrg.substring(0, spaceIdx).uppercase()
+                        org = rawOrg.substring(spaceIdx + 1).trim()
+                    } else if (rawOrg.substring(2).all { it.isDigit() }) {
+                        asn = rawOrg.uppercase()
+                    } else {
+                        org = rawOrg
+                    }
                 } else {
-                    asn = rawOrg.uppercase()
+                    org = rawOrg.replace(LEADING_ASN_REGEX, "").trim()
                 }
-            } else {
-                org = rawOrg
             }
         }
 
@@ -147,28 +189,58 @@ object ExitInfoClient {
             ip = ip,
             asn = asn,
             organization = org,
-            country = if (country.length == 2 && country == countryCode) "" else country,
+            country = if (country.length == 2 && country.equals(countryCode, ignoreCase = true)) "" else country,
             countryCode = countryCode,
             fetchedAtMs = nowMs,
+            contextKey = contextKey,
         )
     }
 
-    suspend fun fetchExitInfo(forceRefresh: Boolean = true): Result<ExitNetworkInfo> = withContext(Dispatchers.IO) {
+    internal fun missingLocalProxyMessage(activeServiceMode: String): String {
+        val resId = if (activeServiceMode == ServiceMode.ROOT_TUN) {
+            R.string.diagnostics_missing_root_local_proxy
+        } else {
+            R.string.diagnostics_missing_normal_local_proxy
+        }
+        return runCatching { Application.application.getString(resId) }.getOrElse {
+            if (activeServiceMode == ServiceMode.ROOT_TUN) {
+                "No local loopback proxy active; enable Local loopback proxy in Service settings to probe through Root TUN"
+            } else {
+                "No local unauthenticated mixed/http/socks inbound found in active profile"
+            }
+        }
+    }
+
+    suspend fun fetchExitInfo(
+        forceRefresh: Boolean = true,
+        routeLeaf: String = "",
+        clashMode: String = "",
+    ): Result<ExitNetworkInfo> = withContext(Dispatchers.IO) {
+        val routing = HTTPClient.resolveActiveProbeRouting()
+        if (routing.kind == ProbeRoutingKind.MISSING_LOCAL_PROXY) {
+            return@withContext Result.failure(IllegalStateException(missingLocalProxyMessage(routing.activeServiceMode)))
+        }
+        val contextKey = buildRoutingContextKey(routing, routeLeaf, clashMode)
         if (!forceRefresh) {
             _cachedInfo.value?.let { existing ->
-                if (System.currentTimeMillis() - existing.fetchedAtMs < 60_000L) {
+                val sameRouteContext = existing.contextKey == contextKey ||
+                    (
+                        routeLeaf.isEmpty() &&
+                            clashMode.isEmpty() &&
+                            existing.contextKey.startsWith("${routing.kind.name}|${routing.activeServiceMode}|${routing.endpointLabel}|")
+                        )
+                if (sameRouteContext && System.currentTimeMillis() - existing.fetchedAtMs < CACHE_TTL_MS) {
                     return@withContext Result.success(existing)
                 }
             }
         }
 
-        val proxy = resolveActiveLocalProxy()
         var lastError: Throwable? = null
         for (endpoint in ENDPOINTS) {
             currentCoroutineContext().ensureActive()
             try {
-                val raw = fetchEndpoint(endpoint, proxy)
-                val parsed = parseExitInfoJson(raw)
+                val raw = fetchEndpoint(endpoint, routing.proxy)
+                val parsed = parseExitInfoJson(raw, contextKey = contextKey)
                 if (parsed != null) {
                     _cachedInfo.value = parsed
                     return@withContext Result.success(parsed)
@@ -182,18 +254,6 @@ object ExitInfoClient {
         Result.failure(lastError ?: IllegalStateException("Unable to query exit IP/ASN"))
     }
 
-    private fun resolveActiveLocalProxy(): Proxy? {
-        if (!ServiceTransitions.isAnyServiceActive()) return null
-        // In NORMAL mode there is no TUN, and in ROOT_TUN mode NaraBox's own UID is excluded from
-        // TUN to prevent routing loops; routing through an active local loopback proxy (when
-        // present) probes the actual proxy exit IP/ASN instead of bypassing directly to the ISP.
-        if (Settings.serviceMode != ServiceMode.NORMAL && Settings.serviceMode != ServiceMode.ROOT_TUN) {
-            return null
-        }
-        val (host, port) = HTTPClient.resolveOptionalLocalProxyEndpoint() ?: return null
-        return Proxy(Proxy.Type.HTTP, InetSocketAddress(host, port))
-    }
-
     private fun fetchEndpoint(urlStr: String, proxy: Proxy?): String {
         val url = URL(urlStr)
         val conn = (if (proxy != null) url.openConnection(proxy) else url.openConnection()) as HttpURLConnection
@@ -202,6 +262,7 @@ object ExitInfoClient {
             conn.readTimeout = READ_TIMEOUT_MS
             conn.instanceFollowRedirects = true
             conn.setRequestProperty("Accept", "application/json")
+            conn.setRequestProperty("Connection", "close")
             conn.setRequestProperty("User-Agent", HTTPClient.defaultUserAgent)
             conn.connect()
             val code = conn.responseCode

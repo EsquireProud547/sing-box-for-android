@@ -364,7 +364,7 @@ fun EditOverrideScreen(
             } catch (err: Throwable) {
                 CompileResult(
                     compiledJson = "",
-                    error = err.message ?: err.toString(),
+                    error = DiagnosticRedaction.formatThrowable(err),
                 )
             }
             withContext(Dispatchers.Main) {

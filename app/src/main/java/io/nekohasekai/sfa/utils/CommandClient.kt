@@ -28,13 +28,15 @@ open class CommandClient(
     private val connectionTypes: List<ConnectionType>,
     private val handler: Handler,
     private val localOnly: Boolean = false,
+    private val statusIntervalNs: Long = 1L * 1000 * 1000 * 1000,
 ) {
     constructor(
         scope: CoroutineScope,
         connectionType: ConnectionType,
         handler: Handler,
         localOnly: Boolean = false,
-    ) : this(scope, listOf(connectionType), handler, localOnly)
+        statusIntervalNs: Long = 1L * 1000 * 1000 * 1000,
+    ) : this(scope, listOf(connectionType), handler, localOnly, statusIntervalNs)
 
     private val additionalHandlers = mutableListOf<Handler>()
     private var cachedGroups: MutableList<OutboundGroup>? = null
@@ -138,7 +140,7 @@ open class CommandClient(
                             ConnectionType.Outbounds -> CommandOutbounds
                         }
                     },
-                    statusInterval = 1L * 1000 * 1000 * 1000,
+                    statusInterval = statusIntervalNs,
                 )
                 newClient =
                     if (remoteServer != null) {
@@ -191,6 +193,10 @@ open class CommandClient(
             connectionEpoch++
             client = commandClient
             commandClient = null
+        }
+        synchronized(additionalHandlers) {
+            cachedGroups = null
+            cachedOutbounds = null
         }
         if (client != null) {
             getAllHandlers().forEach { it.onDisconnected() }

@@ -14,6 +14,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.SynchronousQueue
 import java.util.concurrent.ThreadFactory
 import java.util.concurrent.ThreadPoolExecutor
@@ -39,7 +40,7 @@ object ServiceTransitions {
         ThreadFactory { r ->
             Thread(r, "narabox-probe-${probeThreadSeq.incrementAndGet()}").apply { isDaemon = true }
         },
-        ThreadPoolExecutor.CallerRunsPolicy(),
+        ThreadPoolExecutor.AbortPolicy(),
     )
     private val _isSwitchingMode = MutableStateFlow(false)
 
@@ -164,13 +165,18 @@ object ServiceTransitions {
         cont.invokeOnCancellation {
             runCatching { client.disconnect() }
         }
-        probeExecutor.execute {
-            try {
-                client.use { it.getStartedAt() }
-                if (cont.isActive) cont.resume(Unit)
-            } catch (t: Throwable) {
-                if (cont.isActive) cont.resumeWithException(t)
+        try {
+            probeExecutor.execute {
+                try {
+                    client.use { it.getStartedAt() }
+                    if (cont.isActive) cont.resume(Unit)
+                } catch (t: Throwable) {
+                    if (cont.isActive) cont.resumeWithException(t)
+                }
             }
+        } catch (e: RejectedExecutionException) {
+            runCatching { client.disconnect() }
+            if (cont.isActive) cont.resumeWithException(e)
         }
     }
 }

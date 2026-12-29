@@ -57,24 +57,26 @@ class KeyValueEntity() : Parcelable {
     var value: ByteArray = ByteArray(0)
 
     val boolean: Boolean?
-        get() = if (valueType == TYPE_BOOLEAN) ByteBuffer.wrap(value).get() != 0.toByte() else null
+        get() = if (valueType == TYPE_BOOLEAN && value.isNotEmpty()) ByteBuffer.wrap(value).get() != 0.toByte() else null
     val float: Float?
-        get() = if (valueType == TYPE_FLOAT) ByteBuffer.wrap(value).float else null
+        get() = if (valueType == TYPE_FLOAT && value.size >= 4) ByteBuffer.wrap(value).float else null
 
-    val long: Long
-        get() = ByteBuffer.wrap(value).long
+    val long: Long?
+        get() = if (valueType == TYPE_LONG && value.size >= 8) ByteBuffer.wrap(value).long else null
 
     val string: String?
-        get() = if (valueType == TYPE_STRING) String(value) else null
+        get() = if (valueType == TYPE_STRING) String(value, Charsets.UTF_8) else null
     val stringSet: Set<String>?
         get() =
             if (valueType == TYPE_STRING_SET) {
                 val buffer = ByteBuffer.wrap(value)
                 val result = HashSet<String>()
-                while (buffer.hasRemaining()) {
-                    val chArr = ByteArray(buffer.int)
+                while (buffer.remaining() >= 4) {
+                    val len = buffer.int
+                    if (len < 0 || len > buffer.remaining()) break
+                    val chArr = ByteArray(len)
                     buffer.get(chArr)
-                    result.add(String(chArr))
+                    result.add(String(chArr, Charsets.UTF_8))
                 }
                 result
             } else {
@@ -107,7 +109,7 @@ class KeyValueEntity() : Parcelable {
 
     fun put(value: String): KeyValueEntity {
         valueType = TYPE_STRING
-        this.value = value.toByteArray()
+        this.value = value.toByteArray(Charsets.UTF_8)
         return this
     }
 
@@ -116,9 +118,10 @@ class KeyValueEntity() : Parcelable {
         val stream = ByteArrayOutputStream()
         val intBuffer = ByteBuffer.allocate(4)
         for (v in value) {
+            val bytes = v.toByteArray(Charsets.UTF_8)
             intBuffer.rewind()
-            stream.write(intBuffer.putInt(v.length).array())
-            stream.write(v.toByteArray())
+            stream.write(intBuffer.putInt(bytes.size).array())
+            stream.write(bytes)
         }
         this.value = stream.toByteArray()
         return this

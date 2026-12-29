@@ -136,8 +136,14 @@ class RootTunService : Service() {
             if (idleModeJob?.isActive == true) return
             idleModeJob = serviceScope.launch {
                 for (idle in idleModeUpdates) {
-                    if (status.value == Status.Started && !stoppedIntentionally) {
-                        RootDaemonController.setDeviceIdle(idle)
+                    try {
+                        if (status.value == Status.Started && !stoppedIntentionally) {
+                            RootDaemonController.setDeviceIdle(idle)
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        Log.w(TAG, "idle mode transition (idle=$idle) failed: ${e.message}")
                     }
                 }
             }

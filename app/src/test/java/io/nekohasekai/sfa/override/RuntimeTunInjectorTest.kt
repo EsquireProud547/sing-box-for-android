@@ -1,6 +1,7 @@
 package io.nekohasekai.sfa.override
 
 import io.nekohasekai.sfa.constant.ServiceMode
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.booleanOrNull
@@ -166,14 +167,14 @@ class RuntimeTunInjectorTest {
                 rootBypassDirect = true,
             ),
         )
-        val rules = bypassed["route"]!!.jsonObject["rules"]!!.jsonArray
-        assertEquals("sniff", rules[0].jsonObject["action"]!!.jsonPrimitive.content)
-        assertEquals("hijack-dns", rules[1].jsonObject["action"]!!.jsonPrimitive.content)
-        assertEquals("bypass", rules[2].jsonObject["action"]!!.jsonPrimitive.content)
-        assertEquals("my-direct", rules[2].jsonObject["outbound"]!!.jsonPrimitive.content)
-        assertEquals("bypass", rules[3].jsonObject["action"]!!.jsonPrimitive.content)
-        assertEquals("my-direct", rules[3].jsonObject["outbound"]!!.jsonPrimitive.content)
-        assertNull(rules[4].jsonObject["action"])
+        val rules = nonPort853Rules(bypassed["route"]!!.jsonObject)
+        assertEquals("sniff", rules[0]["action"]!!.jsonPrimitive.content)
+        assertEquals("hijack-dns", rules[1]["action"]!!.jsonPrimitive.content)
+        assertEquals("bypass", rules[2]["action"]!!.jsonPrimitive.content)
+        assertEquals("my-direct", rules[2]["outbound"]!!.jsonPrimitive.content)
+        assertEquals("bypass", rules[3]["action"]!!.jsonPrimitive.content)
+        assertEquals("my-direct", rules[3]["outbound"]!!.jsonPrimitive.content)
+        assertNull(rules[4]["action"])
 
         val noAutoRedirect = RuntimeTunInjector.inject(
             cfg,
@@ -183,7 +184,7 @@ class RuntimeTunInjectorTest {
                 rootBypassDirect = true,
             ),
         )
-        assertNull(noAutoRedirect["route"]!!.jsonObject["rules"]!!.jsonArray[2].jsonObject["action"])
+        assertNull(nonPort853Rules(noAutoRedirect["route"]!!.jsonObject)[2]["action"])
 
         val vpnMode = RuntimeTunInjector.inject(
             cfg,
@@ -193,7 +194,7 @@ class RuntimeTunInjectorTest {
                 rootBypassDirect = true,
             ),
         )
-        assertNull(vpnMode["route"]!!.jsonObject["rules"]!!.jsonArray[2].jsonObject["action"])
+        assertNull(nonPort853Rules(vpnMode["route"]!!.jsonObject)[2]["action"])
     }
 
     @Test
@@ -294,8 +295,9 @@ class RuntimeTunInjectorTest {
         assertTrue(route["auto_detect_interface"]!!.jsonPrimitive.boolean)
         assertNull(route["default_interface"])
         assertFalse(route["find_process"]!!.jsonPrimitive.boolean)
-        assertEquals("100ms", route["rules"]!!.jsonArray[0].jsonObject["timeout"]!!.jsonPrimitive.content)
-        assertNull(route["rules"]!!.jsonArray[1].jsonObject["action"])
+        val routeRules = nonPort853Rules(route)
+        assertEquals("100ms", routeRules[0]["timeout"]!!.jsonPrimitive.content)
+        assertNull(routeRules[1]["action"])
 
         val outbounds = out["outbounds"]!!.jsonArray.associateBy { it.jsonObject["tag"]!!.jsonPrimitive.content }
         assertNull(outbounds["proxy"]!!.jsonObject["tcp_fast_open"])
@@ -347,10 +349,10 @@ class RuntimeTunInjectorTest {
         val rootTun = rootOut["inbounds"]!!.jsonArray[0].jsonObject
         assertNull(rootTun["platform"])
         assertNull(rootOut["route"]!!.jsonObject["default_network_strategy"])
-        val rootRules = rootOut["route"]!!.jsonObject["rules"]!!.jsonArray
+        val rootRules = nonPort853Rules(rootOut["route"]!!.jsonObject)
         assertEquals(1, rootRules.size)
-        assertNull(rootRules[0].jsonObject["action"])
-        assertEquals("direct", rootRules[0].jsonObject["outbound"]!!.jsonPrimitive.content)
+        assertNull(rootRules[0]["action"])
+        assertEquals("direct", rootRules[0]["outbound"]!!.jsonPrimitive.content)
         assertTrue(rootOut["outbounds"]!!.jsonArray[0].jsonObject["disable_tcp_keep_alive"]!!.jsonPrimitive.boolean)
 
         val vpnOut = RuntimeTunInjector.inject(
@@ -634,7 +636,7 @@ class RuntimeTunInjectorTest {
         assertNull(tun["exclude_uid"])
         assertEquals(listOf(1000), tun["include_uid"]!!.jsonArray.map { it.jsonPrimitive.int })
         // Must not add applyRootBypassDirect rules into profile route rules
-        assertTrue(route["rules"] == null)
+        assertTrue(nonPort853Rules(route).isEmpty())
     }
 
     @Test
@@ -830,7 +832,7 @@ class RuntimeTunInjectorTest {
         assertEquals("true", plain["tcp_fast_open"]!!.jsonPrimitive.content)
         assertEquals("5s", plain["connect_timeout"]!!.jsonPrimitive.content)
 
-        val rule = out["route"]!!.jsonObject["rules"]!!.jsonArray[0].jsonObject
+        val rule = nonPort853Rules(out["route"]!!.jsonObject)[0]
         assertEquals("bypass", rule["action"]!!.jsonPrimitive.content)
     }
 
@@ -1457,11 +1459,11 @@ class RuntimeTunInjectorTest {
                 myUid = 10100,
             ),
         )
-        val rules = out["route"]!!.jsonObject["rules"]!!.jsonArray
-        assertEquals("bypass", rules[0].jsonObject["action"]?.jsonPrimitive?.content)
-        assertNull(rules[1].jsonObject["action"])
-        assertNull(rules[2].jsonObject["action"])
-        assertNull(rules[3].jsonObject["action"])
+        val rules = nonPort853Rules(out["route"]!!.jsonObject)
+        assertEquals("bypass", rules[0]["action"]?.jsonPrimitive?.content)
+        assertNull(rules[1]["action"])
+        assertNull(rules[2]["action"])
+        assertNull(rules[3]["action"])
     }
 
     @Test
@@ -1565,11 +1567,11 @@ class RuntimeTunInjectorTest {
         val hy2 = outbounds[1].jsonObject
         assertNull(hy2["realm"]!!.jsonObject["http_client"]!!.jsonObject["routing_mark"])
 
-        val rules = out["route"]!!.jsonObject["rules"]!!.jsonArray
-        assertEquals("bypass", rules[0].jsonObject["action"]?.jsonPrimitive?.content)
-        assertNull(rules[1].jsonObject["action"])
-        assertNull(rules[2].jsonObject["action"])
-        assertNull(rules[3].jsonObject["action"])
+        val rules = nonPort853Rules(out["route"]!!.jsonObject)
+        assertEquals("bypass", rules[0]["action"]?.jsonPrimitive?.content)
+        assertNull(rules[1]["action"])
+        assertNull(rules[2]["action"])
+        assertNull(rules[3]["action"])
     }
 
     @Test
@@ -1913,7 +1915,7 @@ class RuntimeTunInjectorTest {
         )
         val directOut = out["outbounds"]!!.jsonArray[0].jsonObject
         assertFalse(directOut.containsKey("routing_mark"))
-        val rule = out["route"]!!.jsonObject["rules"]!!.jsonArray[0].jsonObject
+        val rule = nonPort853Rules(out["route"]!!.jsonObject)[0]
         assertEquals("bypass", rule["action"]!!.jsonPrimitive.content)
     }
 
@@ -1998,12 +2000,16 @@ class RuntimeTunInjectorTest {
                 rootBypassDirect = true,
             ),
         )
-        val rules = out["route"]!!.jsonObject["rules"]!!.jsonArray.map { it.jsonObject }
+        val rules = nonPort853Rules(out["route"]!!.jsonObject)
         assertEquals("bypass", rules[0]["action"]?.jsonPrimitive?.content)
         assertEquals("bypass", rules[1]["action"]?.jsonPrimitive?.content)
         assertNull("parameterized OutboundReference must not be downgraded to kernel bypass", rules[2]["action"])
         assertNull("direct outbound with fallback_delay must not be bypassed", rules[3]["action"])
     }
+
+    private fun nonPort853Rules(route: JsonObject): List<JsonObject> = route["rules"]?.jsonArray?.map { it.jsonObject }?.filterNot {
+        it["action"]?.jsonPrimitive?.content == "reject" && it["port"]?.jsonPrimitive?.content == "853"
+    }.orEmpty()
 
     @Test
     fun `root tun replaces Android-reserved default_mark and injects local loopback mixed on demand`() {
@@ -2185,5 +2191,490 @@ class RuntimeTunInjectorTest {
         assertNull("inet6_range must be stripped when TUN IPv6 is disabled", dualFakeIp["inet6_range"])
         val v6OnlyFakeIp = servers.first { it["tag"]?.jsonPrimitive?.content == "fakeip-v6-only" }
         assertEquals("2001:2::/48", v6OnlyFakeIp["inet6_range"]?.jsonPrimitive?.content)
+    }
+
+    @Test
+    fun `Private DNS TCP 853 reject rule is prepended for virtual TUN DNS only and skips external DoT`() {
+        val base = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            {
+              "inbounds": [
+                { "type": "tun", "tag": "tun-in", "address": ["172.19.0.1/30", "fdfe:dcba:9876::1/126"], "auto_route": true }
+              ],
+              "route": {
+                "rules": [
+                  { "action": "sniff" },
+                  { "protocol": "dns", "action": "hijack-dns" }
+                ]
+              }
+            }
+            """.trimIndent(),
+        )
+        val out = RuntimeTunInjector.inject(
+            base,
+            RuntimeTunParams(runMode = ServiceMode.ROOT_TUN, ipv6Enabled = true, autoRedirect = true),
+        )
+        val rules = out["route"]!!.jsonObject["rules"]!!.jsonArray.map { it.jsonObject }
+        val firstRule = rules[0]
+        assertEquals("reject", firstRule["action"]?.jsonPrimitive?.content)
+        assertEquals("tcp", firstRule["network"]?.jsonPrimitive?.content)
+        assertEquals(853, firstRule["port"]?.jsonPrimitive?.int)
+        assertEquals(
+            listOf("172.19.0.2/32", "fdfe:dcba:9876::2/128"),
+            firstRule["ip_cidr"]!!.jsonArray.map { it.jsonPrimitive.content },
+        )
+
+        // External dns_address (outside TUN subnet) must NOT get a port 853 reject rule.
+        val externalDnsOut = RuntimeTunInjector.inject(
+            base,
+            RuntimeTunParams(
+                runMode = ServiceMode.ROOT_TUN,
+                ipv6Enabled = false,
+                dnsAddresses = listOf("1.1.1.1"),
+            ),
+        )
+        val externalRules = externalDnsOut["route"]!!.jsonObject["rules"]!!.jsonArray.map { it.jsonObject }
+        assertFalse(
+            "real external DoT server 1.1.1.1:853 must not be rejected",
+            externalRules.any { it["port"]?.jsonPrimitive?.content == "853" && it["action"]?.jsonPrimitive?.content == "reject" },
+        )
+
+        // dns_mode disabled or native must NOT inject a port 853 reject rule.
+        val disabledOut = RuntimeTunInjector.inject(
+            base,
+            RuntimeTunParams(runMode = ServiceMode.ROOT_TUN, dnsMode = "disabled"),
+        )
+        val disabledRules = disabledOut["route"]!!.jsonObject["rules"]!!.jsonArray.map { it.jsonObject }
+        assertFalse(disabledRules.any { it["port"]?.jsonPrimitive?.content == "853" })
+
+        // An existing port 853 reject rule AFTER hijack-dns (like no-dns-leak.js) or narrowed by
+        // package_name must NOT suppress prepending the virtual TUN DNS 853 reject rule before hijack-dns.
+        val afterHijackAndNarrow = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            {
+              "inbounds": [
+                { "type": "tun", "tag": "tun-in", "address": ["172.19.0.1/30"], "auto_route": true }
+              ],
+              "route": {
+                "rules": [
+                  { "package_name": ["com.example.one"], "port": 853, "action": "reject" },
+                  { "action": "sniff" },
+                  { "protocol": "dns", "action": "hijack-dns" },
+                  { "port": 853, "action": "reject" }
+                ]
+              }
+            }
+            """.trimIndent(),
+        )
+        val fixedOut = RuntimeTunInjector.inject(
+            afterHijackAndNarrow,
+            RuntimeTunParams(runMode = ServiceMode.ROOT_TUN, ipv6Enabled = false, autoRedirect = true),
+        )
+        val fixedRules = fixedOut["route"]!!.jsonObject["rules"]!!.jsonArray.map { it.jsonObject }
+        assertEquals("reject", fixedRules[0]["action"]?.jsonPrimitive?.content)
+        assertEquals(853, fixedRules[0]["port"]?.jsonPrimitive?.int)
+        assertEquals(listOf("172.19.0.2/32"), fixedRules[0]["ip_cidr"]!!.jsonArray.map { it.jsonPrimitive.content })
+    }
+
+    @Test
+    fun `IFACE_FILTER_INCLUDE with empty sharedInterfaces writes lo and isValidInterfaceName blocks wildcards and UTF-8 overflow`() {
+        val base = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            {
+              "inbounds": [
+                { "type": "tun", "tag": "tun-in", "address": ["172.19.0.1/30"], "exclude_interface": ["rndis0"] }
+              ]
+            }
+            """.trimIndent(),
+        )
+        val out = RuntimeTunInjector.inject(
+            base,
+            RuntimeTunParams(
+                runMode = ServiceMode.ROOT_TUN,
+                interfaceFilterMode = RuntimeTunParams.IFACE_FILTER_INCLUDE,
+                sharedInterfaces = emptyList(),
+            ),
+        )
+        val tun = out["inbounds"]!!.jsonArray[0].jsonObject
+        assertEquals(listOf("lo"), tun["include_interface"]!!.jsonArray.map { it.jsonPrimitive.content })
+        assertNull(tun["exclude_interface"])
+
+        assertFalse(RuntimeTunInjector.isValidInterfaceName("wlan+"))
+        assertFalse(RuntimeTunInjector.isValidInterfaceName("eth*"))
+        assertFalse(RuntimeTunInjector.isValidInterfaceName("bad\"name"))
+        assertFalse(RuntimeTunInjector.isValidInterfaceName("bad'name"))
+        assertFalse(RuntimeTunInjector.isValidInterfaceName("bad\\name"))
+        // 6 CJK chars = 18 UTF-8 bytes > IFNAMSIZ-1 (15)
+        assertFalse(RuntimeTunInjector.isValidInterfaceName("接口名称超长"))
+        assertTrue(RuntimeTunInjector.isValidInterfaceName("wlan0"))
+        assertTrue(RuntimeTunInjector.isValidInterfaceName("rmnet_data0"))
+    }
+
+    @Test
+    fun `bypassPrivateNetwork includes reserved and multicast CIDRs and local mixed avoids clash_api port`() {
+        val base = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            {
+              "inbounds": [
+                { "type": "tun", "tag": "tun-in", "address": ["172.19.0.1/30", "fdfe:dcba:9876::1/126"], "auto_route": true }
+              ],
+              "experimental": {
+                "clash_api": { "external_controller": "127.0.0.1:2080" }
+              }
+            }
+            """.trimIndent(),
+        )
+        val vpnOut = RuntimeTunInjector.inject(
+            base,
+            RuntimeTunParams(
+                runMode = ServiceMode.VPN,
+                ipv6Enabled = true,
+                bypassPrivateNetwork = true,
+                appendHttpProxy = true,
+            ),
+        )
+        val tun = vpnOut["inbounds"]!!.jsonArray[0].jsonObject
+        val excludes = tun["route_exclude_address"]!!.jsonArray.map { it.jsonPrimitive.content }
+        assertTrue("0.0.0.0/8" in excludes)
+        assertTrue("224.0.0.0/4" in excludes)
+        assertTrue("240.0.0.0/4" in excludes)
+        assertTrue("ff00::/8" in excludes)
+        assertFalse("NAT64 64:ff9b::/96 must not be excluded by default", "64:ff9b::/96" in excludes)
+        assertFalse("127.0.0.0/8" in excludes)
+        val httpProxyPort = tun["platform"]!!.jsonObject["http_proxy"]!!.jsonObject["server_port"]!!.jsonPrimitive.int
+        assertEquals(2081, httpProxyPort)
+    }
+
+    @Test
+    fun `analyzeDnsHijackCoverage handles logical OR, AND, protocol dns, port 53, and inverted rules`() {
+        val logicalOr = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            {
+              "inbounds": [{ "type": "tun", "tag": "tun-in" }],
+              "route": {
+                "rules": [
+                  { "type": "logical", "mode": "or", "rules": [{ "protocol": "dns" }, { "port": 53 }], "action": "hijack-dns" }
+                ]
+              }
+            }
+            """.trimIndent(),
+        )
+        val covOr = RuntimeTunInjector.analyzeDnsHijackCoverage(logicalOr)
+        assertTrue(covOr.hasRouteRules && covOr.hasUdp53Hijack && covOr.hasTcp53Hijack)
+
+        val udpOnlyAndInverted = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            {
+              "inbounds": [{ "type": "tun", "tag": "tun-in" }],
+              "route": {
+                "rules": [
+                  { "network": "udp", "port": 53, "action": "hijack-dns" },
+                  { "network": "tcp", "port": 53, "invert": true, "action": "hijack-dns" }
+                ]
+              }
+            }
+            """.trimIndent(),
+        )
+        val covUdpOnly = RuntimeTunInjector.analyzeDnsHijackCoverage(udpOnlyAndInverted)
+        assertTrue(covUdpOnly.hasRouteRules)
+        assertTrue(covUdpOnly.hasUdp53Hijack)
+        assertFalse(covUdpOnly.hasTcp53Hijack)
+
+        // Preceding short-circuit rule, narrowing domain rule, unnamed TUN + inbound, and
+        // explicit dns_address with protocol:dns but no preceding sniff must NOT count as coverage.
+        val shadowed = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            {
+              "inbounds": [{ "type": "tun", "dns_address": ["172.19.0.2"] }],
+              "route": {
+                "rules": [
+                  { "domain": ["only.example"], "action": "hijack-dns" },
+                  { "inbound": ["other-in"], "port": 53, "action": "hijack-dns" },
+                  { "protocol": "dns", "action": "hijack-dns" },
+                  { "port": 53, "action": "reject" },
+                  { "port": 53, "action": "hijack-dns" }
+                ]
+              }
+            }
+            """.trimIndent(),
+        )
+        val covShadowed = RuntimeTunInjector.analyzeDnsHijackCoverage(shadowed)
+        assertTrue(covShadowed.hasRouteRules)
+        assertFalse(covShadowed.hasUdp53Hijack)
+        assertFalse(covShadowed.hasTcp53Hijack)
+
+        // Multi-TUN where first TUN has dns_mode: disabled and second has hijack, plus non-DNS sniffer vs DNS sniffer,
+        // inverted terminal rule shadowing UDP/53, and empty-outbound bypass leaving TCP/53 reachable.
+        val multiTunAndSniffers = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            {
+              "inbounds": [
+                { "type": "tun", "tag": "tun-disabled", "dns_mode": "disabled", "address": ["172.19.0.5/30"] },
+                { "type": "tun", "tag": "tun-hijack", "auto_route": true, "address": ["172.19.0.1/30"], "dns_address": ["172.19.0.2"] }
+              ],
+              "route": {
+                "rules": [
+                  { "action": "sniff", "sniffer": ["tls", "http"] },
+                  { "port": 53, "action": "bypass" },
+                  { "inbound": ["tun-hijack"], "port": 53, "action": "sniff", "sniffer": ["dns"] },
+                  { "inbound": ["tun-hijack"], "protocol": "dns", "action": "hijack-dns" }
+                ]
+              }
+            }
+            """.trimIndent(),
+        )
+        val covMulti = RuntimeTunInjector.analyzeDnsHijackCoverage(multiTunAndSniffers)
+        assertFalse("empty-outbound bypass shadows UDP PreMatch", covMulti.hasUdp53Hijack)
+        assertTrue("empty-outbound bypass does not shadow TCP matchRule and DNS sniffer unlocks protocol:dns", covMulti.hasTcp53Hijack)
+    }
+
+    @Test
+    fun `stripRoutingMarks removes hysteria2 inbound routing_mark when port_mapping is enabled and ensurePrivateIpBypassRule replaces broken rule`() {
+        val base = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            {
+              "inbounds": [
+                { "type": "tun", "tag": "tun-in", "address": ["172.19.0.1/30"] },
+                {
+                  "type": "hysteria2",
+                  "tag": "hy2-in",
+                  "listen": "::",
+                  "listen_port": 8443,
+                  "routing_mark": "0x1234",
+                  "realm": { "port_mapping": { "enabled": true } }
+                }
+              ],
+              "outbounds": [
+                { "type": "direct", "tag": "direct" }
+              ],
+              "route": {
+                "rules": [
+                  { "action": "sniff" },
+                  { "protocol": "dns", "action": "hijack-dns" },
+                  { "domain": ["nas.local"], "ip_is_private": true, "outbound": "direct" },
+                  { "ip_is_private": true, "action": "bypass" }
+                ]
+              }
+            }
+            """.trimIndent(),
+        )
+        val out = RuntimeTunInjector.inject(
+            base,
+            RuntimeTunParams(
+                runMode = ServiceMode.ROOT_TUN,
+                autoRedirect = true,
+                bypassPrivateNetwork = true,
+                myUid = 10350,
+            ),
+        )
+        val hy2In = out["inbounds"]!!.jsonArray.first { it.jsonObject["tag"]?.jsonPrimitive?.content == "hy2-in" }.jsonObject
+        assertNull("hysteria2 inbound with port_mapping.enabled must strip routing_mark under auto_redirect", hy2In["routing_mark"])
+
+        val rules = out["route"]!!.jsonObject["rules"]!!.jsonArray.map { it.jsonObject }
+        assertTrue(
+            "narrowed or outbound-less ip_is_private rule must not suppress valid direct bypass injection",
+            rules.any {
+                it["ip_is_private"]?.jsonPrimitive?.boolean == true &&
+                    it["outbound"]?.jsonPrimitive?.content == "direct" &&
+                    it["action"]?.jsonPrimitive?.content == "bypass" &&
+                    !it.containsKey("domain")
+            },
+        )
+    }
+
+    @Test
+    fun `analyzeDnsHijackCoverage skips non-root netns TUN inbounds`() {
+        val cfg = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            {
+              "inbounds": [
+                { "type": "tun", "tag": "ns-tun", "netns": "isolated", "auto_route": true, "address": ["172.19.1.1/30"] },
+                { "type": "tun", "tag": "root-tun", "auto_route": true, "address": ["172.19.0.1/30"] }
+              ],
+              "route": {
+                "rules": [
+                  { "inbound": ["root-tun"], "port": 53, "action": "hijack-dns" }
+                ]
+              }
+            }
+            """.trimIndent(),
+        )
+        val cov = RuntimeTunInjector.analyzeDnsHijackCoverage(cfg)
+        assertTrue(cov.hasRouteRules)
+        assertTrue(cov.hasUdp53Hijack)
+        assertTrue(cov.hasTcp53Hijack)
+    }
+
+    @Test
+    fun `mac address filter injects include or exclude MACs under auto_redirect and strips conflicting key`() {
+        val cfg = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            {
+              "inbounds": [
+                {
+                  "type": "tun",
+                  "tag": "tun-in",
+                  "address": ["172.19.0.1/30"],
+                  "exclude_mac_address": ["11:22:33:44:55:66"]
+                }
+              ],
+              "outbounds": [{ "type": "direct", "tag": "direct" }]
+            }
+            """.trimIndent(),
+        )
+        val outInc = RuntimeTunInjector.inject(
+            cfg,
+            RuntimeTunParams(
+                runMode = ServiceMode.ROOT_TUN,
+                autoRedirect = true,
+                macFilterMode = RuntimeTunParams.MAC_FILTER_INCLUDE,
+                includeMacAddresses = listOf("AA-BB-CC-DD-EE-FF", "00:00:00:00:00:00", "ff:ff:ff:ff:ff:ff"),
+                myUid = 10350,
+            ),
+        )
+        val tunInc = outInc["inbounds"]!!.jsonArray[0].jsonObject
+        assertEquals(listOf("aa:bb:cc:dd:ee:ff"), tunInc["include_mac_address"]!!.jsonArray.map { it.jsonPrimitive.content })
+        assertNull(tunInc["exclude_mac_address"])
+
+        val outExc = RuntimeTunInjector.inject(
+            cfg,
+            RuntimeTunParams(
+                runMode = ServiceMode.ROOT_TUN,
+                autoRedirect = true,
+                macFilterMode = RuntimeTunParams.MAC_FILTER_EXCLUDE,
+                excludeMacAddresses = listOf("DE:AD:BE:EF:00:01"),
+                myUid = 10350,
+            ),
+        )
+        val tunExc = outExc["inbounds"]!!.jsonArray[0].jsonObject
+        assertEquals(
+            listOf("11:22:33:44:55:66", "de:ad:be:ef:00:01"),
+            tunExc["exclude_mac_address"]!!.jsonArray.map { it.jsonPrimitive.content },
+        )
+        assertNull(tunExc["include_mac_address"])
+    }
+
+    @Test
+    fun `pre-match bypass ports injects action bypass before sniff and after leading hijack-dns`() {
+        val cfg = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            {
+              "inbounds": [
+                { "type": "tun", "tag": "tun-in", "address": ["172.19.0.1/30"] }
+              ],
+              "outbounds": [{ "type": "direct", "tag": "direct" }],
+              "route": {
+                "rules": [
+                  { "port": 53, "action": "hijack-dns" },
+                  { "action": "sniff" },
+                  { "protocol": "dns", "action": "hijack-dns" }
+                ]
+              }
+            }
+            """.trimIndent(),
+        )
+        val out = RuntimeTunInjector.inject(
+            cfg,
+            RuntimeTunParams(
+                runMode = ServiceMode.ROOT_TUN,
+                autoRedirect = true,
+                bypassPorts = listOf("22", "6881-6889", "5353", "invalid", "70000"),
+                myUid = 10350,
+            ),
+        )
+        val rules = nonPort853Rules(out["route"]!!.jsonObject)
+        assertEquals("hijack-dns", rules[0]["action"]?.jsonPrimitive?.content)
+        val bypassRule = rules[1]
+        assertEquals("bypass", bypassRule["action"]?.jsonPrimitive?.content)
+        assertEquals("direct", bypassRule["outbound"]?.jsonPrimitive?.content)
+        assertEquals(listOf(22, 5353), bypassRule["port"]!!.jsonArray.map { it.jsonPrimitive.int })
+        assertEquals(listOf("6881:6889"), bypassRule["port_range"]!!.jsonArray.map { it.jsonPrimitive.content })
+        assertEquals("sniff", rules[2]["action"]?.jsonPrimitive?.content)
+    }
+
+    @Test
+    fun `root policy include splits 0-based exclude_uid_range and preserves user 0 in include_android_user`() {
+        val cfg = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            {
+              "inbounds": [
+                {
+                  "type": "tun",
+                  "tag": "tun-in",
+                  "address": ["172.19.0.1/30"],
+                  "exclude_uid": [0, 1000, 1001],
+                  "exclude_uid_range": ["0:999", "2000:2005"],
+                  "include_android_user": [10]
+                }
+              ],
+              "outbounds": [{ "type": "direct", "tag": "direct" }]
+            }
+            """.trimIndent(),
+        )
+        val out = RuntimeTunInjector.inject(
+            cfg,
+            RuntimeTunParams(
+                runMode = ServiceMode.ROOT_TUN,
+                rootProcessPolicy = RuntimeTunParams.ROOT_POLICY_INCLUDE,
+                myUid = 10350,
+            ),
+        )
+        val tun = out["inbounds"]!!.jsonArray[0].jsonObject
+        assertEquals(listOf(10350), tun["exclude_uid"]!!.jsonArray.map { it.jsonPrimitive.int })
+        assertEquals(
+            listOf("1:1001", "2000:2005"),
+            tun["exclude_uid_range"]!!.jsonArray.map { it.jsonPrimitive.content },
+        )
+        assertEquals(listOf(0, 10), tun["include_android_user"]!!.jsonArray.map { it.jsonPrimitive.int })
+    }
+
+    @Test
+    fun `loopback_address validates numeric IPs and strips IPv6 when tun ipv6 is disabled`() {
+        assertTrue(RuntimeTunInjector.isValidLoopbackAddress("10.7.0.1"))
+        assertTrue(RuntimeTunInjector.isValidLoopbackAddress("fd00::1"))
+        assertFalse(RuntimeTunInjector.isValidLoopbackAddress("0.0.0.0"))
+        assertFalse(RuntimeTunInjector.isValidLoopbackAddress("224.0.0.1"))
+        assertFalse(RuntimeTunInjector.isValidLoopbackAddress("10.7.0.1/32"))
+
+        val cfg = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            {
+              "inbounds": [
+                { "type": "tun", "tag": "tun-in", "address": ["172.19.0.1/30", "fdfe:dcba:9876::1/126"] }
+              ],
+              "outbounds": [{ "type": "direct", "tag": "direct" }]
+            }
+            """.trimIndent(),
+        )
+        val out = RuntimeTunInjector.inject(
+            cfg,
+            RuntimeTunParams(
+                runMode = ServiceMode.ROOT_TUN,
+                autoRedirect = true,
+                ipv6Enabled = false,
+                loopbackAddresses = listOf("10.7.0.1", "fd00::1", "0.0.0.0"),
+                myUid = 10350,
+            ),
+        )
+        val tun = out["inbounds"]!!.jsonArray[0].jsonObject
+        assertEquals(listOf("10.7.0.1"), tun["loopback_address"]!!.jsonArray.map { it.jsonPrimitive.content })
+    }
+
+    @Test
+    fun `parseNeighborMacs extracts valid hotspot clients first and ignores failed entries`() {
+        val ipNeigh = """
+            192.168.1.1 dev wlan0 lladdr 11:22:33:44:55:66 REACHABLE
+            192.168.43.25 dev ap0 lladdr AA:BB:CC:DD:EE:FF STALE
+            192.168.43.99 dev ap0 FAILED
+            fe80::1 dev wlan0 lladdr 00:00:00:00:00:00 INCOMPLETE
+        """.trimIndent()
+        val parsed = RuntimeConfigHelper.parseNeighborMacs(ipNeigh)
+        assertEquals(2, parsed.size)
+        assertEquals("aa:bb:cc:dd:ee:ff", parsed[0].mac)
+        assertEquals("ap0", parsed[0].iface)
+        assertEquals("11:22:33:44:55:66", parsed[1].mac)
+        assertEquals(RuntimeConfigHelper.InterfaceRole.HOTSPOT, RuntimeConfigHelper.classifyInterfaceRole("ap0"))
+        assertEquals(RuntimeConfigHelper.InterfaceRole.USB_TETHER, RuntimeConfigHelper.classifyInterfaceRole("rndis0"))
+        assertEquals(RuntimeConfigHelper.InterfaceRole.LOCAL, RuntimeConfigHelper.classifyInterfaceRole("lo"))
     }
 }

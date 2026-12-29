@@ -12,7 +12,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -42,9 +46,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
 import io.nekohasekai.sfa.R
@@ -202,6 +210,7 @@ fun NetworkTuningScreen(
                     title = stringResource(R.string.tuning_dns_optimistic),
                     subtitle = stringResource(R.string.tuning_dns_optimistic_desc),
                     checked = dnsOptimistic && !dnsDisableCache,
+                    shape = tuningCardRowShape(isFirst = true, isLast = false),
                     onCheckedChange = { checked ->
                         dnsOptimistic = checked
                         if (checked) {
@@ -215,7 +224,7 @@ fun NetworkTuningScreen(
                         }
                     },
                 )
-                if (dnsOptimistic && !dnsDisableCache) {
+                AnimatedVisibility(visible = dnsOptimistic && !dnsDisableCache) {
                     val opts = listOf("1d" to "1d", "3d" to "3d", "7d" to "7d")
                     val title = stringResource(R.string.tuning_dns_optimistic_timeout)
                     OptionRow(
@@ -306,6 +315,7 @@ fun NetworkTuningScreen(
                 OptionRow(
                     title = capTitle,
                     valueLabel = labelFor(capOpts, dnsCacheCapacity.toString(), followLabel),
+                    shape = tuningCardRowShape(isFirst = false, isLast = true),
                     onClick = {
                         activeOptionDialog = OptionDialogSpec(capTitle, capOpts, dnsCacheCapacity.toString()) { v ->
                             val parsed = v.toIntOrNull() ?: 0
@@ -327,11 +337,14 @@ fun NetworkTuningScreen(
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
         ) {
             Column {
+                val showFallbackDelay = !isRootTun && networkStrategy == "fallback"
+                val showAppendHttpProxy = !isRootTun && !isNormal && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
                 if (!isNormal) {
                     val mappingTitle = stringResource(R.string.tuning_udp_mapping)
                     OptionRow(
                         title = mappingTitle,
                         valueLabel = labelFor(natBehaviorOptions, udpMapping, followLabel),
+                        shape = tuningCardRowShape(isFirst = true, isLast = false),
                         onClick = {
                             activeOptionDialog = OptionDialogSpec(mappingTitle, natBehaviorOptions, udpMapping) { v ->
                                 udpMapping = v
@@ -368,6 +381,7 @@ fun NetworkTuningScreen(
                     OptionRow(
                         title = natMaxTitle,
                         valueLabel = labelFor(natMaxOpts, udpNatMax.toString(), natMaxAuto),
+                        shape = tuningCardRowShape(isFirst = false, isLast = isRootTun),
                         onClick = {
                             activeOptionDialog = OptionDialogSpec(natMaxTitle, natMaxOpts, udpNatMax.toString()) { v ->
                                 val parsed = v.toIntOrNull() ?: 0
@@ -382,6 +396,10 @@ fun NetworkTuningScreen(
                     OptionRow(
                         title = netStrategyTitle,
                         valueLabel = labelFor(netStrategyOptions, networkStrategy, followLabel),
+                        shape = tuningCardRowShape(
+                            isFirst = isNormal,
+                            isLast = !showFallbackDelay && !showAppendHttpProxy,
+                        ),
                         onClick = {
                             activeOptionDialog = OptionDialogSpec(netStrategyTitle, netStrategyOptions, networkStrategy) { v ->
                                 networkStrategy = v
@@ -389,12 +407,13 @@ fun NetworkTuningScreen(
                             }
                         },
                     )
-                    if (networkStrategy == "fallback") {
+                    AnimatedVisibility(visible = showFallbackDelay) {
                         val fbTitle = stringResource(R.string.tuning_fallback_delay)
                         val fbOpts = listOf("" to followLabel, "150ms" to "150ms", "300ms" to "300ms", "500ms" to "500ms", "1s" to "1s")
                         OptionRow(
                             title = fbTitle,
                             valueLabel = labelFor(fbOpts, fallbackDelay, followLabel),
+                            shape = tuningCardRowShape(isFirst = false, isLast = !showAppendHttpProxy),
                             onClick = {
                                 activeOptionDialog = OptionDialogSpec(fbTitle, fbOpts, fallbackDelay) { v ->
                                     fallbackDelay = v
@@ -403,11 +422,12 @@ fun NetworkTuningScreen(
                             },
                         )
                     }
-                    if (!isNormal && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    if (showAppendHttpProxy) {
                         SwitchRow(
                             title = stringResource(R.string.tuning_append_http_proxy),
                             subtitle = stringResource(R.string.tuning_append_http_proxy_desc),
                             checked = appendHttpProxy,
+                            shape = tuningCardRowShape(isFirst = false, isLast = true),
                             onCheckedChange = { checked ->
                                 appendHttpProxy = checked
                                 saveAndReload {
@@ -424,6 +444,27 @@ fun NetworkTuningScreen(
         }
 
         // Section 3: Advanced Dialer & Routing (Collapsible)
+        val advancedModifiedCount = remember(
+            tcpFastOpen,
+            tcpMultiPath,
+            udpFragment,
+            connectTimeout,
+            tcpKeepAliveMode,
+            findProcess,
+            sniffMode,
+            sniffTimeout,
+        ) {
+            var count = 0
+            if (tcpFastOpen) count++
+            if (tcpMultiPath) count++
+            if (udpFragment) count++
+            if (connectTimeout.isNotEmpty()) count++
+            if (tcpKeepAliveMode.isNotEmpty()) count++
+            if (findProcess.isNotEmpty()) count++
+            if (sniffMode.isNotEmpty()) count++
+            if (sniffMode != "disabled" && sniffTimeout.isNotEmpty()) count++
+            count
+        }
         Spacer(modifier = Modifier.height(16.dp))
         Row(
             modifier = Modifier
@@ -438,6 +479,14 @@ fun NetworkTuningScreen(
                 color = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.weight(1f),
             )
+            if (advancedModifiedCount > 0) {
+                Text(
+                    text = stringResource(R.string.service_advanced_tun_modified, advancedModifiedCount),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+            }
             Icon(
                 imageVector = if (advancedExpanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
                 contentDescription = null,
@@ -452,10 +501,12 @@ fun NetworkTuningScreen(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
             ) {
                 Column {
+                    val showSniffTimeout = sniffMode != "disabled"
                     SwitchRow(
                         title = stringResource(R.string.tuning_tcp_fast_open),
                         subtitle = stringResource(R.string.tuning_tcp_fast_open_desc),
                         checked = tcpFastOpen,
+                        shape = tuningCardRowShape(isFirst = true, isLast = false),
                         onCheckedChange = { checked ->
                             tcpFastOpen = checked
                             saveAndReload { Settings.dialerTcpFastOpen = checked }
@@ -518,6 +569,7 @@ fun NetworkTuningScreen(
                     OptionRow(
                         title = sniffTitle,
                         valueLabel = labelFor(triStateOptions, sniffMode, followLabel),
+                        shape = tuningCardRowShape(isFirst = false, isLast = !showSniffTimeout),
                         onClick = {
                             activeOptionDialog = OptionDialogSpec(sniffTitle, triStateOptions, sniffMode) { v ->
                                 sniffMode = v
@@ -525,12 +577,13 @@ fun NetworkTuningScreen(
                             }
                         },
                     )
-                    if (sniffMode != "disabled") {
+                    AnimatedVisibility(visible = showSniffTimeout) {
                         val stTitle = stringResource(R.string.tuning_sniff_timeout)
                         val stOpts = listOf("" to followLabel, "100ms" to "100ms", "200ms" to "200ms", "300ms" to "300ms", "500ms" to "500ms")
                         OptionRow(
                             title = stTitle,
                             valueLabel = labelFor(stOpts, sniffTimeout, followLabel),
+                            shape = tuningCardRowShape(isFirst = false, isLast = true),
                             onClick = {
                                 activeOptionDialog = OptionDialogSpec(stTitle, stOpts, sniffTimeout) { v ->
                                     sniffTimeout = v
@@ -549,19 +602,30 @@ fun NetworkTuningScreen(
             onDismissRequest = { activeOptionDialog = null },
             title = { Text(spec.title) },
             text = {
-                Column {
+                Column(modifier = Modifier.selectableGroup()) {
                     spec.options.forEach { (value, label) ->
-                        ListItem(
-                            headlineContent = { Text(label) },
-                            leadingContent = {
-                                RadioButton(selected = spec.selected == value, onClick = null)
-                            },
-                            modifier = Modifier.clickable {
-                                spec.onSelect(value)
-                                activeOptionDialog = null
-                            },
-                            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .selectable(
+                                    selected = spec.selected == value,
+                                    role = Role.RadioButton,
+                                    onClick = {
+                                        spec.onSelect(value)
+                                        activeOptionDialog = null
+                                    },
+                                )
+                                .padding(horizontal = 4.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            RadioButton(selected = spec.selected == value, onClick = null)
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.bodyLarge,
+                                modifier = Modifier.padding(start = 12.dp),
+                            )
+                        }
                     }
                 }
             },
@@ -683,23 +747,45 @@ private fun SectionHeader(text: String) {
     )
 }
 
+private fun tuningCardRowShape(isFirst: Boolean, isLast: Boolean): Shape = when {
+    isFirst && isLast -> RoundedCornerShape(12.dp)
+    isFirst -> RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp)
+    isLast -> RoundedCornerShape(bottomStart = 12.dp, bottomEnd = 12.dp)
+    else -> RectangleShape
+}
+
 @Composable
 private fun SwitchRow(
     title: String,
     subtitle: String? = null,
     checked: Boolean,
+    shape: Shape = RectangleShape,
     onCheckedChange: (Boolean) -> Unit,
 ) {
     ListItem(
-        headlineContent = { Text(title) },
+        headlineContent = {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyLarge,
+            )
+        },
         supportingContent = if (subtitle != null) {
-            { Text(subtitle) }
+            {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         } else {
             null
         },
         trailingContent = {
             Switch(checked = checked, onCheckedChange = onCheckedChange)
         },
+        modifier = Modifier
+            .clip(shape)
+            .clickable { onCheckedChange(!checked) },
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
     )
 }
@@ -709,14 +795,26 @@ private fun OptionRow(
     title: String,
     valueLabel: String,
     subtitle: String? = null,
+    shape: Shape = RectangleShape,
     onClick: () -> Unit,
 ) {
     ListItem(
-        headlineContent = { Text(title) },
-        supportingContent = {
-            Text(if (subtitle != null) "$valueLabel · $subtitle" else valueLabel)
+        headlineContent = {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyLarge,
+            )
         },
-        modifier = Modifier.clickable(onClick = onClick),
+        supportingContent = {
+            Text(
+                text = if (subtitle != null) "$valueLabel · $subtitle" else valueLabel,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        },
+        modifier = Modifier
+            .clip(shape)
+            .clickable(onClick = onClick),
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
     )
 }

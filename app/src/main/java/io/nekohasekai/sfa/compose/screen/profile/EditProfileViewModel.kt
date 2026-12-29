@@ -8,6 +8,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import io.nekohasekai.sfa.R
 import io.nekohasekai.sfa.bg.BoxService
+import io.nekohasekai.sfa.bg.ServiceTransitions
 import io.nekohasekai.sfa.bg.SubscriptionCommitStatus
 import io.nekohasekai.sfa.bg.SubscriptionUpdateCoordinator
 import io.nekohasekai.sfa.constant.ServiceMode
@@ -110,7 +111,7 @@ class EditProfileViewModel(application: Application) : AndroidViewModel(applicat
                 _uiState.update {
                     it.copy(
                         isLoading = false,
-                        errorMessage = e.message,
+                        errorMessage = DiagnosticRedaction.formatThrowable(e),
                     )
                 }
             }
@@ -230,7 +231,9 @@ class EditProfileViewModel(application: Application) : AndroidViewModel(applicat
             return
         }
 
-        viewModelScope.launch(Dispatchers.IO) {
+        // Run persistence and any follow-up service reload on Application-lived ServiceTransitions.scope
+        // so navigating back immediately after tapping Save cannot abort the Room update mid-flight.
+        ServiceTransitions.scope.launch {
             _uiState.update { it.copy(isSaving = true) }
 
             try {
@@ -423,7 +426,10 @@ class EditProfileViewModel(application: Application) : AndroidViewModel(applicat
                 withContext(Dispatchers.Main) {
                     Toast.makeText(
                         context,
-                        context.getString(R.string.failed_export_configuration, e.message),
+                        context.getString(
+                            R.string.failed_export_configuration,
+                            DiagnosticRedaction.formatThrowable(e),
+                        ),
                         Toast.LENGTH_LONG,
                     ).show()
                 }

@@ -4,18 +4,23 @@ import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.Looper
 import android.os.Process
 import android.os.SystemClock
 import android.util.Log
 import io.nekohasekai.sfa.Application
 import io.nekohasekai.sfa.BuildConfig
 import io.nekohasekai.sfa.bg.RootClient
+import io.nekohasekai.sfa.bg.ServiceTransitions
 import io.nekohasekai.sfa.constant.ServiceMode
 import io.nekohasekai.sfa.database.Settings
 import io.nekohasekai.sfa.utils.HookStatusClient
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import java.util.concurrent.atomic.AtomicBoolean
 
 object PackageQueryManager {
     private const val TAG = "PackageQueryManager"
@@ -93,6 +98,7 @@ object PackageQueryManager {
     }
 
     private val snapshotLock = Any()
+    private val asyncRefreshInFlight = AtomicBoolean(false)
 
     @Volatile
     private var snapshot: PackageSnapshot? = null
@@ -130,6 +136,32 @@ object PackageQueryManager {
         val current = snapshot
         if (current != null && !reload) return current
         if (!isSnapshotSourceReady(strategy)) return current
+        // Never block the Android Main thread on RootClient.getInstalledPackages() — bindService()
+        // switches to Dispatchers.Main, which would deadlock runBlocking on Main. Warm asynchronously.
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            val now = SystemClock.elapsedRealtime()
+            val loadedAt = snapshotLoadedAt
+            if ((loadedAt == 0L || now - loadedAt >= SNAPSHOT_RELOAD_INTERVAL) && asyncRefreshInFlight.compareAndSet(false, true)) {
+                ServiceTransitions.scope.launch {
+                    try {
+                        val packages = loadSnapshotPackagesSuspend(strategy)
+                        if (packages != null) {
+                            synchronized(snapshotLock) {
+                                snapshotLoadedAt = SystemClock.elapsedRealtime()
+                                snapshot = PackageSnapshot(packages)
+                            }
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Log.w(TAG, "async load package snapshot", e)
+                    } finally {
+                        asyncRefreshInFlight.set(false)
+                    }
+                }
+            }
+            return current
+        }
         synchronized(snapshotLock) {
             val latest = snapshot
             if (latest != null && latest !== current) return latest
@@ -137,14 +169,30 @@ object PackageQueryManager {
             val now = SystemClock.elapsedRealtime()
             if (loadedAt != 0L && now - loadedAt < SNAPSHOT_RELOAD_INTERVAL) return latest
             snapshotLoadedAt = now
-            val packages = try {
-                loadSnapshotPackages(strategy)
-            } catch (e: Exception) {
-                Log.w(TAG, "load package snapshot", e)
-                null
-            } ?: return latest
-            return PackageSnapshot(packages).also { snapshot = it }
         }
+        val packages = try {
+            loadSnapshotPackages(strategy)
+        } catch (e: Exception) {
+            Log.w(TAG, "load package snapshot", e)
+            null
+        } ?: return snapshot
+        val built = PackageSnapshot(packages)
+        synchronized(snapshotLock) {
+            snapshot = built
+        }
+        return built
+    }
+
+    private suspend fun loadSnapshotPackagesSuspend(strategy: PackageQueryStrategy): List<PackageInfo>? = when (strategy) {
+        is PackageQueryStrategy.ForcedRoot ->
+            HookStatusClient.getInstalledPackages(Application.application, 0, myUserId())
+                ?: if (!RootClient.rootDenied) RootClient.getInstalledPackages(0) else null
+        is PackageQueryStrategy.UserSelected -> when (strategy.mode) {
+            Settings.PACKAGE_QUERY_MODE_ROOT ->
+                if (!RootClient.rootDenied) RootClient.getInstalledPackages(0) else null
+            else -> ShizukuPackageManager.getInstalledPackages(0)
+        }
+        is PackageQueryStrategy.Direct -> null
     }
 
     private fun isSnapshotSourceReady(strategy: PackageQueryStrategy): Boolean = when (strategy) {

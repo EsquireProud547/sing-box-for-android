@@ -742,24 +742,18 @@ fun ProfilesCard(
                                 val inputs = toMerge.map { it.name to File(it.typed.path).readText() }
                                 val mergedJson = ProfileMerger.merge(inputs, addPrefix = addPrefix, deduplicate = deduplicate)
                                 RuntimeConfigHelper.validateRemoteProfileContent(null, mergedJson)
-                                val nextId = ProfileManager.nextFileID()
-                                val configDir = File(appContext.filesDir, "configs").apply { mkdirs() }
-                                val outFile = File(configDir, "$nextId.json")
-                                outFile.writeTextAtomically(mergedJson)
-                                val created = try {
-                                    val newProfile = Profile(
-                                        userOrder = ProfileManager.nextOrder(),
-                                        name = mergedName.trim(),
-                                        typed = TypedProfile().apply {
-                                            path = outFile.absolutePath
-                                            type = TypedProfile.Type.Local
-                                        },
-                                    )
-                                    ProfileManager.create(newProfile, andSelect = true)
-                                } catch (e: Throwable) {
-                                    runCatching { outFile.delete() }
-                                    throw e
-                                }
+                                val newProfile = Profile(
+                                    name = mergedName.trim(),
+                                    typed = TypedProfile().apply {
+                                        type = TypedProfile.Type.Local
+                                    },
+                                )
+                                val created = ProfileManager.createWithConfig(
+                                    profile = newProfile,
+                                    configContent = mergedJson,
+                                    configDirectory = File(appContext.filesDir, "configs"),
+                                    andSelect = true,
+                                )
                                 withContext(Dispatchers.Main) {
                                     onProfileSelected(created.id)
                                 }

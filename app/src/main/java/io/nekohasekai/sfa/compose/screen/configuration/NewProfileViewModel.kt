@@ -287,26 +287,13 @@ class NewProfileViewModel(application: Application) : AndroidViewModel(applicati
                 type = TypedProfile.Type.Local
             }
 
-        val profile =
-            Profile(name = state.name, typed = typedProfile).apply {
-                userOrder = ProfileManager.nextOrder()
-            }
-
-        val fileID = ProfileManager.nextFileID()
-        val configDirectory = File(context.filesDir, "configs").also { it.mkdirs() }
-        val configFile = File(configDirectory, "$fileID.json")
-        typedProfile.path = configFile.path
-
-        configFile.writeTextAtomically(configContent)
-        try {
-            // Create profile in database and select it
-            ProfileManager.create(profile, andSelect = true)
-        } catch (e: Throwable) {
-            runCatching { configFile.delete() }
-            throw e
-        }
-
-        return profile
+        val profile = Profile(name = state.name, typed = typedProfile)
+        return ProfileManager.createWithConfig(
+            profile = profile,
+            configContent = configContent,
+            configDirectory = File(context.filesDir, "configs"),
+            andSelect = true,
+        )
     }
 
     private suspend fun createRemoteProfile(state: NewProfileUiState): Profile {
@@ -325,25 +312,12 @@ class NewProfileViewModel(application: Application) : AndroidViewModel(applicati
                 lastUpdated = Date()
             }
 
-        val profile =
-            Profile(name = state.name, typed = typedProfile).apply {
-                userOrder = ProfileManager.nextOrder()
-            }
-
-        val fileID = ProfileManager.nextFileID()
-        val configDirectory = File(context.filesDir, "configs").also { it.mkdirs() }
-        val configFile = File(configDirectory, "$fileID.json")
-        typedProfile.path = configFile.path
-
-        configFile.writeTextAtomically(content)
-        try {
-            // Create profile in database and select it
-            ProfileManager.create(profile, andSelect = true)
-        } catch (e: Throwable) {
-            runCatching { configFile.delete() }
-            throw e
-        }
-
-        return profile
+        val profile = Profile(name = state.name, typed = typedProfile)
+        return ProfileManager.createWithConfig(
+            profile = profile,
+            configContent = content,
+            configDirectory = File(context.filesDir, "configs"),
+            andSelect = true,
+        )
     }
 }
