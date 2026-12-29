@@ -163,6 +163,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity :
     AppCompatActivity(),
@@ -378,45 +379,70 @@ class MainActivity :
         }
     }
 
+    private val isStartingService = AtomicBoolean(false)
+
     private fun startService0() {
+        if (!isStartingService.compareAndSet(false, true)) {
+            return
+        }
         lifecycleScope.launch(Dispatchers.IO) {
-            if (ServiceTransitions.isSwitchingMode.value) {
-                return@launch
-            }
-            Settings.rebuildServiceMode()
-            if (Settings.serviceMode != ServiceMode.ROOT_TUN) {
-                ServiceTransitions.prepareNonRootStart()
-            }
-            if (Settings.serviceMode == ServiceMode.VPN) {
-                if (prepare()) {
+            try {
+                if (ServiceTransitions.isSwitchingMode.value) {
                     return@launch
                 }
-            } else if (Settings.serviceMode == ServiceMode.ROOT_TUN) {
-                val hasRoot = try {
-                    withTimeoutOrNull(12_000L) {
-                        RootClient.checkRootAvailable()
-                    } ?: false
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Throwable) {
-                    false
-                }
-                if (!hasRoot) {
-                    withContext(Dispatchers.Main) {
-                        onServiceAlert(Alert.StartService, getString(R.string.root_access_required))
+                runCatching { Application.application.setupLibbox() }
+                Settings.rebuildServiceMode()
+                if (Settings.serviceMode != ServiceMode.ROOT_TUN) {
+                    if (!ServiceTransitions.prepareNonRootStart()) {
+                        withContext(Dispatchers.Main) {
+                            onServiceAlert(Alert.StartService, getString(R.string.status_stopping))
+                        }
+                        return@launch
                     }
+                }
+                if (Settings.serviceMode == ServiceMode.VPN) {
+                    if (prepare()) {
+                        return@launch
+                    }
+                } else if (Settings.serviceMode == ServiceMode.ROOT_TUN) {
+                    val hasRoot = try {
+                        withTimeoutOrNull(12_000L) {
+                            RootClient.checkRootAvailable()
+                        } ?: false
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Throwable) {
+                        false
+                    }
+                    if (!hasRoot) {
+                        withContext(Dispatchers.Main) {
+                            onServiceAlert(Alert.StartService, getString(R.string.root_access_required))
+                        }
+                        return@launch
+                    }
+                }
+                ServiceTransitions.awaitStoppingFinished()
+                if (ServiceTransitions.isSwitchingMode.value) {
                     return@launch
                 }
+                // Re-check mode in case the user switched modes while root check was running.
+                Settings.rebuildServiceMode()
+                if (Settings.serviceMode == ServiceMode.VPN) {
+                    if (!ServiceTransitions.prepareNonRootStart() || prepare()) {
+                        return@launch
+                    }
+                }
+                val intent = Intent(Application.application, Settings.serviceClass())
+                withContext(Dispatchers.Main) {
+                    try {
+                        ContextCompat.startForegroundService(this@MainActivity, intent)
+                    } catch (e: Exception) {
+                        onServiceAlert(Alert.StartService, e.message)
+                    }
+                }
+            } finally {
+                isStartingService.set(false)
             }
-            ServiceTransitions.awaitStoppingFinished()
-            if (ServiceTransitions.isSwitchingMode.value) {
-                return@launch
-            }
-            val intent = Intent(Application.application, Settings.serviceClass())
-            withContext(Dispatchers.Main) {
-                ContextCompat.startForegroundService(this@MainActivity, intent)
-            }
-            Settings.startedByUser = true
         }
     }
 
@@ -1549,7 +1575,7 @@ class MainActivity :
     }
 
     private suspend fun restartServiceForApplyChange() {
-        if (currentServiceStatus != Status.Started) {
+        if (!ServiceTransitions.isAnyServiceStarted()) {
             return
         }
 
@@ -1562,20 +1588,15 @@ class MainActivity :
         }
         val deadline = System.currentTimeMillis() + 15_000L
         while (System.currentTimeMillis() < deadline) {
-            when (currentServiceStatus) {
-                Status.Stopped -> {
+            if (!ServiceTransitions.isAnyServiceActive()) {
+                if (isDestroyed || isFinishing) {
+                    BoxService.start()
+                } else {
                     startService()
-                    return
                 }
-
-                Status.Starting -> {
-                    return
-                }
-
-                Status.Started, Status.Stopping -> {
-                    delay(100L)
-                }
+                return
             }
+            delay(100L)
         }
     }
 

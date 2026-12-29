@@ -353,6 +353,7 @@ class RootTunService : Service() {
     }
 
     private suspend fun startInternal(sessionId: Long) {
+        val startingProfileId = Settings.selectedProfile
         val compileResult = compileActiveProfile()
         val (profileName, compiledJson) = compileResult.getOrElse { err ->
             if (!currentCoroutineContext().isActive || status.value != Status.Starting || serviceSessionSeq.get() != sessionId) return
@@ -368,7 +369,7 @@ class RootTunService : Service() {
         // Ensure any Android VpnService / NORMAL libbox service is stopped before kernel TUN comes up.
         // Use the box-only broadcast so this service does not receive SERVICE_CLOSE and cancel its own start.
         BoxService.stopBoxOnly()
-        ServiceTransitions.awaitLibboxStopped(4_000L)
+        ServiceTransitions.awaitLibboxStopped(10_000L)
 
         val startRes = RootDaemonController.start(
             compiledJson = compiledJson,
@@ -412,6 +413,10 @@ class RootTunService : Service() {
             idleModeUpdates.trySend(true)
         }
         notification.start()
+        if (Settings.selectedProfile != startingProfileId && Settings.selectedProfile != -1L) {
+            // User switched profiles while Root TUN startup was in flight; apply the new selection.
+            reloadService()
+        }
     }
 
     private fun reloadService() {
@@ -443,7 +448,13 @@ class RootTunService : Service() {
                         val err = reloadRes.exceptionOrNull()
                         val msg = err?.let { DiagnosticRedaction.formatThrowable(it) }
                         DiagnosticRedaction.logError(TAG, "Reload failed", err)
-                        binder.broadcast { it.onServiceAlert(Alert.StartService.ordinal, msg) }
+                        if (err is RootDaemonController.DaemonGoneException) {
+                            // Daemon died (OOM/crash): tear down cleanly so Status.Started and
+                            // residual iptables/DNS hijack rules are not left stranded.
+                            stopAndAlert(Alert.StartService, msg, serviceSessionSeq.get())
+                        } else {
+                            binder.broadcast { it.onServiceAlert(Alert.StartService.ordinal, msg) }
+                        }
                     } else {
                         withContext(Dispatchers.Main) {
                             if (status.value == Status.Started && !stoppedIntentionally) {
@@ -479,34 +490,36 @@ class RootTunService : Service() {
         // an orphaned root daemon.
         ServiceTransitions.scope.launch {
             try {
-                pendingStart?.cancelAndJoin()
+                runCatching { pendingStart?.cancelAndJoin() }
                 // A reload blocked in the synchronous command-client RPC holds lifecycleMutex.
                 // Send SIGTERM first so the RPC fails promptly instead of delaying stop cleanup,
                 // then run the serialized stop() under lifecycleMutex.
                 if (pendingReloads.get() > 0 && serviceSessionSeq.get() == targetSession) {
-                    RootDaemonController.signalTerminateIfRunning()
+                    runCatching { RootDaemonController.signalTerminateIfRunning() }
                 }
                 lifecycleMutex.withLock {
                     // Guard against a newer start session overtaking this stale stop coroutine.
                     if (serviceSessionSeq.get() != targetSession || status.value != Status.Stopping) return@withLock
                     val expectedGen = activeLaunchGeneration.takeIf { it > 0L }
                         ?: RootDaemonController.currentGeneration()
-                    RootDaemonController.stop(expectedGeneration = expectedGen)
-                    Settings.startedByUser = false
-                    Settings.dataStore.flush()
-                    withContext(Dispatchers.Main) {
-                        if (serviceSessionSeq.get() != targetSession) return@withContext
+                    runCatching { RootDaemonController.stop(expectedGeneration = expectedGen) }
+                    if (serviceSessionSeq.get() == targetSession) {
+                        Settings.startedByUser = false
+                        runCatching { Settings.dataStore.flush() }
+                    }
+                }
+            } finally {
+                stopInProgress.set(false)
+                withContext(NonCancellable + Dispatchers.Main) {
+                    if (serviceSessionSeq.get() == targetSession && status.value == Status.Stopping) {
                         startedBySelf = false
                         activeLaunchGeneration = 0L
                         runCatching { notification.close() }
                         setServiceStatus(Status.Stopped)
                         stopSelf()
+                    } else if (serviceSessionSeq.get() == targetSession && activeServiceStatus.value == Status.Stopping) {
+                        activeServiceStatus.value = Status.Stopped
                     }
-                }
-            } finally {
-                stopInProgress.set(false)
-                if (serviceSessionSeq.get() == targetSession && activeServiceStatus.value == Status.Stopping) {
-                    activeServiceStatus.value = Status.Stopped
                 }
             }
         }

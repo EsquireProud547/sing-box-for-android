@@ -143,12 +143,12 @@ object RootTunPreflightChecker {
                     else
                         echo "IPT_WAIT=fail"
                     fi
-                    if "${'$'}IPT" -w 2 -t nat -S OUTPUT >/dev/null 2>&1 || "${'$'}IPT" -t nat -S OUTPUT >/dev/null 2>&1; then
+                    if "${'$'}IPT" -w 2 -t nat -S OUTPUT >/dev/null 2>&1 || "${'$'}IPT" -w -t nat -S OUTPUT >/dev/null 2>&1 || "${'$'}IPT" -t nat -S OUTPUT >/dev/null 2>&1; then
                         echo "IPT_NAT=ok"
                     else
                         echo "IPT_NAT=fail"
                     fi
-                    if "${'$'}IPT" -w 2 -t mangle -S OUTPUT >/dev/null 2>&1 || "${'$'}IPT" -t mangle -S OUTPUT >/dev/null 2>&1; then
+                    if "${'$'}IPT" -w 2 -t mangle -S OUTPUT >/dev/null 2>&1 || "${'$'}IPT" -w -t mangle -S OUTPUT >/dev/null 2>&1 || "${'$'}IPT" -t mangle -S OUTPUT >/dev/null 2>&1; then
                         echo "IPT_MANGLE=ok"
                     else
                         echo "IPT_MANGLE=fail"
@@ -160,12 +160,12 @@ object RootTunPreflightChecker {
                 fi
 
                 if [ -n "${'$'}IPT6" ]; then
-                    if "${'$'}IPT6" -w 2 -t filter -S OUTPUT >/dev/null 2>&1 || "${'$'}IPT6" -t filter -S OUTPUT >/dev/null 2>&1; then
+                    if "${'$'}IPT6" -w 2 -t filter -S OUTPUT >/dev/null 2>&1 || "${'$'}IPT6" -w -t filter -S OUTPUT >/dev/null 2>&1 || "${'$'}IPT6" -t filter -S OUTPUT >/dev/null 2>&1; then
                         echo "IPT6_FILTER=ok"
                     else
                         echo "IPT6_FILTER=fail"
                     fi
-                    if "${'$'}IPT6" -w 2 -t mangle -S POSTROUTING >/dev/null 2>&1 || "${'$'}IPT6" -t mangle -S POSTROUTING >/dev/null 2>&1; then
+                    if "${'$'}IPT6" -w 2 -t mangle -S POSTROUTING >/dev/null 2>&1 || "${'$'}IPT6" -w -t mangle -S POSTROUTING >/dev/null 2>&1 || "${'$'}IPT6" -t mangle -S POSTROUTING >/dev/null 2>&1; then
                         echo "IPT6_MANGLE=ok"
                     else
                         echo "IPT6_MANGLE=fail"
@@ -213,7 +213,7 @@ object RootTunPreflightChecker {
                 if [ -n "${'$'}IPT" ]; then
                     for tbl in nat mangle; do
                         for ch in narabox-dns-out narabox-dns-mark; do
-                            if "${'$'}IPT" -t "${'$'}tbl" -S "${'$'}ch" >/dev/null 2>&1; then
+                            if "${'$'}IPT" -w 2 -t "${'$'}tbl" -S "${'$'}ch" >/dev/null 2>&1 || "${'$'}IPT" -w -t "${'$'}tbl" -S "${'$'}ch" >/dev/null 2>&1 || "${'$'}IPT" -t "${'$'}tbl" -S "${'$'}ch" >/dev/null 2>&1; then
                                 CHAINS=${'$'}((CHAINS + 1))
                             fi
                         done
@@ -223,7 +223,7 @@ object RootTunPreflightChecker {
                     for pair in nat:narabox-dns-out mangle:narabox-dns-mark mangle:narabox-dns-v6guard filter:narabox-dns-v6blk filter:narabox-v6-blk; do
                         tbl=${'$'}{pair%%:*}
                         ch=${'$'}{pair#*:}
-                        if "${'$'}IPT6" -t "${'$'}tbl" -S "${'$'}ch" >/dev/null 2>&1; then
+                        if "${'$'}IPT6" -w 2 -t "${'$'}tbl" -S "${'$'}ch" >/dev/null 2>&1 || "${'$'}IPT6" -w -t "${'$'}tbl" -S "${'$'}ch" >/dev/null 2>&1 || "${'$'}IPT6" -t "${'$'}tbl" -S "${'$'}ch" >/dev/null 2>&1; then
                             CHAINS=${'$'}((CHAINS + 1))
                         fi
                     done
@@ -540,7 +540,7 @@ object RootTunPreflightChecker {
         val lines = try {
             withTimeoutOrNull(PREFLIGHT_TIMEOUT_MS) {
                 LibsuConfig.job(script).exec().out
-            } ?: emptyList()
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
@@ -552,6 +552,19 @@ object RootTunPreflightChecker {
                         status = PreflightStatus.UNKNOWN,
                         required = true,
                         detail = DiagnosticRedaction.formatThrowable(e),
+                    ),
+                ),
+            )
+        }
+        if (lines.isNullOrEmpty()) {
+            return@withContext RootTunPreflightReport(
+                result = PreflightResult.INCONCLUSIVE,
+                findings = listOf(
+                    PreflightFinding(
+                        id = PreflightCheckId.ROOT_ACCESS,
+                        status = PreflightStatus.UNKNOWN,
+                        required = true,
+                        detail = if (lines == null) "probe timed out" else "empty probe output",
                     ),
                 ),
             )

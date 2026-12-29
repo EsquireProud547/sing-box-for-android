@@ -15,6 +15,7 @@ import io.nekohasekai.sfa.override.RuntimeConfigHelper
 import io.nekohasekai.sfa.override.YamlJsonCodec
 import io.nekohasekai.sfa.utils.DiagnosticRedaction
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.TimeoutCancellationException
@@ -27,6 +28,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -134,11 +136,14 @@ object RootDaemonController {
         val extraFallbackRuleIndexes: Set<Int> = emptySet(),
     )
 
+    internal class DaemonGoneException(message: String) : IllegalStateException(message)
+
     private class FifoDelivery(
         private val fifoFile: File,
         private val payload: ByteArray,
     ) {
         private val done = CountDownLatch(1)
+        private val doneDeferred = CompletableDeferred<Unit>()
         private val errorRef = AtomicReference<Throwable?>(null)
         private val fdRef = AtomicReference<FileDescriptor?>(null)
         private val aborted = AtomicBoolean(false)
@@ -172,6 +177,7 @@ object RootDaemonController {
                 } finally {
                     closeOwnedFd()
                     done.countDown()
+                    doneDeferred.complete(Unit)
                 }
             },
             "narabox-fifo-writer",
@@ -189,7 +195,10 @@ object RootDaemonController {
             return this
         }
 
-        fun awaitWritten(timeoutMs: Long): Boolean = done.await(timeoutMs, TimeUnit.MILLISECONDS)
+        suspend fun awaitWritten(timeoutMs: Long): Boolean = withTimeoutOrNull(timeoutMs) {
+            doneDeferred.await()
+            true
+        } ?: false
 
         fun error(): Throwable? = errorRef.get()
 
@@ -823,10 +832,10 @@ object RootDaemonController {
                 var wroteFallbackFile = false
                 val previousBlockFlag: String?
                 val (state, generation) = operationMutex.withLock {
-                    val currentState = readState() ?: error("Root TUN daemon is not running")
+                    val currentState = readState() ?: throw DaemonGoneException("Root TUN daemon is not running")
                     if (!isProcessAlive(currentState)) {
                         applyCommandSocketPath(false)
-                        error("Root TUN daemon process is gone")
+                        throw DaemonGoneException("Root TUN daemon process is gone")
                     }
                     // Point standalone command clients at <filesDir>/root-tun/command.sock while the root daemon runs.
                     applyCommandSocketPath(true)
@@ -863,7 +872,7 @@ object RootDaemonController {
                         rpcSucceeded = true
                     }
                     if (!isProcessAlive(state)) {
-                        error("Root TUN daemon exited during reload")
+                        throw DaemonGoneException("Root TUN daemon exited during reload")
                     }
                     operationMutex.withLock {
                         if (!stopping.get() && launchGeneration.get() == generation && stateFile().exists()) {
@@ -1186,6 +1195,7 @@ object RootDaemonController {
             cfgRouting.fallbackRuleIndexes + meta.extraFallbackRuleIndexes + parseSharedDirtyFallbackRuleIndexes(sharedDirtyFile())
         var target: DaemonState? = null
         var exitedCleanlyOnTerm = false
+        var processConfirmedStopped = true
         var needsResidualCleanup = false
         var sharedCleanupSucceeded = !hadSharedDirty
         try {
@@ -1198,6 +1208,8 @@ object RootDaemonController {
                 // Only treat EXITED_CLEAN as a verified graceful SIGTERM shutdown; NOT_RUNNING
                 // means the daemon vanished unexpectedly (e.g. SIGKILL/lmkd) and still needs cleanup.
                 exitedCleanlyOnTerm = outcome == "EXITED_CLEAN"
+                processConfirmedStopped = stopRes.isSuccess &&
+                    (outcome == "EXITED_CLEAN" || outcome == "KILLED" || outcome == "NOT_RUNNING")
             }
             // On clean SIGTERM exit, narabox-root's cleanup() already tore down iptables/routes,
             // flushed DNS, removed rulesFile/dirtyFile/pid/sock, and chowned workingDir. Run the full
@@ -1212,7 +1224,7 @@ object RootDaemonController {
                 File(filesDir(), DNS_RULES_FILE_NAME).exists() ||
                 commandSockFile().exists() ||
                 commandSockTmpFile().exists()
-            if (needsResidualCleanup) {
+            if (needsResidualCleanup && processConfirmedStopped) {
                 sharedCleanupSucceeded = runCatching {
                     runResidualCleanupShell(
                         includeSharedSingTun = true,
@@ -1223,8 +1235,14 @@ object RootDaemonController {
                 }.getOrDefault(false)
             }
         } finally {
-            stateFile().delete()
-            pidFile().delete()
+            if (processConfirmedStopped) {
+                stateFile().delete()
+                pidFile().delete()
+                commandSockFile().delete()
+                commandSockTmpFile().delete()
+            } else {
+                Log.w("RootDaemonController", "Root daemon stop was not confirmed; retaining state/pid files for retry")
+            }
             configFile().delete()
             cachedLocalHttpProxy = null
             cachedLocalSocksProxy = null
@@ -1233,12 +1251,10 @@ object RootDaemonController {
             startupFifoFile().delete()
             reloadFifoFile().delete()
             reloadFallbackFile().delete()
-            commandSockFile().delete()
-            commandSockTmpFile().delete()
-            if (sharedCleanupSucceeded) {
+            if (sharedCleanupSucceeded && processConfirmedStopped) {
                 sharedDirtyFile().delete()
                 dnsDirtyFile().delete()
-            } else if (needsResidualCleanup) {
+            } else if (needsResidualCleanup || !processConfirmedStopped) {
                 runCatching {
                     sharedDirtyFile().writeTextAtomically(
                         formatSharedDirtyMarker(extraTables, extraRuleIndexes, extraFallbackRuleIndexes),

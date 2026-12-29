@@ -80,6 +80,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
@@ -106,6 +107,7 @@ class BoxService(private val service: Service, private val platformInterface: Pl
         var activeVpnLocalSocksProxy: Pair<String, Int>? = null
 
         private val activeServiceStatus = MutableStateFlow(Status.Stopped)
+        private val activeBoxOwner = AtomicReference<BoxService?>(null)
 
         fun isActiveOrStarting(): Boolean = activeServiceStatus.value == Status.Started || activeServiceStatus.value == Status.Starting
 
@@ -131,16 +133,28 @@ class BoxService(private val service: Service, private val platformInterface: Pl
         fun start() = GlobalScope.launch(Dispatchers.Main.immediate) {
             if (ServiceTransitions.isSwitchingMode.value) return@launch
             Settings.dataStore.initialize()
-            withContext(Dispatchers.IO) {
+            val cleaned = withContext(Dispatchers.IO) {
+                runCatching { Application.application.setupLibbox() }
                 Settings.rebuildServiceMode()
-                if (Settings.serviceMode != ServiceMode.ROOT_TUN) {
+                val nonRootReady = if (Settings.serviceMode != ServiceMode.ROOT_TUN) {
                     ServiceTransitions.prepareNonRootStart()
+                } else {
+                    true
                 }
                 ServiceTransitions.awaitStoppingFinished()
+                nonRootReady
+            }
+            if (!cleaned) {
+                Log.w(TAG, "Skipping non-root start because previous Root TUN cleanup timed out")
+                return@launch
             }
             if (ServiceTransitions.isSwitchingMode.value) return@launch
             val intent = Intent(Application.application, Settings.serviceClass())
-            ContextCompat.startForegroundService(Application.application, intent)
+            try {
+                ContextCompat.startForegroundService(Application.application, intent)
+            } catch (e: Exception) {
+                Log.w(TAG, "startForegroundService rejected by system: ${e.message}")
+            }
         }
 
         fun stop() {
@@ -190,6 +204,37 @@ class BoxService(private val service: Service, private val platformInterface: Pl
             }.getOrDefault(false)
         }
 
+        /**
+         * Detects TUN options in raw profile text that sing-box 1.15 parses in HasTunInbound()
+         * but rejects at VPN startup (legacy gvisor/mixed stack, removed inet4_/inet6_ address/route
+         * fields, removed gso=true, or multi_queue=true which is unsupported under VpnService).
+         */
+        internal fun needsVpnTunNormalization(rawContent: String): Boolean {
+            if (hasLegacyGvisorStack(rawContent)) return true
+            val maybeRelevant = rawContent.contains("inet4_") ||
+                rawContent.contains("inet6_") ||
+                rawContent.contains("multi_queue") ||
+                rawContent.contains("\"gso\"") ||
+                rawContent.contains("gso:")
+            if (!maybeRelevant) return false
+            return runCatching {
+                val obj = YamlJsonCodec.parseConfigToJsonObject(rawContent)
+                val inbounds = obj["inbounds"] as? JsonArray ?: return@runCatching false
+                inbounds.any { elem ->
+                    val inb = elem as? JsonObject ?: return@any false
+                    if ((inb["type"] as? JsonPrimitive)?.contentOrNull != "tun") return@any false
+                    inb.containsKey("inet4_address") ||
+                        inb.containsKey("inet6_address") ||
+                        inb.containsKey("inet4_route_address") ||
+                        inb.containsKey("inet6_route_address") ||
+                        inb.containsKey("inet4_route_exclude_address") ||
+                        inb.containsKey("inet6_route_exclude_address") ||
+                        (inb["gso"] as? JsonPrimitive)?.booleanOrNull == true ||
+                        (inb["multi_queue"] as? JsonPrimitive)?.booleanOrNull == true
+                }
+            }.getOrDefault(false)
+        }
+
         fun reload() {
             if (Settings.serviceMode == ServiceMode.ROOT_TUN) {
                 Application.application.sendBroadcast(
@@ -225,7 +270,22 @@ class BoxService(private val service: Service, private val platformInterface: Pl
 
     private fun setServiceStatus(newStatus: Status) {
         status.value = newStatus
-        activeServiceStatus.value = newStatus
+        when (newStatus) {
+            Status.Starting, Status.Started -> {
+                activeBoxOwner.set(this)
+                activeServiceStatus.value = newStatus
+            }
+            Status.Stopping -> {
+                if (activeBoxOwner.get() === this || activeBoxOwner.get() == null) {
+                    activeServiceStatus.value = newStatus
+                }
+            }
+            Status.Stopped -> {
+                if (activeBoxOwner.compareAndSet(this, null) || activeBoxOwner.get() == null) {
+                    activeServiceStatus.value = newStatus
+                }
+            }
+        }
     }
     private val notification = ServiceNotification(status, service)
     private val commandServerLock = Any()
@@ -419,6 +479,10 @@ class BoxService(private val service: Service, private val platformInterface: Pl
                 serviceUpdateIdleMode()
             }
             notification.start()
+            if (Settings.selectedProfile != selectedProfileId && Settings.selectedProfile != -1L) {
+                // User switched profiles while VPN/NORMAL startup was in flight; apply the new selection.
+                serviceReload()
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -621,6 +685,7 @@ class BoxService(private val service: Service, private val platformInterface: Pl
     }
 
     override fun setSystemProxyEnabled(enabled: Boolean) {
+        Settings.systemProxyEnabled = enabled
         serviceReload()
     }
 
@@ -645,7 +710,19 @@ class BoxService(private val service: Service, private val platformInterface: Pl
         // mid-stop cannot abort commandServer / TUN teardown and leak command.sock into ROOT_TUN.
         ServiceTransitions.scope.launch {
             try {
-                pendingStart?.cancelAndJoin()
+                if (pendingStart?.isActive == true) {
+                    // Interrupt an in-flight blocking JNI startOrReloadService() before awaiting
+                    // cancelAndJoin(); Go's StartedService.CloseService() calls interruptStart()
+                    // without waiting for lifecycleAccess.
+                    val inFlightServer = synchronized(commandServerLock) { commandServer }
+                    if (inFlightServer != null) {
+                        Thread(
+                            { runCatching { inFlightServer.closeService() } },
+                            "narabox-interrupt-start",
+                        ).apply { isDaemon = true }.start()
+                    }
+                }
+                runCatching { pendingStart?.cancelAndJoin() }
                 lifecycleMutex.withLock {
                     if (serviceSessionSeq.get() != targetSession || status.value != Status.Stopping) return@withLock
                     lastGoodContent = null
@@ -653,26 +730,28 @@ class BoxService(private val service: Service, private val platformInterface: Pl
                         dnsResetJob?.cancel()
                         dnsResetJob = null
                     }
-                    DefaultNetworkMonitor.clearDnsChangedObserver(dnsChangedObserver)
-                    closeFileDescriptor()
-                    clearActiveHttpProxy()
-                    DefaultNetworkMonitor.stop()
-                    closeCommandServer()
-                    discardPowerReportDraft()
-                    PowerReportManager.refresh()
-                    Settings.startedByUser = false
-                    Settings.dataStore.flush()
-                    withContext(Dispatchers.Main) {
-                        if (serviceSessionSeq.get() != targetSession) return@withContext
-                        notification.close()
-                        service.stopSelf()
-                        setServiceStatus(Status.Stopped)
+                    runCatching { DefaultNetworkMonitor.clearDnsChangedObserver(dnsChangedObserver) }
+                    runCatching { closeFileDescriptor() }
+                    runCatching { clearActiveHttpProxy() }
+                    runCatching { DefaultNetworkMonitor.stop() }
+                    runCatching { closeCommandServer() }
+                    runCatching { discardPowerReportDraft() }
+                    runCatching { PowerReportManager.refresh() }
+                    if (serviceSessionSeq.get() == targetSession) {
+                        Settings.startedByUser = false
+                        runCatching { Settings.dataStore.flush() }
                     }
                 }
             } finally {
                 stopInProgress.set(false)
-                if (serviceSessionSeq.get() == targetSession && activeServiceStatus.value == Status.Stopping) {
-                    activeServiceStatus.value = Status.Stopped
+                withContext(NonCancellable + Dispatchers.Main) {
+                    if (serviceSessionSeq.get() == targetSession && status.value == Status.Stopping) {
+                        runCatching { notification.close() }
+                        service.stopSelf()
+                        setServiceStatus(Status.Stopped)
+                    } else if (serviceSessionSeq.get() == targetSession && activeServiceStatus.value == Status.Stopping) {
+                        activeServiceStatus.value = Status.Stopped
+                    }
                 }
             }
         }
@@ -854,15 +933,24 @@ class BoxService(private val service: Service, private val platformInterface: Pl
             clearActiveHttpProxy()
             val hasServer = synchronized(commandServerLock) { commandServer != null }
             if (hasServer || status.value != Status.Stopped) {
+                val destroyOwner = this
+                activeServiceStatus.value = Status.Stopping
                 ServiceTransitions.scope.launch {
-                    lifecycleMutex.withLock {
-                        DefaultNetworkMonitor.stop()
-                        closeCommandServer()
+                    try {
+                        lifecycleMutex.withLock {
+                            if (activeBoxOwner.get() === destroyOwner) {
+                                runCatching { DefaultNetworkMonitor.stop() }
+                            }
+                            runCatching { closeCommandServer() }
+                        }
+                    } finally {
+                        if (activeBoxOwner.compareAndSet(destroyOwner, null) || activeBoxOwner.get() == null) {
+                            if (activeServiceStatus.value == Status.Stopping) {
+                                activeServiceStatus.value = Status.Stopped
+                            }
+                        }
                     }
                 }
-            }
-            if (status.value != Status.Stopped) {
-                activeServiceStatus.value = Status.Stopped
             }
         }
         if (service is VPNService) {
@@ -963,7 +1051,7 @@ class BoxService(private val service: Service, private val platformInterface: Pl
             ServiceMode.NORMAL -> rawHasTun
             else -> false
         }
-        val needsLegacyStackMigration = effectiveRunMode == ServiceMode.VPN && hasLegacyGvisorStack(rawContent)
+        val needsLegacyStackMigration = effectiveRunMode == ServiceMode.VPN && needsVpnTunNormalization(rawContent)
 
         // Fast path (upstream default behavior): pass the original profile bytes straight to libbox
         // when inbound shape is already compatible, no unsupported legacy gvisor/mixed stack exists,

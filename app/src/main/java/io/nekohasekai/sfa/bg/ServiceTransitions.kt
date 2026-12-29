@@ -1,6 +1,7 @@
 package io.nekohasekai.sfa.bg
 
 import io.nekohasekai.libbox.newStandaloneCommandClient
+import io.nekohasekai.sfa.Application
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -71,11 +72,10 @@ object ServiceTransitions {
     /**
      * Called before starting a non-Root (VPN / NORMAL) service. Avoids spawning a root shell
      * unless Root TUN state files actually exist on disk (no `su` prompt for VPN-only users).
+     * Returns true when any leftover Root TUN state was cleaned up before timeout.
      */
-    suspend fun prepareNonRootStart() {
-        transitionMutex.withLock {
-            prepareNonRootStartLocked()
-        }
+    suspend fun prepareNonRootStart(): Boolean = transitionMutex.withLock {
+        prepareNonRootStartLocked()
     }
 
     /**
@@ -121,20 +121,24 @@ object ServiceTransitions {
         // Broadcast stops BoxService (VPN/NORMAL) and RootTunService foreground services.
         BoxService.stop()
         // Wait for RootTunService.stopService() to finish updating startedByUser, releasing its
-        // foreground notification, and stopping the daemon before proceeding (prevents a lagging
-        // stopService() from clobbering a newly started service).
-        RootTunService.awaitStopped(10_000L)
+        // foreground notification, and stopping the daemon before proceeding (16s covers 9s SIGTERM
+        // + 3s SIGKILL + residual cleanup so a lagging stopService() never clobbers a new start).
+        RootTunService.awaitStopped(16_000L)
         // Wait for BoxService.stopService() tail cleanup (Settings.startedByUser = false, flush,
         // stopSelf, Status.Stopped) so switching to ROOT_TUN or restarting VPN cannot race with it.
-        BoxService.awaitStopped(10_000L)
+        BoxService.awaitStopped(12_000L)
         // Ensure any orphaned root daemon (e.g. if RootTunService was not running) is stopped
         // and cleaned up synchronously. Serialized by RootDaemonController's operationMutex.
         RootDaemonController.stop()
+        // If RootTunService was still finishing its post-stop Main-thread tail, wait briefly.
+        RootTunService.awaitStopped(2_000L)
         // Await libbox CommandServer control socket closure so old daemon cannot answer reloads.
         awaitLibboxStoppedInternal(5_000L)
     }
 
     private suspend fun awaitLibboxStoppedInternal(timeoutMs: Long) {
+        // Ensure libbox basePath is initialized on cold starts before dialing <filesDir>/command.sock.
+        runCatching { Application.application.setupLibbox() }
         // Always probe libbox's default <filesDir>/command.sock, never a leftover root-tun override.
         RootDaemonController.clearCommandSocketPathOverride()
         val deadline = System.currentTimeMillis() + timeoutMs

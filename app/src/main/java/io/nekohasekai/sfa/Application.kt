@@ -95,9 +95,9 @@ class Application : Application() {
         AppLanguage.applyCoreLocale(this, newConfig)
     }
 
-    private fun installWorkingDir(): File? {
+    private fun installWorkingDir(): File {
         workingDir?.let { return it }
-        val dir = getExternalFilesDir(null) ?: return null
+        val dir = getExternalFilesDir(null) ?: filesDir
         dir.mkdirs()
         CrashReportManager.install(dir, filesDir)
         OOMReportManager.install(dir)
@@ -109,7 +109,7 @@ class Application : Application() {
     suspend fun setupLibbox() {
         setupAccess.withLock {
             if (setupCompleted) return@withLock
-            val dir = installWorkingDir() ?: error("android: external storage unavailable")
+            val dir = installWorkingDir()
             setup(createSetupOptions(filesDir, dir, cacheDir))
             if (Settings.runMode == ServiceMode.ROOT_TUN) {
                 runCatching { RootDaemonController.syncCommandSocketPathFromState() }
@@ -120,7 +120,7 @@ class Application : Application() {
     }
 
     fun reloadSetupOptions() {
-        val dir = getExternalFilesDir(null) ?: return
+        val dir = installWorkingDir()
         libboxReloadSetupOptions(createSetupOptions(filesDir, dir, cacheDir))
     }
 

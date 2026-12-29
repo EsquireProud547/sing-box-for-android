@@ -19,14 +19,14 @@ class ServiceBinder(private val status: MutableLiveData<Status>) : IService.Stub
     init {
         status.observeForever {
             broadcast { callback ->
-                callback.onServiceStatusChanged(it.ordinal)
+                callback.onServiceStatusChanged((status.value ?: Status.Stopped).ordinal)
             }
         }
     }
 
     @OptIn(DelicateCoroutinesApi::class)
     fun broadcast(work: (IServiceCallback) -> Unit) {
-        GlobalScope.launch(Dispatchers.Main) {
+        GlobalScope.launch(Dispatchers.Main.immediate) {
             broadcastLock.withLock {
                 val count = callbacks.beginBroadcast()
                 try {

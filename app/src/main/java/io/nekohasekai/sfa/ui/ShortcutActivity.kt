@@ -72,11 +72,21 @@ class ShortcutActivity :
 
     override fun onServiceStatusChanged(status: Status) {
         when (status) {
-            Status.Started -> BoxService.stop()
-            Status.Stopped -> BoxService.start()
-            else -> {}
+            Status.Started -> {
+                BoxService.stop()
+                finish()
+            }
+            Status.Stopped -> {
+                BoxService.start().invokeOnCompletion {
+                    runOnUiThread {
+                        if (!isFinishing && !isDestroyed) {
+                            finish()
+                        }
+                    }
+                }
+            }
+            else -> finish()
         }
-        finish()
     }
 
     override fun onDestroy() {

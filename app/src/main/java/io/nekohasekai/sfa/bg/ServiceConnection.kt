@@ -34,15 +34,18 @@ class ServiceConnection(private val context: Context, callback: Callback, privat
     private var service: IService? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var connectJob: Job? = null
+    private var expectedServiceClassName: String? = null
 
-    val status get() = service?.status?.let { Status.values()[it] } ?: Status.Stopped
+    val status get() = runCatching { service?.status?.let { Status.values()[it] } }.getOrNull() ?: Status.Stopped
 
     fun connect() {
         connectJob?.cancel()
         connectJob = scope.launch {
             Settings.dataStore.initialize()
             Settings.dataStore.registerChangeListener(this@ServiceConnection)
-            val intent = Intent(context, Settings.serviceClass()).setAction(Action.SERVICE)
+            val serviceClass = Settings.serviceClass()
+            expectedServiceClassName = serviceClass.name
+            val intent = Intent(context, serviceClass).setAction(Action.SERVICE)
             context.bindService(intent, this@ServiceConnection, AppCompatActivity.BIND_AUTO_CREATE)
             Log.d(TAG, "request connect")
         }
@@ -51,6 +54,7 @@ class ServiceConnection(private val context: Context, callback: Callback, privat
     fun disconnect() {
         connectJob?.cancel()
         connectJob = null
+        expectedServiceClassName = null
         Settings.dataStore.unregisterChangeListener(this)
         val prevService = service
         service = null
@@ -80,6 +84,10 @@ class ServiceConnection(private val context: Context, callback: Callback, privat
     }
 
     override fun onServiceConnected(name: ComponentName, binder: IBinder) {
+        if (connectJob == null || (expectedServiceClassName != null && name.className != expectedServiceClassName)) {
+            Log.d(TAG, "ignoring stale service connection from ${name.className}")
+            return
+        }
         val service = IService.Stub.asInterface(binder)
         this.service = service
         try {
@@ -92,11 +100,14 @@ class ServiceConnection(private val context: Context, callback: Callback, privat
     }
 
     override fun onServiceDisconnected(name: ComponentName?) {
+        val prev = service
+        service = null
         try {
-            service?.unregisterCallback(callback)
+            prev?.unregisterCallback(callback)
         } catch (e: RemoteException) {
             Log.e(TAG, "cleanup service connection", e)
         }
+        callback.onServiceStatusChanged(Status.Stopped.ordinal)
         Log.d(TAG, "service disconnected")
     }
 

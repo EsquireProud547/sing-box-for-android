@@ -53,6 +53,7 @@ object RuntimeConfigHelper {
                 runMode == ServiceMode.VPN && includeVpnPerAppAndAutoRedirect -> Settings.autoRedirect
                 else -> false
             },
+            vpnAutoRedirectActive = runMode == ServiceMode.VPN && Settings.autoRedirect,
             rootBypassDirect = Settings.tunRootBypassDirect,
             multiQueue = Settings.tunMultiQueue,
             overrideAndroidVpn = Settings.tunOverrideAndroidVpn,

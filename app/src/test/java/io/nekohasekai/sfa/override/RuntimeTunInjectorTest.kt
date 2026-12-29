@@ -2677,4 +2677,114 @@ class RuntimeTunInjectorTest {
         assertEquals(RuntimeConfigHelper.InterfaceRole.USB_TETHER, RuntimeConfigHelper.classifyInterfaceRole("rndis0"))
         assertEquals(RuntimeConfigHelper.InterfaceRole.LOCAL, RuntimeConfigHelper.classifyInterfaceRole("lo"))
     }
+
+    @Test
+    fun `vpn mode strips multi_queue and legacy gso and uses rule-level private bypass when vpn auto_redirect is active`() {
+        val cfg = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            {
+              "inbounds": [
+                {
+                  "type": "tun",
+                  "tag": "tun-in",
+                  "inet4_address": ["172.19.0.1/30"],
+                  "gso": true,
+                  "multi_queue": true,
+                  "auto_route": true
+                }
+              ],
+              "route": {
+                "rules": [
+                  { "action": "sniff" },
+                  { "protocol": "dns", "action": "hijack-dns" }
+                ]
+              },
+              "outbounds": [{ "type": "direct", "tag": "direct" }]
+            }
+            """.trimIndent(),
+        )
+        val out = RuntimeTunInjector.inject(
+            cfg,
+            RuntimeTunParams(
+                runMode = ServiceMode.VPN,
+                bypassPrivateNetwork = true,
+                vpnAutoRedirectActive = true,
+            ),
+        )
+        val tun = out["inbounds"]!!.jsonArray[0].jsonObject
+        assertFalse(tun.containsKey("gso"))
+        assertFalse(tun.containsKey("multi_queue"))
+        assertFalse(tun.containsKey("inet4_address"))
+        assertEquals(listOf("172.19.0.1/30"), tun["address"]!!.jsonArray.map { it.jsonPrimitive.content })
+        assertFalse(
+            "VPN with platform auto_redirect must not inject overlapping private route_exclude_address",
+            tun.containsKey("route_exclude_address"),
+        )
+        val rules = out["route"]!!.jsonObject["rules"]!!.jsonArray.map { it.jsonObject }
+        assertTrue(rules.any { it["ip_is_private"]?.jsonPrimitive?.booleanOrNull == true && it["outbound"]?.jsonPrimitive?.content == "direct" })
+    }
+
+    @Test
+    fun `sniffMode enabled inserts sniff after bypassPorts and TCP 853 reject rules`() {
+        val cfg = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            {
+              "inbounds": [
+                { "type": "tun", "tag": "tun-in", "address": ["172.19.0.1/30"], "auto_route": true, "dns_mode": "native" }
+              ],
+              "route": { "rules": [] },
+              "outbounds": [{ "type": "direct", "tag": "direct" }]
+            }
+            """.trimIndent(),
+        )
+        val out = RuntimeTunInjector.inject(
+            cfg,
+            RuntimeTunParams(
+                runMode = ServiceMode.ROOT_TUN,
+                autoRedirect = true,
+                bypassPorts = listOf("51820"),
+                sniffMode = "enabled",
+                myUid = 10350,
+            ),
+        )
+        val rules = out["route"]!!.jsonObject["rules"]!!.jsonArray.map { it.jsonObject }
+        val rejectIdx = rules.indexOfFirst { it["action"]?.jsonPrimitive?.content == "reject" && it["port"]?.jsonPrimitive?.int == 853 }
+        val bypassIdx = rules.indexOfFirst { it["action"]?.jsonPrimitive?.content == "bypass" }
+        val sniffIdx = rules.indexOfFirst { it["action"]?.jsonPrimitive?.content == "sniff" }
+        assertTrue("native dns_mode must still inject TCP/853 reject rule", rejectIdx >= 0)
+        assertTrue("bypassPorts rule must exist", bypassIdx >= 0)
+        assertTrue("sniff rule must exist", sniffIdx >= 0)
+        assertTrue("sniff must come after TCP/853 reject ($rejectIdx < $sniffIdx)", rejectIdx < sniffIdx)
+        assertTrue("sniff must come after bypassPorts ($bypassIdx < $sniffIdx)", bypassIdx < sniffIdx)
+    }
+
+    @Test
+    fun `injecting default TUN deduplicates tag and ensures dns hijack rule on tun-less profile`() {
+        val cfg = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            {
+              "inbounds": [
+                { "type": "mixed", "tag": "tun-in", "listen": "127.0.0.1", "listen_port": 2080 }
+              ],
+              "dns": {
+                "servers": [{ "type": "local", "tag": "local" }]
+              },
+              "route": { "rules": [] },
+              "outbounds": [{ "type": "direct", "tag": "direct" }]
+            }
+            """.trimIndent(),
+        )
+        val out = RuntimeTunInjector.inject(
+            cfg,
+            RuntimeTunParams(
+                runMode = ServiceMode.VPN,
+                ensureTunInbound = true,
+            ),
+        )
+        val inbounds = out["inbounds"]!!.jsonArray.map { it.jsonObject }
+        val tun = inbounds.first { it["type"]!!.jsonPrimitive.content == "tun" }
+        assertEquals("narabox-tun-in", tun["tag"]!!.jsonPrimitive.content)
+        val rules = out["route"]!!.jsonObject["rules"]!!.jsonArray.map { it.jsonObject }
+        assertTrue(rules.any { it["action"]?.jsonPrimitive?.content == "hijack-dns" })
+    }
 }

@@ -25,6 +25,7 @@ data class RuntimeTunParams(
     val routeAddresses: List<String> = emptyList(),
     val routeExcludeAddresses: List<String> = emptyList(),
     val autoRedirect: Boolean = false,
+    val vpnAutoRedirectActive: Boolean = false,
     val rootBypassDirect: Boolean = false,
     val multiQueue: Boolean = false,
     val overrideAndroidVpn: Boolean = false,
@@ -333,7 +334,7 @@ object RuntimeTunInjector {
             val existingTun = if (tunIndex >= 0) {
                 inboundsList[tunIndex].jsonObject
             } else {
-                defaultTunInbound(params.ipv6Enabled)
+                defaultTunInbound(params.ipv6Enabled, inboundsList)
             }
 
             val tunMap = LinkedHashMap<String, JsonElement>(existingTun)
@@ -395,8 +396,9 @@ object RuntimeTunInjector {
                 }
                 else -> tunMap["stack"] = JsonPrimitive(params.stack)
             }
-            if ((tunMap["stack"] as? JsonPrimitive)?.contentOrNull == "system") {
-                // sing-box protocol/tun rejects multi_queue with stack: "system" in all modes.
+            if ((tunMap["stack"] as? JsonPrimitive)?.contentOrNull == "system" || params.runMode == ServiceMode.VPN) {
+                // sing-box protocol/tun rejects multi_queue with stack: "system" and whenever
+                // usePlatformInterface is true (Android VpnService mode).
                 tunMap.remove("multi_queue")
             }
 
@@ -439,14 +441,16 @@ object RuntimeTunInjector {
             }
 
             if (params.bypassPrivateNetwork) {
-                if (params.runMode == ServiceMode.ROOT_TUN && params.autoRedirect) {
-                    // Under ROOT_TUN + auto_redirect, sing-tun already bypasses local interface
-                    // subnets after DNS hijack rules. Injecting broad private CIDRs (including
-                    // 172.16.0.0/12 and fc00::/7, which cover TUN 172.19.0.1/30 and fdfe:.../126,
-                    // plus 192.168.0.0/16 and fe80::/10) into route_exclude_address conflicts with
-                    // auto_redirect DNS hijack & table 2022. Use a rule-level ip_is_private bypass
-                    // after sniff/hijack-dns instead (paired with a direct outbound so post-sniff
-                    // userspace matchRule never skips it).
+                val effectiveAutoRedirect =
+                    (params.runMode == ServiceMode.ROOT_TUN && params.autoRedirect) ||
+                        (params.runMode == ServiceMode.VPN && (params.autoRedirect || params.vpnAutoRedirectActive))
+                if (effectiveAutoRedirect) {
+                    // Under auto_redirect (Root TUN or VPN platform auto_redirect), sing-tun already
+                    // bypasses local interface subnets after DNS hijack rules. Injecting broad private
+                    // CIDRs (172.16.0.0/12, fc00::/7) into route_exclude_address conflicts with TUN
+                    // subnets & auto_redirect DNS hijack. Use a rule-level ip_is_private bypass after
+                    // sniff/hijack-dns instead (paired with a direct outbound so post-sniff userspace
+                    // matchRule never skips it).
                     if (ensurePrivateIpBypassRule(root, routeObj, useKernelBypass = true)) {
                         routeModified = true
                     }
@@ -678,10 +682,11 @@ object RuntimeTunInjector {
 
             val updatedTun = JsonObject(tunMap)
             val hasEffectiveTun = tunIndex >= 0 || params.runMode == ServiceMode.ROOT_TUN || params.ensureTunInbound
+            val injectedNewTun = tunIndex < 0 && (params.runMode == ServiceMode.ROOT_TUN || params.ensureTunInbound)
             if (tunIndex >= 0) {
                 inboundsList[tunIndex] = updatedTun
                 root["inbounds"] = JsonArray(inboundsList)
-            } else if (params.runMode == ServiceMode.ROOT_TUN || params.ensureTunInbound) {
+            } else if (injectedNewTun) {
                 // ROOT_TUN always needs a TUN; VPN injects one only when explicitly requested
                 // (user selected VPN Service on a profile without a tun inbound).
                 inboundsList.add(0, updatedTun)
@@ -697,15 +702,18 @@ object RuntimeTunInjector {
 
             // Fast-reject Android Opportunistic Private DNS (TCP/853) directed at the virtual TUN
             // DNS IP(s) inside the TUN subnet: in sing-box 1.15 protocol/tun/inbound.go, TCP
-            // connections to dnsHijackAddress are stamped Protocol="dns" regardless of port, so a
-            // TLS ClientHello on port 853 would otherwise hang inside the plaintext DNS hijack
-            // parser until timeout. Real external DoT servers outside the TUN subnet are untouched.
+            // connections to dnsHijackAddress are stamped Protocol="dns" regardless of port for
+            // both dns_mode="hijack" and dns_mode="native" when dns_address is unset, so a TLS
+            // ClientHello on port 853 would otherwise hang inside the plaintext DNS parser.
             if (hasEffectiveTun) {
                 val rawDnsMode = (tunMap["dns_mode"] as? JsonPrimitive)?.contentOrNull.orEmpty()
                 val tunAutoRoute = (tunMap["auto_route"] as? JsonPrimitive)?.booleanOrNull == true ||
                     (tunMap["auto_redirect"] as? JsonPrimitive)?.booleanOrNull == true
                 val effectiveDnsMode = rawDnsMode.ifBlank { if (tunAutoRoute) "hijack" else "disabled" }
-                if (effectiveDnsMode == "hijack") {
+                if (effectiveDnsMode == "hijack" || effectiveDnsMode == "native") {
+                    if (injectedNewTun && ensureInjectedTunDnsHijackRule(root, routeObj, tunMap, params.sniffMode)) {
+                        routeModified = true
+                    }
                     val virtualTunDns = resolveVirtualTunDnsAddresses(tunMap)
                     val tunTag = (tunMap["tag"] as? JsonPrimitive)?.contentOrNull.orEmpty()
                     if (virtualTunDns.isNotEmpty() && ensurePrivateDnsPort853RejectRule(routeObj, virtualTunDns, tunTag)) {
@@ -1606,7 +1614,19 @@ object RuntimeTunInjector {
             if (sniffTimeout.isNotBlank()) {
                 sniffRule["timeout"] = JsonPrimitive(sniffTimeout)
             }
-            updatedRules.add(0, JsonObject(sniffRule))
+            // Insert after any leading pre-match bypass/reject rules (e.g. bypassPorts, virtual
+            // TUN TCP/853 reject) so sniffing never defeats kernel PreMatch bypass or stalls 853.
+            var insertIdx = 0
+            while (insertIdx < updatedRules.size) {
+                val obj = updatedRules[insertIdx] as? JsonObject ?: break
+                val action = (obj["action"] as? JsonPrimitive)?.contentOrNull
+                if (action == "bypass" || action == "reject") {
+                    insertIdx++
+                } else {
+                    break
+                }
+            }
+            updatedRules.add(insertIdx, JsonObject(sniffRule))
             routeObj["rules"] = JsonArray(updatedRules)
             return true
         }
@@ -1615,6 +1635,60 @@ object RuntimeTunInjector {
             return true
         }
         return false
+    }
+
+    /**
+     * When NaraBox injects a default TUN inbound onto a TUN-less profile that configures DNS
+     * (or explicit tun.dns_address), ensure `{ protocol: "dns", action: "hijack-dns" }` exists so
+     * TUN DNS traffic (TCP/53 and explicit dns_address) is hijacked instead of leaking to route.final.
+     * Avoids injecting `{ action: "sniff" }` unless explicit dns_address is configured (virtual TUN
+     * DNS already stamps Protocol="dns" without sniffing, and unsolicited sniff breaks PreMatch bypass).
+     */
+    private fun ensureInjectedTunDnsHijackRule(
+        root: Map<String, JsonElement>,
+        routeObj: LinkedHashMap<String, JsonElement>,
+        tunMap: Map<String, JsonElement>,
+        sniffMode: String,
+    ): Boolean {
+        val hasExplicitDnsAddr = asStringList(tunMap["dns_address"]).isNotEmpty()
+        if (root["dns"] !is JsonObject && !hasExplicitDnsAddr) return false
+        val rules = (routeObj["rules"] as? JsonArray)?.toMutableList() ?: mutableListOf()
+        val hasHijackDns = rules.any { elem ->
+            val obj = elem as? JsonObject ?: return@any false
+            if ((obj["invert"] as? JsonPrimitive)?.booleanOrNull == true) return@any false
+            (obj["action"] as? JsonPrimitive)?.contentOrNull == "hijack-dns"
+        }
+        if (hasHijackDns) return false
+        val hasSniff = rules.any { elem ->
+            val obj = elem as? JsonObject ?: return@any false
+            if ((obj["invert"] as? JsonPrimitive)?.booleanOrNull == true) return@any false
+            (obj["action"] as? JsonPrimitive)?.contentOrNull == "sniff"
+        }
+        var insertIdx = 0
+        while (insertIdx < rules.size) {
+            val obj = rules[insertIdx] as? JsonObject ?: break
+            val action = (obj["action"] as? JsonPrimitive)?.contentOrNull
+            if (action == "bypass" || action == "reject" || action == "sniff") {
+                insertIdx++
+            } else {
+                break
+            }
+        }
+        if (hasExplicitDnsAddr && !hasSniff && sniffMode != "disabled") {
+            rules.add(insertIdx, JsonObject(mapOf("action" to JsonPrimitive("sniff"))))
+            insertIdx++
+        }
+        rules.add(
+            insertIdx,
+            JsonObject(
+                mapOf(
+                    "protocol" to JsonPrimitive("dns"),
+                    "action" to JsonPrimitive("hijack-dns"),
+                ),
+            ),
+        )
+        routeObj["rules"] = JsonArray(rules)
+        return true
     }
 
     fun isValidTunAddress(raw: String): Boolean {
@@ -2100,7 +2174,24 @@ object RuntimeTunInjector {
         root["outbounds"] = JsonArray(updated)
     }
 
-    private fun defaultTunInbound(ipv6Enabled: Boolean): JsonObject {
+    private fun defaultTunInbound(
+        ipv6Enabled: Boolean,
+        existingInbounds: List<JsonElement> = emptyList(),
+    ): JsonObject {
+        val usedTags = existingInbounds.mapNotNull { elem ->
+            ((elem as? JsonObject)?.get("tag") as? JsonPrimitive)?.contentOrNull
+        }.toSet()
+        val tag = if ("tun-in" !in usedTags) {
+            "tun-in"
+        } else {
+            var suffix = 2
+            var candidate = "narabox-tun-in"
+            while (candidate in usedTags) {
+                candidate = "narabox-tun-in-$suffix"
+                suffix++
+            }
+            candidate
+        }
         val addresses = if (ipv6Enabled) {
             listOf(DEFAULT_TUN_ADDRESS, DEFAULT_TUN_ADDRESS_V6)
         } else {
@@ -2109,7 +2200,7 @@ object RuntimeTunInjector {
         return JsonObject(
             mapOf(
                 "type" to JsonPrimitive("tun"),
-                "tag" to JsonPrimitive("tun-in"),
+                "tag" to JsonPrimitive(tag),
                 "address" to JsonArray(addresses.map { JsonPrimitive(it) }),
                 "auto_route" to JsonPrimitive(true),
             ),
@@ -2408,6 +2499,8 @@ object RuntimeTunInjector {
         mergeLegacyListField(tunMap, "address", "inet4_address", "inet6_address")
         mergeLegacyListField(tunMap, "route_address", "inet4_route_address", "inet6_route_address")
         mergeLegacyListField(tunMap, "route_exclude_address", "inet4_route_exclude_address", "inet6_route_exclude_address")
+        // Deprecated in sing-box 1.11.0 and hard-rejected in 1.12.0+.
+        tunMap.remove("gso")
     }
 
     private fun mergeLegacyListField(

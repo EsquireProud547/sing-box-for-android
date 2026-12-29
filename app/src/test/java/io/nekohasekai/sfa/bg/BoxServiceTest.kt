@@ -87,4 +87,28 @@ class BoxServiceTest {
             ),
         )
     }
+
+    @Test
+    fun `needsVpnTunNormalization detects legacy tun address fields, gso, and multi_queue`() {
+        assertTrue(
+            BoxService.needsVpnTunNormalization(
+                """{"inbounds":[{"type":"tun","tag":"tun-in","inet4_address":"172.19.0.1/30"}]}""",
+            ),
+        )
+        assertTrue(
+            BoxService.needsVpnTunNormalization(
+                """{"inbounds":[{"type":"tun","tag":"tun-in","address":["172.19.0.1/30"],"gso":true}]}""",
+            ),
+        )
+        assertTrue(
+            BoxService.needsVpnTunNormalization(
+                """{"inbounds":[{"type":"tun","tag":"tun-in","address":["172.19.0.1/30"],"multi_queue":true}]}""",
+            ),
+        )
+        assertFalse(
+            BoxService.needsVpnTunNormalization(
+                """{"inbounds":[{"type":"tun","tag":"tun-in","address":["172.19.0.1/30"],"multi_queue":false}]}""",
+            ),
+        )
+    }
 }

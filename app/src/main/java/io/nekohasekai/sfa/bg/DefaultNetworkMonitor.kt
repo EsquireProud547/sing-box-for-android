@@ -78,8 +78,11 @@ object DefaultNetworkMonitor {
 
     private fun isVPN(network: Network): Boolean {
         val capabilities = Application.connectivity.getNetworkCapabilities(network)
-            ?: return synchronized(lock) { network != lastNetwork }
-        return capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+        if (capabilities != null) {
+            return capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+        }
+        val iface = runCatching { Application.connectivity.getLinkProperties(network)?.interfaceName }.getOrNull()
+        return iface != null && (iface.startsWith("tun") || iface.startsWith("narabox"))
     }
 
     suspend fun stop() {

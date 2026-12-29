@@ -29,7 +29,9 @@ import android.net.NetworkRequest
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
+import android.util.Log
 import io.nekohasekai.sfa.Application
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.Dispatchers
@@ -70,8 +72,11 @@ object DefaultNetworkListener {
                     }
 
                     is NetworkMessage.Get -> {
-                        check(listeners.isNotEmpty()) { "Getting network without any listeners is not supported" }
-                        if (network == null) {
+                        if (listeners.isEmpty()) {
+                            message.response.completeExceptionally(
+                                IllegalStateException("Getting network without any listeners is not supported"),
+                            )
+                        } else if (network == null) {
                             pendingRequests += message
                         } else {
                             message.response.complete(
@@ -87,6 +92,9 @@ object DefaultNetworkListener {
                             listeners.isEmpty()
                         ) {
                             network = null
+                            val cancelErr = CancellationException("DefaultNetworkListener stopped")
+                            pendingRequests.forEach { it.response.completeExceptionally(cancelErr) }
+                            pendingRequests.clear()
                             unregister()
                         }
 
@@ -190,43 +198,45 @@ object DefaultNetworkListener {
      * Source: https://android.googlesource.com/platform/frameworks/base/+/2df4c7d/services/core/java/com/android/server/ConnectivityService.java#887
      */
     private fun register() {
-        when (Build.VERSION.SDK_INT) {
-            in 31..Int.MAX_VALUE ->
-                @TargetApi(31)
-                {
-                    Application.connectivity.registerBestMatchingNetworkCallback(
-                        request,
-                        Callback,
-                        callbackHandler,
-                    )
-                }
+        try {
+            fallback = false
+            when (Build.VERSION.SDK_INT) {
+                in 31..Int.MAX_VALUE ->
+                    @TargetApi(31)
+                    {
+                        Application.connectivity.registerBestMatchingNetworkCallback(
+                            request,
+                            Callback,
+                            callbackHandler,
+                        )
+                    }
 
-            in 28 until 31 ->
-                @TargetApi(28)
-                { // we want REQUEST here instead of LISTEN
-                    Application.connectivity.requestNetwork(request, Callback, callbackHandler)
-                }
+                in 28 until 31 ->
+                    @TargetApi(28)
+                    { // we want REQUEST here instead of LISTEN
+                        Application.connectivity.requestNetwork(request, Callback, callbackHandler)
+                    }
 
-            in 26 until 28 ->
-                @TargetApi(26)
-                {
-                    Application.connectivity.registerDefaultNetworkCallback(Callback, callbackHandler)
-                }
+                in 26 until 28 ->
+                    @TargetApi(26)
+                    {
+                        Application.connectivity.registerDefaultNetworkCallback(Callback, callbackHandler)
+                    }
 
-            in 24 until 26 ->
-                @TargetApi(24)
-                {
-                    Application.connectivity.registerDefaultNetworkCallback(Callback)
-                }
+                in 24 until 26 ->
+                    @TargetApi(24)
+                    {
+                        Application.connectivity.registerDefaultNetworkCallback(Callback)
+                    }
 
-            else ->
-                try {
-                    fallback = false
+                else ->
                     Application.connectivity.requestNetwork(request, Callback)
-                } catch (e: RuntimeException) {
-                    fallback =
-                        true // known bug on API 23: https://stackoverflow.com/a/33509180/2245107
-                }
+            }
+        } catch (e: Exception) {
+            // Never let TooManyRequestsException / SecurityException / OEM RuntimeException kill
+            // the singleton networkActor permanently; fall back to ConnectivityManager.activeNetwork.
+            fallback = true
+            Log.w("DefaultNetworkListener", "register network callback failed: ${e.message}")
         }
     }
 

@@ -387,8 +387,14 @@ class VPNService :
                         "ignoring exclude_package: ${packagePlan.droppedDisallowed}",
                 )
             }
+            var addedAllowed = 0
             for (nextPackage in packagePlan.allowed) {
-                builder.tryAddApplication(nextPackage, allow = true)
+                if (builder.tryAddApplication(nextPackage, allow = true)) {
+                    addedAllowed++
+                }
+            }
+            if (packagePlan.allowed.isNotEmpty() && addedAllowed == 0) {
+                error("None of the configured include_package apps are installed")
             }
             for (nextPackage in packagePlan.disallowed) {
                 builder.tryAddApplication(nextPackage, allow = false)
@@ -489,13 +495,15 @@ class VPNService :
 
     private fun VpnService.Builder.tryAddRouteLegacy(address: RoutePrefix): Boolean = tryAddRouteString(address.address, address.prefix)
 
-    private fun VpnService.Builder.tryAddApplication(packageName: String, allow: Boolean) {
+    private fun VpnService.Builder.tryAddApplication(packageName: String, allow: Boolean): Boolean {
         val label = if (allow) "addAllowedApplication" else "addDisallowedApplication"
-        try {
+        return try {
             if (allow) addAllowedApplication(packageName) else addDisallowedApplication(packageName)
             Log.d(TAG, "$label: $packageName")
+            true
         } catch (e: Exception) {
             Log.e(TAG, "$label failed for $packageName", e)
+            false
         }
     }
 
