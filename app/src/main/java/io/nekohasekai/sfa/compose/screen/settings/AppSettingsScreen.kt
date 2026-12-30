@@ -187,6 +187,7 @@ fun AppSettingsScreen(
     var excludeFromRecents by remember { mutableStateOf(Settings.excludeFromRecents) }
     var showDisableNotificationDialog by remember { mutableStateOf(false) }
     var backupBusy by remember { mutableStateOf(false) }
+    var debugCliBackupEnabled by remember { mutableStateOf(Settings.debugCliBackupEnabled) }
     var pendingRestoreBundle by remember { mutableStateOf<BackupBundle?>(null) }
     var selectedRestoreMode by remember { mutableStateOf(BackupRestoreMode.REPLACE) }
     val notifyApplyChange = rememberApplyServiceChangeNotifier(serviceStatus)
@@ -288,6 +289,7 @@ fun AppSettingsScreen(
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         HookStatusClient.refresh()
         currentLocaleTag = AppLanguage.selected(context)
+        debugCliBackupEnabled = Settings.debugCliBackupEnabled
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             Application.notification.createNotificationChannel(
                 NotificationChannel(
@@ -1160,9 +1162,55 @@ fun AppSettingsScreen(
                     },
                     modifier =
                     Modifier
-                        .clip(RoundedCornerShape(bottomStart = 12.dp, bottomEnd = 12.dp))
                         .clickable(enabled = !backupBusy) {
                             importBackupLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
+                        },
+                    colors =
+                    ListItemDefaults.colors(
+                        containerColor = Color.Transparent,
+                    ),
+                )
+
+                ListItem(
+                    headlineContent = {
+                        Text(
+                            stringResource(R.string.backup_cli_debug_title),
+                            style = MaterialTheme.typography.bodyLarge,
+                        )
+                    },
+                    supportingContent = {
+                        Text(
+                            stringResource(R.string.backup_cli_debug_summary),
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    },
+                    leadingContent = {
+                        Icon(
+                            imageVector = Icons.Default.Terminal,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                    },
+                    trailingContent = {
+                        Switch(
+                            checked = debugCliBackupEnabled,
+                            onCheckedChange = { checked ->
+                                debugCliBackupEnabled = checked
+                                ServiceTransitions.scope.launch(Dispatchers.IO) {
+                                    Settings.debugCliBackupEnabled = checked
+                                }
+                            },
+                        )
+                    },
+                    modifier =
+                    Modifier
+                        .clip(RoundedCornerShape(bottomStart = 12.dp, bottomEnd = 12.dp))
+                        .clickable {
+                            val next = !debugCliBackupEnabled
+                            debugCliBackupEnabled = next
+                            ServiceTransitions.scope.launch(Dispatchers.IO) {
+                                Settings.debugCliBackupEnabled = next
+                            }
                         },
                     colors =
                     ListItemDefaults.colors(

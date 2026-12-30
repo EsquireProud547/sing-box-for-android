@@ -65,6 +65,7 @@ object SettingsKey {
     const val DISABLE_ALL_OVERRIDES = "disable_all_overrides"
     const val CUSTOM_USER_AGENT = "custom_user_agent"
     const val ROOT_BOOT_SCRIPT_ENABLED = "root_boot_script_enabled"
+    const val DEBUG_CLI_BACKUP_ENABLED = "debug_cli_backup_enabled"
 
     // NaraBox Network Performance Tuning (P1 & P2)
     const val TUN_STACK = "tun_stack"

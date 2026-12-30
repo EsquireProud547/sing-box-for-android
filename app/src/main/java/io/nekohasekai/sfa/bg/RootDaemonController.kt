@@ -1050,6 +1050,7 @@ object RootDaemonController {
         append(" --uid ").append(uid)
         append(" --gid ").append(gid)
         append(" --pid-file ").append(shellQuote(pidPath))
+        append(" --stderr-log ").append(shellQuote(logPath))
         // Only pass OOM limit / killer-disabled flags when the user explicitly enabled OOM killer;
         // otherwise narabox-root runs in monitor-only available-memory mode without a 50 MB hard cap.
         if (oomKillerEnabled) {
@@ -1061,10 +1062,9 @@ object RootDaemonController {
                 append(" --oom-memory-limit ").append(oomMemoryLimitMB.toLong() * 1024L * 1024L)
             }
         }
-        // Open in append mode (O_APPEND) so narabox-root's periodic ftruncate(0) log rotation never
-        // leaves sparse NUL holes at the old file offset (logFile.writeText("") clears it on start).
-        append(" >> ").append(shellQuote(logPath))
-        append(" 2>&1 </dev/null & echo $!")
+        // Let narabox-root open --stderr-log itself with O_APPEND|O_NOFOLLOW|O_NONBLOCK so the
+        // launching root shell never performs a symlink-following `>>` redirect in app storage.
+        append(" >/dev/null 2>&1 </dev/null & echo $!")
     }
 
     internal fun buildVerifiedSignalScript(pid: Int, expectedTicks: Long, signal: String): String = """
@@ -1632,6 +1632,7 @@ EOF
             clean_chain "${'$'}IP6T" filter OUTPUT narabox-dns-v6blk
             clean_chain "${'$'}IP6T" mangle POSTROUTING narabox-dns-v6guard
             clean_chain "${'$'}IP6T" filter OUTPUT narabox-v6-blk
+            clean_chain "${'$'}IP6T" filter FORWARD narabox-v6-blk-fwd
 
             extract_singtun_del_rules() {
               while IFS= read -r line; do
@@ -1747,9 +1748,19 @@ EOF
 
             cleanup_rules_file() {
               RF="${'$'}1"
-              if [ -r "${'$'}RF" ]; then
+              if [ ! -L "${'$'}RF" ] && [ -f "${'$'}RF" ] && [ -r "${'$'}RF" ]; then
                 rf_clean=1
                 while read -r fam a1 a2 a3 a4; do
+                  case "${'$'}a1" in
+                    ''|*[!0-9]*) continue ;;
+                  esac
+                  case "${'$'}fam" in
+                    inet6|inet|inet6_mark|inet_mark|inet6_goto|inet_goto)
+                      case "${'$'}a2" in
+                        ''|*[!0-9]*) continue ;;
+                      esac
+                      ;;
+                  esac
                   case "${'$'}fam" in
                     inet6) del_persisted_rule -6 prio "${'$'}a1" table "${'$'}a2" to "${'$'}a3" ;;
                     inet) del_persisted_rule "" prio "${'$'}a1" table "${'$'}a2" to "${'$'}a3" ;;

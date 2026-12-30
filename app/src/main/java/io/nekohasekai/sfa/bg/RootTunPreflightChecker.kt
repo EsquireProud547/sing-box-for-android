@@ -271,7 +271,7 @@ object RootTunPreflightChecker {
                     done
                 fi
                 if [ -n "${'$'}IPT6" ]; then
-                    for pair in nat:narabox-dns-out mangle:narabox-dns-mark mangle:narabox-dns-v6guard filter:narabox-dns-v6blk filter:narabox-v6-blk; do
+                    for pair in nat:narabox-dns-out mangle:narabox-dns-mark mangle:narabox-dns-v6guard filter:narabox-dns-v6blk filter:narabox-v6-blk filter:narabox-v6-blk-fwd; do
                         tbl=${'$'}{pair%%:*}
                         ch=${'$'}{pair#*:}
                         if ipt_exec "${'$'}IPT6" -t "${'$'}tbl" -S "${'$'}ch"; then

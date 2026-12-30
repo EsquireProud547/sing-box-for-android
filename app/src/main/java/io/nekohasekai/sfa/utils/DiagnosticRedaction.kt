@@ -17,17 +17,21 @@ object DiagnosticRedaction {
     private val urlRegex = Regex("""(?i)\b[a-z][a-z0-9+.-]*://[^\s"'<>]+""")
     private val ruleBodyRegex = Regex("""(?i)(\brules\[\d+\])\s+\[.*?\]\s+(?=error:)""")
     private val secretKvRegex = Regex(
-        """(?i)(\b(?:password|passwd|pass|token|secret|private[-_]?key|pre[-_]?shared[-_]?key|api[-_]?key|auth(?:[-_]?key)?|uuid|authorization|age[-_]?secret[-_]?key)["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|(?:Bearer\s+|Basic\s+)?[^\s,;}]+)""",
+        """(?i)(\b(?:[a-z0-9_-]*[-_])?(?:password|passwd|pass|token|secret|psk|short[-_]?id|auth[-_]?str|cookie|set[-_]?cookie|private[-_]?key|pre[-_]?shared[-_]?key|api[-_]?key|auth(?:[-_]?key)?|uuid|authorization|age[-_]?secret[-_]?key|privatekey|presharedkey|apikey|authkey|clientsecret|accesstoken|refreshtoken)["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|(?:Bearer\s+|Basic\s+)?[^\s,;}]+)""",
+    )
+    private val pemPrivateKeyRegex = Regex(
+        """-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----""",
     )
     private val literalKeyRegex = Regex(
-        """AGE-SECRET-KEY-[A-Z0-9]+|tskey-[A-Za-z0-9_-]+|gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+""",
+        """AGE-SECRET-KEY-[A-Z0-9]+|tskey-[A-Za-z0-9_-]+|gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b""",
     )
     private val selinuxNoiseLineRegex = Regex("""(?i)^\s*Loaded file context from:.*$""")
 
     fun redact(text: String): String {
         if (text.isEmpty()) return text
         val summary = ruleBodyRegex.replace(text) { it.groupValues[1] + " " }
-        val withoutUrls = urlRegex.replace(summary, "<url>")
+        val withoutPem = pemPrivateKeyRegex.replace(summary, "<redacted-private-key>")
+        val withoutUrls = urlRegex.replace(withoutPem, "<url>")
         val withoutSecrets = secretKvRegex.replace(withoutUrls) { it.groupValues[1] + "<redacted>" }
         val withoutKeys = literalKeyRegex.replace(withoutSecrets, "<redacted>")
         return privatePathRegex.replace(withoutKeys) { match ->

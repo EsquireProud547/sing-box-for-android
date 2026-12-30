@@ -2953,4 +2953,70 @@ class RuntimeTunInjectorTest {
             explicitRules.any { it["action"]?.jsonPrimitive?.content == "reject" && it["port"]?.jsonPrimitive?.int == 853 },
         )
     }
+
+    @Test
+    fun `ROOT_TUN never puts lo in exclude_interface and strips FakeIPv6 when active TUN lacks IPv6`() {
+        val cfg = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            {
+              "dns": {
+                "servers": [
+                  {
+                    "tag": "fakeip",
+                    "type": "fakeip",
+                    "inet4_range": "198.18.0.0/15",
+                    "inet6_range": "fc00::/18"
+                  }
+                ]
+              },
+              "inbounds": [
+                {
+                  "type": "tun",
+                  "tag": "tun-in",
+                  "address": ["172.19.0.1/30"],
+                  "exclude_interface": ["lo", "rmnet0"]
+                }
+              ],
+              "outbounds": [
+                { "type": "direct", "tag": "direct" }
+              ]
+            }
+            """.trimIndent(),
+        )
+        val outExclude = RuntimeTunInjector.inject(
+            cfg,
+            RuntimeTunParams(
+                runMode = ServiceMode.ROOT_TUN,
+                ipv6Enabled = true,
+                autoRedirect = true,
+                interfaceFilterMode = RuntimeTunParams.IFACE_FILTER_EXCLUDE,
+                excludeInterfaces = listOf("lo", "wlan0"),
+            ),
+        )
+        val tunExclude = outExclude["inbounds"]!!.jsonArray[0].jsonObject
+        val excludeIfaces = tunExclude["exclude_interface"]?.jsonArray?.map { it.jsonPrimitive.content }.orEmpty()
+        assertFalse("lo must never remain in exclude_interface", "lo" in excludeIfaces)
+        assertTrue("wlan0" in excludeIfaces)
+
+        val fakeipServer = outExclude["dns"]!!.jsonObject["servers"]!!.jsonArray[0].jsonObject
+        assertEquals("198.18.0.0/15", fakeipServer["inet4_range"]?.jsonPrimitive?.content)
+        assertNull(
+            "FakeIPv6 inet6_range must be stripped when active TUN inbound has no IPv6 address",
+            fakeipServer["inet6_range"],
+        )
+
+        val outAll = RuntimeTunInjector.inject(
+            cfg,
+            RuntimeTunParams(
+                runMode = ServiceMode.ROOT_TUN,
+                ipv6Enabled = true,
+                autoRedirect = true,
+                interfaceFilterMode = RuntimeTunParams.IFACE_FILTER_ALL,
+            ),
+        )
+        val tunAll = outAll["inbounds"]!!.jsonArray[0].jsonObject
+        val allExcludeIfaces = tunAll["exclude_interface"]?.jsonArray?.map { it.jsonPrimitive.content }.orEmpty()
+        assertFalse("profile-provided lo must be filtered out of exclude_interface in ALL mode", "lo" in allExcludeIfaces)
+        assertEquals(listOf("rmnet0"), allExcludeIfaces)
+    }
 }

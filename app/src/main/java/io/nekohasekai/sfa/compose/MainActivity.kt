@@ -320,7 +320,10 @@ class MainActivity :
             }
         }
         if (intent.action == Action.OPEN_URL) {
-            launchCustomTab(uri.toString())
+            val scheme = uri.scheme?.lowercase()
+            if (scheme == "http" || scheme == "https") {
+                launchCustomTab(uri.toString())
+            }
             return
         }
         if ((uri.scheme == "sing-box" || uri.scheme == "narabox") && uri.host == "import-remote-profile") {

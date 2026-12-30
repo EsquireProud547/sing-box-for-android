@@ -2,6 +2,8 @@ package io.nekohasekai.sfa.bg
 
 import android.content.Context
 import android.os.Build
+import android.system.Os
+import android.system.OsConstants
 import android.util.Log
 import io.nekohasekai.sfa.utils.DiagnosticRedaction
 import io.nekohasekai.sfa.utils.HookErrorClient
@@ -34,40 +36,71 @@ object DebugInfoExporter {
             throw IllegalArgumentException("output path must end with .zip")
         }
         val parent = outFile.parentFile
-        if (parent != null && !parent.exists()) {
-            Log.i(TAG, "creating output directory: ${DiagnosticRedaction.redact(parent.path)}")
-            if (!parent.mkdirs()) {
-                Log.e(TAG, "export failed: failed to create output directory: ${DiagnosticRedaction.redact(parent.path)}")
-                throw IllegalStateException("failed to create output directory")
+        if (parent != null) {
+            if (parent.exists()) {
+                val pStat = Os.lstat(parent.absolutePath)
+                if (!OsConstants.S_ISDIR(pStat.st_mode)) {
+                    throw IllegalArgumentException("output parent is not a real directory")
+                }
+            } else {
+                Log.i(TAG, "creating output directory: ${DiagnosticRedaction.redact(parent.path)}")
+                if (!parent.mkdirs()) {
+                    Log.e(TAG, "export failed: failed to create output directory: ${DiagnosticRedaction.redact(parent.path)}")
+                    throw IllegalStateException("failed to create output directory")
+                }
             }
         }
         val warnings = mutableListOf<String>()
         var entriesAdded = 0
         try {
-            ZipOutputStream(BufferedOutputStream(FileOutputStream(outFile))).use { zip ->
-                Log.i(TAG, "adding export_info.txt")
-                addTextEntry(zip, "system/export_info.txt", buildExportInfo(context, packageName))
-                entriesAdded++
-                Log.i(TAG, "adding framework entries")
-                val frameworkCount = addFrameworkEntries(zip, warnings)
-                entriesAdded += frameworkCount
-                Log.i(TAG, "added $frameworkCount framework entries")
-                Log.i(TAG, "adding apex entries")
-                val apexCount = addApexEntries(zip, warnings)
-                entriesAdded += apexCount
-                Log.i(TAG, "added $apexCount apex entries")
-                Log.i(TAG, "adding log entries")
-                val logCount = addLogEntries(zip, warnings, context)
-                entriesAdded += logCount
-                Log.i(TAG, "added $logCount log entries")
-                Log.i(TAG, "adding system entries")
-                val systemCount = addSystemEntries(zip, warnings, packageName)
-                entriesAdded += systemCount
-                Log.i(TAG, "added $systemCount system entries")
-                if (warnings.isNotEmpty()) {
-                    addTextEntry(zip, "logs/debug_export.txt", DiagnosticRedaction.redact(warnings.joinToString("\n")))
-                    entriesAdded++
+            // Open with O_NOFOLLOW + 0600 so root never follows a symlink planted in cacheDir and
+            // never leaves diagnostic bundles world-readable (chown to parent dir owner UID so the
+            // app UID can still read and share via FileProvider).
+            val fd = Os.open(
+                outFile.absolutePath,
+                OsConstants.O_WRONLY or OsConstants.O_CREAT or OsConstants.O_TRUNC or OsConstants.O_NOFOLLOW,
+                0x180,
+            )
+            try {
+                val st = Os.fstat(fd)
+                if (!OsConstants.S_ISREG(st.st_mode)) {
+                    throw IllegalArgumentException("output path is not a regular file")
                 }
+                if (parent != null) {
+                    runCatching {
+                        val pStat = Os.stat(parent.absolutePath)
+                        if (pStat.st_uid > 0) {
+                            Os.fchown(fd, pStat.st_uid, pStat.st_gid)
+                        }
+                    }
+                }
+                ZipOutputStream(BufferedOutputStream(FileOutputStream(fd))).use { zip ->
+                    Log.i(TAG, "adding export_info.txt")
+                    addTextEntry(zip, "system/export_info.txt", buildExportInfo(context, packageName))
+                    entriesAdded++
+                    Log.i(TAG, "adding framework entries")
+                    val frameworkCount = addFrameworkEntries(zip, warnings)
+                    entriesAdded += frameworkCount
+                    Log.i(TAG, "added $frameworkCount framework entries")
+                    Log.i(TAG, "adding apex entries")
+                    val apexCount = addApexEntries(zip, warnings)
+                    entriesAdded += apexCount
+                    Log.i(TAG, "added $apexCount apex entries")
+                    Log.i(TAG, "adding log entries")
+                    val logCount = addLogEntries(zip, warnings, context)
+                    entriesAdded += logCount
+                    Log.i(TAG, "added $logCount log entries")
+                    Log.i(TAG, "adding system entries")
+                    val systemCount = addSystemEntries(zip, warnings, packageName)
+                    entriesAdded += systemCount
+                    Log.i(TAG, "added $systemCount system entries")
+                    if (warnings.isNotEmpty()) {
+                        addTextEntry(zip, "logs/debug_export.txt", DiagnosticRedaction.redact(warnings.joinToString("\n")))
+                        entriesAdded++
+                    }
+                }
+            } finally {
+                runCatching { Os.close(fd) }
             }
             Log.i(TAG, "zip closed, total entries: $entriesAdded, file size: ${outFile.length()}")
         } catch (e: Throwable) {
@@ -82,7 +115,6 @@ object DebugInfoExporter {
             outFile.delete()
             throw IllegalStateException(error)
         }
-        outFile.setReadable(true, false)
         if (warnings.isNotEmpty()) {
             Log.w(TAG, "export finished with ${warnings.size} warnings, output size: ${outFile.length()}")
         } else {
@@ -140,7 +172,10 @@ object DebugInfoExporter {
         if (lspdDir.isDirectory) {
             val files = lspdDir.listFiles() ?: emptyArray()
             for (file in files) {
-                if (!file.isFile) continue
+                val isRegularNoFollow = runCatching {
+                    OsConstants.S_ISREG(Os.lstat(file.absolutePath).st_mode)
+                }.getOrDefault(false)
+                if (!isRegularNoFollow) continue
                 if (addFileEntry(zip, file, "logs/lspd/${file.name}", warnings, redactLines = true)) count++
             }
         } else {

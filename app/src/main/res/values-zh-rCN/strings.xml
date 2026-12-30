@@ -1016,6 +1016,8 @@
     <string name="backup_export_summary">将全部订阅配置、覆写脚本与可迁移设置打包为本地 ZIP</string>
     <string name="backup_import_title">导入配置备份</string>
     <string name="backup_import_summary">从本地备份 ZIP 还原或合并配置、覆写与设置</string>
+    <string name="backup_cli_debug_title">命令行备份导出与导入（调试）</string>
+    <string name="backup_cli_debug_summary">允许通过 adb shell / root 在应用私有目录导出或导入备份包（含明文凭据，调试结束后建议关闭）</string>
     <string name="backup_export_success">备份已导出（%1$d 个配置、%2$d 个覆写、%3$d 项设置）</string>
     <string name="backup_export_failed">导出备份失败：%1$s</string>
     <string name="backup_import_failed">读取备份失败：%1$s</string>

@@ -45,4 +45,19 @@ class DiagnosticRedactionTest {
         assertFalse(formatted.contains("inbounds"))
         assertFalse(formatted.contains("mysecret"))
     }
+
+    @Test
+    fun `redact masks underscore camelCase proxy secrets PEM keys and JWTs`() {
+        val raw = "obfs_password=myobfs access_token=tok_123 client_secret=\"cs_456\" " +
+            "psk=wireguardpsk short_id=abcd1234 privateKey=priv999 " +
+            "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signatureVal123 " +
+            "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcw\n-----END PRIVATE KEY-----"
+        val redacted = DiagnosticRedaction.redact(raw)
+
+        for (secret in listOf("myobfs", "tok_123", "cs_456", "wireguardpsk", "abcd1234", "priv999", "signatureVal123", "MIIEvQIBADAN")) {
+            assertFalse("Secret '$secret' must be redacted: $redacted", redacted.contains(secret))
+        }
+        assertTrue(redacted.contains("<redacted-private-key>"))
+        assertTrue(redacted.contains("<redacted>"))
+    }
 }

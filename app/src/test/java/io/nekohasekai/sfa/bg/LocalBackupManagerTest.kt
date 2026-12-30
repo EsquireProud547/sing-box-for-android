@@ -199,6 +199,14 @@ class LocalBackupManagerTest {
             "ACTIVE_REMOTE_SERVER_ID must be non-portable",
             SettingsKey.ACTIVE_REMOTE_SERVER_ID in LocalBackupManager.NON_PORTABLE_SETTING_KEYS,
         )
+        assertTrue(
+            "GITHUB_TOKEN must never be exported in portable backup archives",
+            SettingsKey.GITHUB_TOKEN in LocalBackupManager.NON_PORTABLE_SETTING_KEYS,
+        )
+        assertTrue(
+            "DEBUG_CLI_BACKUP_ENABLED must remain device-local and excluded from backups",
+            SettingsKey.DEBUG_CLI_BACKUP_ENABLED in LocalBackupManager.NON_PORTABLE_SETTING_KEYS,
+        )
         val missingContentZip = ByteArrayOutputStream().apply {
             ZipOutputStream(this).use { zos ->
                 zos.putNextEntry(ZipEntry(LocalBackupManager.MANIFEST_ENTRY))

@@ -115,7 +115,9 @@ class RootDaemonControllerScriptTest {
         assertFalse(defaultCmd.contains("--oom-killer-enabled"))
         assertFalse(defaultCmd.contains("--oom-killer-disabled"))
         assertFalse(defaultCmd.contains("--oom-memory-limit"))
-        assertTrue(defaultCmd.contains(" >> '/files/root-stderr.log'"))
+        assertTrue(defaultCmd.contains("--stderr-log '/files/root-stderr.log'"))
+        assertFalse(defaultCmd.contains(" >> '/files/root-stderr.log'"))
+        assertTrue(defaultCmd.contains(">/dev/null 2>&1 </dev/null"))
 
         val enabledCmd = RootDaemonController.buildStartCommand(
             binPath = "/data/app/libboxcore.so",
@@ -427,7 +429,7 @@ class RootDaemonControllerScriptTest {
             }.start()
             assertEquals(0, pb.waitFor())
             val lines = iptLog.readLines().filter { it.isNotBlank() }
-            assertEquals(7, lines.size)
+            assertEquals(8, lines.size)
             assertTrue(lines.all { it.contains(" -S ") })
         } finally {
             tempDir.deleteRecursively()
@@ -888,6 +890,18 @@ class RootDaemonControllerScriptTest {
             "clean_singtun_iptables fallback should retry per-line restore_apply before set -- split",
             cleanupScript.contains("if ! restore_apply \"\${'$'}restore_bin\" \"\${'$'}tbl\" \"\${'$'}line\"; then") ||
                 cleanupScript.contains("if ! restore_apply \"\$restore_bin\" \"\$tbl\" \"\$line\"; then"),
+        )
+        assertTrue(
+            "cleanup script must clean narabox-v6-blk-fwd from filter FORWARD",
+            cleanupScript.contains("clean_chain \"\$IP6T\" filter FORWARD narabox-v6-blk-fwd"),
+        )
+        assertTrue(
+            "cleanup_rules_file must reject symlinks before reading persisted rules",
+            cleanupScript.contains("[ ! -L \"\$RF\" ] && [ -f \"\$RF\" ] && [ -r \"\$RF\" ]"),
+        )
+        assertTrue(
+            "cleanup_rules_file must validate numeric prio/table fields",
+            cleanupScript.contains("''|*[!0-9]*) continue ;;"),
         )
     }
 }

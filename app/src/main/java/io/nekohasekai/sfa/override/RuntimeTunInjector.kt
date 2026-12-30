@@ -571,13 +571,32 @@ object RuntimeTunInjector {
                     RuntimeTunParams.IFACE_FILTER_EXCLUDE -> {
                         val cleanedExcludeIfaces = params.excludeInterfaces
                             .map { it.trim() }
-                            .filter { it.isNotEmpty() && isValidInterfaceName(it) }
+                            .filter { it.isNotEmpty() && it != "lo" && isValidInterfaceName(it) }
                         if (cleanedExcludeIfaces.isNotEmpty()) {
                             val existingExcludes = asStringList(tunMap["exclude_interface"])
-                                .filter { isValidInterfaceName(it) }
+                                .filter { it != "lo" && isValidInterfaceName(it) }
                             val ifaces = (existingExcludes + cleanedExcludeIfaces).distinct()
                             tunMap["exclude_interface"] = JsonArray(ifaces.map { JsonPrimitive(it) })
                             tunMap.remove("include_interface")
+                        }
+                    }
+                    else -> {
+                        // Even when using profile-defined interface filters under ROOT_TUN, never
+                        // allow excluding "lo" or omitting "lo" from non-empty include_interface:
+                        // sing-tun skips ALL OUTPUT hijack chains when "lo" is excluded.
+                        val existingInc = asStringList(tunMap["include_interface"])
+                            .filter { isValidInterfaceName(it) }
+                        if (existingInc.isNotEmpty() && "lo" !in existingInc) {
+                            tunMap["include_interface"] = JsonArray((listOf("lo") + existingInc).distinct().map { JsonPrimitive(it) })
+                        }
+                        val existingExc = asStringList(tunMap["exclude_interface"])
+                        if ("lo" in existingExc) {
+                            val filteredExc = existingExc.filter { it != "lo" && isValidInterfaceName(it) }
+                            if (filteredExc.isNotEmpty()) {
+                                tunMap["exclude_interface"] = JsonArray(filteredExc.map { JsonPrimitive(it) })
+                            } else {
+                                tunMap.remove("exclude_interface")
+                            }
                         }
                     }
                 }
@@ -2075,7 +2094,12 @@ object RuntimeTunInjector {
             params.dnsStrategy.isNotBlank() ||
             params.dnsTimeout.isNotBlank() ||
             params.dnsCacheCapacity >= 1024
-        val stripFakeIpV6 = !params.ipv6Enabled && params.runMode != ServiceMode.NORMAL
+        val effectiveTunAddresses = (root["inbounds"] as? JsonArray)
+            ?.mapNotNull { it as? JsonObject }
+            ?.firstOrNull { (it["type"] as? JsonPrimitive)?.contentOrNull == "tun" }
+            ?.let { asStringList(it["address"]) }
+        val tunLacksIpv6 = effectiveTunAddresses != null && effectiveTunAddresses.none { it.contains(':') }
+        val stripFakeIpV6 = params.runMode != ServiceMode.NORMAL && (!params.ipv6Enabled || tunLacksIpv6)
         if (!hasAny && !stripFakeIpV6) return
 
         val dnsMap = LinkedHashMap<String, JsonElement>(dnsElem)

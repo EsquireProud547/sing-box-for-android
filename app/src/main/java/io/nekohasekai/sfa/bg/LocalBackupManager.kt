@@ -126,6 +126,8 @@ object LocalBackupManager {
         SettingsKey.LAST_SHOWN_UPDATE_VERSION,
         SettingsKey.ROOT_BOOT_SCRIPT_ENABLED,
         SettingsKey.ACTIVE_REMOTE_SERVER_ID,
+        SettingsKey.GITHUB_TOKEN,
+        SettingsKey.DEBUG_CLI_BACKUP_ENABLED,
     )
 
     private val operationMutex = Mutex()

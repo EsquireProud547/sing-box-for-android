@@ -60,6 +60,7 @@ object QuickJsRuntime : JsRuntime {
 
 object JsOverrideEngine {
     private val json = Json { ignoreUnknownKeys = true }
+    private const val MAX_RESULT_CHARS = 8 * 1024 * 1024
 
     private const val DEEP_MERGE_JS = """
               function __nb_deepMerge(target, patch) {
@@ -167,6 +168,14 @@ object JsOverrideEngine {
         val wrapper = """
             (function() {
               var __nb_logs = [];
+              var __nb_maxLogs = 200;
+              var __nb_maxLogLen = 512;
+              function __nb_pushLog(level, args) {
+                if (__nb_logs.length >= __nb_maxLogs) return;
+                var msg = __nb_formatArgs(args);
+                if (msg.length > __nb_maxLogLen) msg = msg.slice(0, __nb_maxLogLen) + '...';
+                __nb_logs.push({ level: level, message: msg });
+              }
               function __nb_formatArgs(args) {
                 var out = [];
                 for (var i = 0; i < args.length; i++) {
@@ -179,11 +188,11 @@ object JsOverrideEngine {
                 return out.join(' ');
               }
               var __nb_console = {
-                log: function() { __nb_logs.push({ level: 'info', message: __nb_formatArgs(arguments) }); },
-                info: function() { __nb_logs.push({ level: 'info', message: __nb_formatArgs(arguments) }); },
-                warn: function() { __nb_logs.push({ level: 'warn', message: __nb_formatArgs(arguments) }); },
-                error: function() { __nb_logs.push({ level: 'error', message: __nb_formatArgs(arguments) }); },
-                debug: function() { __nb_logs.push({ level: 'debug', message: __nb_formatArgs(arguments) }); }
+                log: function() { __nb_pushLog('info', arguments); },
+                info: function() { __nb_pushLog('info', arguments); },
+                warn: function() { __nb_pushLog('warn', arguments); },
+                error: function() { __nb_pushLog('error', arguments); },
+                debug: function() { __nb_pushLog('debug', arguments); }
               };
               $DEEP_MERGE_JS
               return (function(console, deepMerge) {
@@ -224,6 +233,9 @@ object JsOverrideEngine {
 
         return try {
             val raw = runtime.eval(wrapper, timeoutMs = 10_000L)
+            if (raw.length > MAX_RESULT_CHARS) {
+                return ScriptExecutionResult(error = "Override script output exceeded maximum allowed size")
+            }
             val parsed = json.decodeFromString(RawScriptResult.serializer(), raw)
             if (parsed.ok && parsed.config != null) {
                 ScriptExecutionResult(config = parsed.config, logs = parsed.logs)

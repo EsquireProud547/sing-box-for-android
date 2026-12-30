@@ -1041,6 +1041,8 @@
     <string name="backup_export_summary">Pack all profiles, overrides, and portable settings into a local ZIP</string>
     <string name="backup_import_title">Import backup</string>
     <string name="backup_import_summary">Restore or merge profiles, overrides, and settings from a local ZIP</string>
+    <string name="backup_cli_debug_title">CLI backup export &amp; import (Debug)</string>
+    <string name="backup_cli_debug_summary">Allow adb shell / root to export or import backups in app-private storage (contains plaintext credentials; disable when unused)</string>
     <string name="backup_export_success">Backup exported (%1$d profiles, %2$d overrides, %3$d settings)</string>
     <string name="backup_export_failed">Failed to export backup: %1$s</string>
     <string name="backup_import_failed">Failed to read backup: %1$s</string>
