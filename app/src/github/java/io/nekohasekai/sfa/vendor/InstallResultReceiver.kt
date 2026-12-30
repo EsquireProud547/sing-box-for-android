@@ -31,7 +31,14 @@ class InstallResultReceiver : BroadcastReceiver() {
                 }
                 confirmIntent?.let {
                     it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    context.startActivity(it)
+                    runCatching {
+                        context.startActivity(it)
+                    }.onFailure { err ->
+                        Log.w(TAG, "Unable to launch package install confirmation UI from background", err)
+                        UpdateState.setInstallStatus(
+                            UpdateState.InstallStatus.Failed(err.message ?: "User confirmation required"),
+                        )
+                    }
                 }
             }
             PackageInstaller.STATUS_SUCCESS -> {

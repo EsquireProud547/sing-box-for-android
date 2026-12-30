@@ -4,8 +4,10 @@ import android.app.Activity
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
+import android.system.StructStat
 import io.nekohasekai.sfa.database.Settings
 import io.nekohasekai.sfa.utils.DiagnosticRedaction
 import kotlinx.coroutines.CancellationException
@@ -92,9 +94,15 @@ class DebugBackupReceiver : BroadcastReceiver() {
         }
     }
 
+    private fun lstatOrNull(file: File): StructStat? = try {
+        Os.lstat(file.absolutePath)
+    } catch (e: ErrnoException) {
+        if (e.errno == OsConstants.ENOENT) null else throw e
+    }
+
     private fun ensurePrivateDir(dir: File) {
-        if (dir.exists()) {
-            val st = Os.lstat(dir.absolutePath)
+        val st = lstatOrNull(dir)
+        if (st != null) {
             if (!OsConstants.S_ISDIR(st.st_mode)) {
                 error("Backup directory path is not a real directory")
             }
@@ -133,11 +141,9 @@ class DebugBackupReceiver : BroadcastReceiver() {
             } finally {
                 runCatching { Os.close(fd) }
             }
-            if (target.exists()) {
-                val existingStat = Os.lstat(target.absolutePath)
-                if (!OsConstants.S_ISREG(existingStat.st_mode)) {
-                    error("Refusing to overwrite non-regular target file")
-                }
+            val existingStat = lstatOrNull(target)
+            if (existingStat != null && !OsConstants.S_ISREG(existingStat.st_mode)) {
+                error("Refusing to overwrite non-regular target file")
             }
             if (!tmp.renameTo(target)) {
                 error("Failed to finalize backup archive")
@@ -165,8 +171,10 @@ class DebugBackupReceiver : BroadcastReceiver() {
         val mode = parseRestoreMode(requestedMode)
             ?: error("Invalid --es mode (expected 'merge' or 'replace')")
         val source = File(dir, fileName)
-        if (!source.exists()) {
-            error("Backup file not found: ${source.absolutePath}")
+        val preStat = lstatOrNull(source)
+            ?: error("Backup file not found: ${source.absolutePath}")
+        if (!OsConstants.S_ISREG(preStat.st_mode)) {
+            error("Refusing to import non-regular file")
         }
         val fd = Os.open(
             source.absolutePath,

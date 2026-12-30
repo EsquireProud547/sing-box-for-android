@@ -50,6 +50,7 @@ import io.nekohasekai.sfa.compose.topbar.LocalScaffoldPadding
 import io.nekohasekai.sfa.compose.topbar.OverrideTopBar
 import io.nekohasekai.sfa.database.RemoteServer
 import io.nekohasekai.sfa.database.RemoteServerManager
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -94,6 +95,7 @@ fun EditRemoteServerScreen(navController: NavController, serverId: Long = -1L) {
     var secretVisible by remember { mutableStateOf(false) }
     var urlError by remember { mutableStateOf(false) }
     var isLoading by remember { mutableStateOf(!isNewServer) }
+    var isSaving by remember { mutableStateOf(false) }
     var probeState by remember { mutableStateOf(ProbeState.Idle) }
     var userEdited by remember { mutableStateOf(false) }
 
@@ -118,6 +120,8 @@ fun EditRemoteServerScreen(navController: NavController, serverId: Long = -1L) {
                         runCatching { client.disconnect() }
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: Exception) {
                 false
             }
@@ -267,24 +271,35 @@ fun EditRemoteServerScreen(navController: NavController, serverId: Long = -1L) {
         }
 
         Button(
+            enabled = !isSaving,
             onClick = {
+                if (isSaving) return@Button
                 val validatedURL = RemoteServer.validateURL(url)
                 if (validatedURL == null) {
                     urlError = true
                     return@Button
                 }
+                isSaving = true
                 scope.launch(Dispatchers.IO) {
-                    val server = origin ?: RemoteServer()
-                    server.name = name.trim()
-                    server.url = validatedURL
-                    server.secret = secret
-                    if (origin != null) {
-                        RemoteServerManager.update(server)
-                    } else {
-                        RemoteServerManager.create(server)
-                    }
-                    withContext(Dispatchers.Main) {
-                        navController.navigateUp()
+                    try {
+                        val server = origin ?: RemoteServer()
+                        server.name = name.trim()
+                        server.url = validatedURL
+                        server.secret = secret
+                        if (origin != null) {
+                            RemoteServerManager.update(server)
+                        } else {
+                            RemoteServerManager.create(server)
+                        }
+                        withContext(Dispatchers.Main) {
+                            navController.navigateUp()
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Throwable) {
+                        withContext(Dispatchers.Main) {
+                            isSaving = false
+                        }
                     }
                 }
             },

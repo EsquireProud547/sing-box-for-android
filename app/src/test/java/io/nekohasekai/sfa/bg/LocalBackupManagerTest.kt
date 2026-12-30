@@ -207,6 +207,25 @@ class LocalBackupManagerTest {
             "DEBUG_CLI_BACKUP_ENABLED must remain device-local and excluded from backups",
             SettingsKey.DEBUG_CLI_BACKUP_ENABLED in LocalBackupManager.NON_PORTABLE_SETTING_KEYS,
         )
+        assertTrue(
+            "SERVICE_MODE must be derived via rebuildServiceMode and excluded from raw backup restore",
+            SettingsKey.SERVICE_MODE in LocalBackupManager.NON_PORTABLE_SETTING_KEYS,
+        )
+        val duplicateRefZip = ByteArrayOutputStream().apply {
+            ZipOutputStream(this).use { zos ->
+                zos.putNextEntry(ZipEntry("profiles/0.json"))
+                zos.write("{}".toByteArray(StandardCharsets.UTF_8))
+                zos.closeEntry()
+                zos.putNextEntry(ZipEntry(LocalBackupManager.MANIFEST_ENTRY))
+                zos.write(
+                    """{"version":1,"appVersion":"1.15.0","exportedAtMs":1,"selectedProfileIndex":0,"profiles":[{"name":"P1","contentFile":"profiles/0.json"},{"name":"P2","contentFile":"profiles/0.json"}],"overrides":[],"settings":[]}"""
+                        .toByteArray(StandardCharsets.UTF_8),
+                )
+                zos.closeEntry()
+            }
+        }.toByteArray()
+        val dupErr = runCatching { LocalBackupManager.readBundleFromZip(ByteArrayInputStream(duplicateRefZip)) }.exceptionOrNull()
+        assertNotNull("Manifest referencing the same contentFile twice must be rejected", dupErr)
         val missingContentZip = ByteArrayOutputStream().apply {
             ZipOutputStream(this).use { zos ->
                 zos.putNextEntry(ZipEntry(LocalBackupManager.MANIFEST_ENTRY))

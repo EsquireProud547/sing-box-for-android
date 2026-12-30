@@ -37,12 +37,17 @@ object RootInstaller {
             suspendCancellableCoroutine { continuation ->
                 val conn = object : ServiceConnection {
                     override fun onServiceConnected(name: android.content.ComponentName?, binder: IBinder?) {
+                        if (!continuation.isActive) {
+                            runCatching { RootService.unbind(this) }
+                            return
+                        }
                         val svc = if (binder != null && binder.pingBinder()) {
                             IRootService.Stub.asInterface(binder)
                         } else {
                             null
                         }
                         if (svc == null) {
+                            runCatching { RootService.unbind(this) }
                             continuation.resumeWithException(IllegalStateException("Invalid root service binder"))
                             return
                         }

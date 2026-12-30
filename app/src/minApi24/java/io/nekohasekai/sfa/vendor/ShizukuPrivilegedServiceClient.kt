@@ -30,17 +30,28 @@ object ShizukuPrivilegedServiceClient {
         .debuggable(BuildConfig.DEBUG)
 
     suspend fun getService(): IShizukuService = serviceMutex.withLock {
-        service?.let { return it }
+        val cached = service
+        if (cached != null) {
+            if (runCatching { cached.asBinder().pingBinder() }.getOrDefault(false)) {
+                return cached
+            }
+            reset()
+        }
         return withContext(Dispatchers.Main) {
             suspendCancellableCoroutine { continuation ->
                 val conn = object : ServiceConnection {
                     override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
+                        if (!continuation.isActive) {
+                            runCatching { Shizuku.unbindUserService(args, this, false) }
+                            return
+                        }
                         val svc = if (binder != null && binder.pingBinder()) {
                             IShizukuService.Stub.asInterface(binder)
                         } else {
                             null
                         }
                         if (svc == null) {
+                            runCatching { Shizuku.unbindUserService(args, this, false) }
                             continuation.resumeWithException(IllegalStateException("Invalid Shizuku service binder"))
                             return
                         }

@@ -413,7 +413,7 @@ fun EditProfileScreen(
 
                             AnimatedVisibility(visible = uiState.autoUpdate) {
                                 OutlinedTextField(
-                                    value = uiState.autoUpdateInterval.toString(),
+                                    value = uiState.autoUpdateIntervalText,
                                     onValueChange = viewModel::updateAutoUpdateInterval,
                                     label = { Text(stringResource(R.string.profile_auto_update_interval)) },
                                     supportingText = {

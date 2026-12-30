@@ -121,6 +121,7 @@ object LocalBackupManager {
     internal val NON_PORTABLE_SETTING_KEYS = setOf(
         SettingsKey.SELECTED_PROFILE,
         SettingsKey.STARTED_BY_USER,
+        SettingsKey.SERVICE_MODE,
         SettingsKey.CACHED_UPDATE_INFO,
         SettingsKey.CACHED_APK_PATH,
         SettingsKey.LAST_SHOWN_UPDATE_VERSION,
@@ -523,10 +524,19 @@ object LocalBackupManager {
         val exportedAtMs = (manifest["exportedAtMs"] as? JsonPrimitive)?.longOrNull ?: 0L
         val selectedProfileIndex = (manifest["selectedProfileIndex"] as? JsonPrimitive)?.intOrNull ?: -1
 
-        val profiles = ((manifest["profiles"] as? JsonArray) ?: emptyList()).mapNotNull { elem ->
+        val rawProfiles = (manifest["profiles"] as? JsonArray) ?: emptyList()
+        val rawOverrides = (manifest["overrides"] as? JsonArray) ?: emptyList()
+        require(rawProfiles.size <= MAX_ENTRY_COUNT) { "Backup manifest contains too many profiles" }
+        require(rawOverrides.size <= MAX_ENTRY_COUNT) { "Backup manifest contains too many overrides" }
+        val consumedContentFiles = HashSet<String>(rawProfiles.size + rawOverrides.size)
+
+        val profiles = rawProfiles.mapNotNull { elem ->
             val obj = elem as? JsonObject ?: return@mapNotNull null
             val contentFile = (obj["contentFile"] as? JsonPrimitive)?.contentOrNull.orEmpty()
-            val rawBytes = entries[contentFile]
+            require(consumedContentFiles.add(contentFile)) {
+                "Backup manifest references duplicate content entry: $contentFile"
+            }
+            val rawBytes = entries.remove(contentFile)
                 ?: throw IllegalArgumentException("Backup archive missing profile content entry: $contentFile")
             val content = String(rawBytes, StandardCharsets.UTF_8)
             val typeStr = (obj["type"] as? JsonPrimitive)?.contentOrNull.orEmpty()
@@ -554,10 +564,13 @@ object LocalBackupManager {
             )
         }
 
-        val overrides = ((manifest["overrides"] as? JsonArray) ?: emptyList()).mapNotNull { elem ->
+        val overrides = rawOverrides.mapNotNull { elem ->
             val obj = elem as? JsonObject ?: return@mapNotNull null
             val contentFile = (obj["contentFile"] as? JsonPrimitive)?.contentOrNull.orEmpty()
-            val rawBytes = entries[contentFile]
+            require(consumedContentFiles.add(contentFile)) {
+                "Backup manifest references duplicate content entry: $contentFile"
+            }
+            val rawBytes = entries.remove(contentFile)
                 ?: throw IllegalArgumentException("Backup archive missing override content entry: $contentFile")
             val content = String(rawBytes, StandardCharsets.UTF_8)
             BackupOverrideRecord(

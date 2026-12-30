@@ -2,6 +2,8 @@ package io.nekohasekai.sfa.utils
 
 import android.content.Context
 import android.content.pm.PackageInfo
+import android.os.BadParcelableException
+import android.os.RemoteException
 import io.nekohasekai.sfa.bg.ParceledListSlice
 import io.nekohasekai.sfa.xposed.HookStatusKeys
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -27,35 +29,60 @@ object HookStatusClient {
             statusFlow.value = null
             return
         }
-        ConnectivityBinderUtils.withParcel { data, reply ->
-            data.writeInterfaceToken(HookStatusKeys.DESCRIPTOR)
-            val ok = binder.transact(HookStatusKeys.TRANSACTION_STATUS, data, reply, 0)
-            if (!ok) {
-                statusFlow.value = null
-                return
+        try {
+            ConnectivityBinderUtils.withParcel { data, reply ->
+                data.writeInterfaceToken(HookStatusKeys.DESCRIPTOR)
+                val ok = binder.transact(HookStatusKeys.TRANSACTION_STATUS, data, reply, 0)
+                if (!ok) {
+                    statusFlow.value = null
+                    return
+                }
+                reply.readException()
+                if (reply.dataAvail() < 20) {
+                    statusFlow.value = null
+                    return
+                }
+                statusFlow.value = Status(
+                    active = reply.readInt() != 0,
+                    lastPatchedAt = reply.readLong(),
+                    version = reply.readInt(),
+                    systemPid = reply.readInt(),
+                )
             }
-            reply.readException()
-            statusFlow.value = Status(
-                active = reply.readInt() != 0,
-                lastPatchedAt = reply.readLong(),
-                version = reply.readInt(),
-                systemPid = reply.readInt(),
-            )
+        } catch (_: RemoteException) {
+            statusFlow.value = null
+        } catch (_: SecurityException) {
+            statusFlow.value = null
+        } catch (_: BadParcelableException) {
+            statusFlow.value = null
+        } catch (_: IllegalStateException) {
+            statusFlow.value = null
         }
     }
 
     fun getInstalledPackages(context: Context, flags: Long, userId: Int): List<PackageInfo>? {
         val binder = ConnectivityBinderUtils.getBinder(context) ?: return null
-        return ConnectivityBinderUtils.withParcel { data, reply ->
-            data.writeInterfaceToken(HookStatusKeys.DESCRIPTOR)
-            data.writeLong(flags)
-            data.writeInt(userId)
-            val ok = binder.transact(HookStatusKeys.TRANSACTION_GET_INSTALLED_PACKAGES, data, reply, 0)
-            if (!ok) return@withParcel null
-            reply.readException()
-            val slice = ParceledListSlice.CREATOR.createFromParcel(reply, PackageInfo::class.java.classLoader)
-            @Suppress("UNCHECKED_CAST")
-            (slice as ParceledListSlice<PackageInfo>).list
+        return try {
+            ConnectivityBinderUtils.withParcel { data, reply ->
+                data.writeInterfaceToken(HookStatusKeys.DESCRIPTOR)
+                data.writeLong(flags)
+                data.writeInt(userId)
+                val ok = binder.transact(HookStatusKeys.TRANSACTION_GET_INSTALLED_PACKAGES, data, reply, 0)
+                if (!ok) return@withParcel null
+                reply.readException()
+                if (reply.dataAvail() <= 0) return@withParcel null
+                val slice = ParceledListSlice.CREATOR.createFromParcel(reply, PackageInfo::class.java.classLoader)
+                @Suppress("UNCHECKED_CAST")
+                (slice as? ParceledListSlice<PackageInfo>)?.list
+            }
+        } catch (_: RemoteException) {
+            null
+        } catch (_: SecurityException) {
+            null
+        } catch (_: BadParcelableException) {
+            null
+        } catch (_: IllegalStateException) {
+            null
         }
     }
 }

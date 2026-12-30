@@ -632,16 +632,18 @@ fun AppSettingsScreen(
     }
 
     if (showUpdateAvailableDialog && updateInfo != null) {
+        val info = updateInfo!!
         UpdateAvailableDialog(
-            updateInfo = updateInfo!!,
+            updateInfo = info,
             onDismiss = { showUpdateAvailableDialog = false },
             onUpdate = {
+                val downloadUrl = info.downloadUrl
                 showDownloadDialog = true
                 downloadError = null
                 downloadJob = scope.launch {
                     try {
                         withContext(Dispatchers.IO) {
-                            Vendor.downloadAndInstall(context, updateInfo!!.downloadUrl)
+                            Vendor.downloadAndInstall(context, downloadUrl)
                         }
                         showDownloadDialog = false
                     } catch (e: CancellationException) {
@@ -1747,7 +1749,6 @@ fun AppSettingsScreen(
                                     showErrorDialog = context.getString(R.string.update_track_not_supported)
                                 } catch (e: Exception) {
                                     DiagnosticRedaction.logError("AppSettingsScreen", "checkUpdateAsync failed", e)
-                                    UpdateState.setUpdate(null)
                                     showErrorDialog = DiagnosticRedaction.formatThrowable(e)
                                 } finally {
                                     UpdateState.isChecking.value = false

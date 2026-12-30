@@ -21,25 +21,33 @@ object SystemPackageInstaller {
         }
 
         val sessionId = packageInstaller.createSession(params)
-        packageInstaller.openSession(sessionId).use { session ->
-            session.openWrite("update.apk", 0, apkFile.length()).use { outputStream ->
-                FileInputStream(apkFile).use { inputStream ->
-                    inputStream.copyTo(outputStream)
+        var committed = false
+        try {
+            packageInstaller.openSession(sessionId).use { session ->
+                session.openWrite("update.apk", 0, apkFile.length()).use { outputStream ->
+                    FileInputStream(apkFile).use { inputStream ->
+                        inputStream.copyTo(outputStream)
+                    }
+                    session.fsync(outputStream)
                 }
-                session.fsync(outputStream)
-            }
 
-            val intent = Intent(context, InstallResultReceiver::class.java).apply {
-                action = InstallResultReceiver.ACTION_INSTALL_COMPLETE
-            }
-            val pendingIntent = PendingIntent.getBroadcast(
-                context,
-                sessionId,
-                intent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE,
-            )
+                val intent = Intent(context, InstallResultReceiver::class.java).apply {
+                    action = InstallResultReceiver.ACTION_INSTALL_COMPLETE
+                }
+                val pendingIntent = PendingIntent.getBroadcast(
+                    context,
+                    sessionId,
+                    intent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE,
+                )
 
-            session.commit(pendingIntent.intentSender)
+                session.commit(pendingIntent.intentSender)
+                committed = true
+            }
+        } finally {
+            if (!committed) {
+                runCatching { packageInstaller.abandonSession(sessionId) }
+            }
         }
     }
 }

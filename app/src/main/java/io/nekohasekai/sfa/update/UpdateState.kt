@@ -26,6 +26,16 @@ object UpdateState {
     val installStatus = mutableStateOf<InstallStatus>(InstallStatus.Idle)
 
     fun setUpdate(info: UpdateInfo?) {
+        val previous = updateInfo.value
+        val changed = info == null ||
+            previous == null ||
+            info.versionCode != previous.versionCode ||
+            info.downloadUrl != previous.downloadUrl
+        if (changed) {
+            cachedApkFile.value?.let { old -> runCatching { old.delete() } }
+            cachedApkFile.value = null
+            Settings.cachedApkPath = ""
+        }
         updateInfo.value = info
         hasUpdate.value = info != null
         saveToCache(info)

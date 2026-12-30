@@ -38,6 +38,7 @@ data class EditProfileUiState(
     val remoteUrl: String = "",
     val autoUpdate: Boolean = false,
     val autoUpdateInterval: Int = 60,
+    val autoUpdateIntervalText: String = "60",
     val customUserAgent: String = "",
     val updateViaProxy: Boolean = false,
     val lastUpdated: Date? = null,
@@ -96,6 +97,7 @@ class EditProfileViewModel(application: Application) : AndroidViewModel(applicat
                         autoUpdate = typedProfile.autoUpdate,
                         originalAutoUpdate = typedProfile.autoUpdate,
                         autoUpdateInterval = typedProfile.autoUpdateInterval,
+                        autoUpdateIntervalText = typedProfile.autoUpdateInterval.toString(),
                         originalAutoUpdateInterval = typedProfile.autoUpdateInterval,
                         customUserAgent = typedProfile.customUserAgent,
                         originalCustomUserAgent = typedProfile.customUserAgent,
@@ -193,21 +195,23 @@ class EditProfileViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun updateAutoUpdateInterval(interval: String) {
-        val intValue = interval.toIntOrNull() ?: 60
+        val parsed = interval.trim().toIntOrNull()
         val error =
             when {
                 interval.isBlank() -> getApplication<Application>().getString(R.string.profile_input_required)
-                intValue < 15 -> getApplication<Application>().getString(R.string.profile_auto_update_interval_minimum_hint)
+                parsed == null || parsed < 15 -> getApplication<Application>().getString(R.string.profile_auto_update_interval_minimum_hint)
                 else -> null
             }
 
         _uiState.update { state ->
+            val nextInterval = parsed ?: state.autoUpdateInterval
             state.copy(
-                autoUpdateInterval = intValue,
+                autoUpdateInterval = nextInterval,
+                autoUpdateIntervalText = interval,
                 autoUpdateIntervalError = error,
                 hasChanges =
                 if (error == null) {
-                    checkHasChanges(state.copy(autoUpdateInterval = intValue))
+                    checkHasChanges(state.copy(autoUpdateInterval = nextInterval))
                 } else {
                     state.hasChanges
                 },

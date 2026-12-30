@@ -19,22 +19,33 @@ class ApkDownloader : Closeable {
         val cacheDir = File(Application.application.cacheDir, "updates")
         cacheDir.mkdirs()
         val apkFile = File(cacheDir, "update.apk")
+        val tmpFile = File(cacheDir, "update.apk.tmp")
 
-        if (apkFile.exists()) apkFile.delete()
+        if (tmpFile.exists()) tmpFile.delete()
 
-        checkNotNull(client.newRequest()).use { request ->
-            request.setUserAgent(HTTPClient.userAgent)
-            request.setURL(url)
-            checkNotNull(request.execute()).use { response ->
-                response.writeToWithProgress(apkFile.absolutePath) { progress, total ->
-                    UpdateState.downloadProgress.value =
-                        if (total > 0) progress.toFloat() / total.toFloat() else null
+        try {
+            checkNotNull(client.newRequest()).use { request ->
+                request.setUserAgent(HTTPClient.userAgent)
+                request.setURL(url)
+                checkNotNull(request.execute()).use { response ->
+                    response.writeToWithProgress(tmpFile.absolutePath) { progress, total ->
+                        UpdateState.downloadProgress.value =
+                            if (total > 0) progress.toFloat() / total.toFloat() else null
+                    }
                 }
             }
-        }
 
-        if (!apkFile.exists() || apkFile.length() == 0L) {
-            throw Exception("Download failed: empty file")
+            if (!tmpFile.exists() || tmpFile.length() == 0L) {
+                throw Exception("Download failed: empty file")
+            }
+
+            if (apkFile.exists()) apkFile.delete()
+            if (!tmpFile.renameTo(apkFile)) {
+                throw Exception("Download failed: unable to finalize APK file")
+            }
+        } catch (e: Throwable) {
+            runCatching { tmpFile.delete() }
+            throw e
         }
 
         UpdateState.saveApkPath(apkFile)

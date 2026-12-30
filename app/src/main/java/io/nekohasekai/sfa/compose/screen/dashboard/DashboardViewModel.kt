@@ -1003,6 +1003,10 @@ class DashboardViewModel :
                 result.onSuccess { info ->
                     updateState { copy(exitInfo = info, exitInfoLoading = false, exitInfoError = null) }
                 }.onFailure { err ->
+                    if (err is CancellationException) {
+                        updateState { copy(exitInfoLoading = false) }
+                        return@onFailure
+                    }
                     updateState {
                         copy(
                             exitInfoLoading = false,

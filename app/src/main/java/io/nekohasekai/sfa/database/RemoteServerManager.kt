@@ -5,15 +5,22 @@ object RemoteServerManager {
     private val callbacks = mutableListOf<() -> Unit>()
 
     fun registerCallback(callback: () -> Unit) {
-        callbacks.add(callback)
+        synchronized(callbacks) {
+            callbacks.add(callback)
+        }
     }
 
     fun unregisterCallback(callback: () -> Unit) {
-        callbacks.remove(callback)
+        synchronized(callbacks) {
+            callbacks.remove(callback)
+        }
     }
 
     private fun notifyCallbacks() {
-        for (callback in callbacks.toList()) {
+        val snapshot = synchronized(callbacks) {
+            callbacks.toList()
+        }
+        for (callback in snapshot) {
             callback()
         }
     }

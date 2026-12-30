@@ -80,7 +80,8 @@ class WorkingDirectoryProvider : DocumentsProvider() {
 
     override fun createDocument(parentDocumentId: String, mimeType: String, displayName: String): String {
         val parent = getFileForDocId(parentDocumentId)
-        val file = File(parent, displayName)
+        val safeName = validateDisplayName(displayName)
+        val file = ensureWithinBaseDir(File(parent, safeName))
 
         if (mimeType == DocumentsContract.Document.MIME_TYPE_DIR) {
             file.mkdirs()
@@ -93,6 +94,9 @@ class WorkingDirectoryProvider : DocumentsProvider() {
 
     override fun deleteDocument(documentId: String) {
         val file = getFileForDocId(documentId)
+        if (file == baseDir.canonicalFile) {
+            throw SecurityException("Cannot delete root working directory")
+        }
         if (file.isDirectory) {
             file.deleteRecursively()
         } else {
@@ -102,7 +106,9 @@ class WorkingDirectoryProvider : DocumentsProvider() {
 
     override fun renameDocument(documentId: String, displayName: String): String {
         val file = getFileForDocId(documentId)
-        val newFile = File(file.parentFile, displayName)
+        val parent = file.parentFile ?: throw SecurityException("Cannot rename root working directory")
+        val safeName = validateDisplayName(displayName)
+        val newFile = ensureWithinBaseDir(File(parent, safeName))
         file.renameTo(newFile)
         return getDocIdForFile(newFile)
     }
@@ -110,24 +116,50 @@ class WorkingDirectoryProvider : DocumentsProvider() {
     override fun isChildDocument(parentDocumentId: String, documentId: String): Boolean {
         val parent = getFileForDocId(parentDocumentId)
         val child = getFileForDocId(documentId)
-        return child.absolutePath.startsWith(parent.absolutePath)
+        return child == parent || child.path.startsWith(parent.path + File.separator)
+    }
+
+    private fun validateDisplayName(displayName: String): String {
+        val trimmed = displayName.trim()
+        if (trimmed.isEmpty() ||
+            trimmed == "." ||
+            trimmed == ".." ||
+            trimmed.contains('/') ||
+            trimmed.contains('\\') ||
+            trimmed.contains('\u0000')
+        ) {
+            throw SecurityException("Invalid document name")
+        }
+        return trimmed
+    }
+
+    private fun ensureWithinBaseDir(candidate: File): File {
+        val root = baseDir.canonicalFile
+        val resolved = candidate.canonicalFile
+        if (resolved != root && !resolved.path.startsWith(root.path + File.separator)) {
+            throw SecurityException("Path escapes working directory")
+        }
+        return resolved
     }
 
     private fun getFileForDocId(documentId: String): File {
+        val root = baseDir.canonicalFile
         if (documentId == ROOT_DOC_ID) {
-            return baseDir
+            return root
         }
-        return File(baseDir, documentId)
+        if (documentId.isEmpty() || documentId.contains('\u0000') || documentId.contains('\\')) {
+            throw SecurityException("Invalid document ID")
+        }
+        return ensureWithinBaseDir(File(root, documentId))
     }
 
     private fun getDocIdForFile(file: File): String {
-        val path = file.absolutePath
-        val basePath = baseDir.absolutePath
-
-        return if (path == basePath) {
+        val resolved = ensureWithinBaseDir(file)
+        val root = baseDir.canonicalFile
+        return if (resolved == root) {
             ROOT_DOC_ID
         } else {
-            path.removePrefix("$basePath/")
+            resolved.path.removePrefix(root.path + File.separator)
         }
     }
 

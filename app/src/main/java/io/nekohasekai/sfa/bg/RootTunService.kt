@@ -36,6 +36,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
@@ -54,6 +55,8 @@ class RootTunService : Service() {
     companion object {
         private const val TAG = "RootTunService"
         private const val ON_DESTROY_STOP_TIMEOUT_MS = 15_000L
+        private const val DAEMON_WATCHDOG_INTERVAL_MS = 5_000L
+        private const val DAEMON_WATCHDOG_RETRY_DELAY_MS = 300L
 
         private val activeServiceStatus = MutableStateFlow(Status.Stopped)
 
@@ -96,6 +99,9 @@ class RootTunService : Service() {
 
     @Volatile
     private var idleModeJob: Job? = null
+
+    @Volatile
+    private var daemonWatchdogJob: Job? = null
 
     @Volatile
     private var stoppedIntentionally = false
@@ -246,6 +252,7 @@ class RootTunService : Service() {
                             )
                         }
                         ensureIdleModeConsumer()
+                        startDaemonWatchdog(serviceSessionSeq.get())
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && Application.powerManager.isDeviceIdleMode) {
                             idleModeUpdates.trySend(true)
                         }
@@ -419,6 +426,7 @@ class RootTunService : Service() {
             return
         }
         ensureIdleModeConsumer()
+        startDaemonWatchdog(sessionId)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && Application.powerManager.isDeviceIdleMode) {
             idleModeUpdates.trySend(true)
         }
@@ -494,6 +502,8 @@ class RootTunService : Service() {
         notification.close()
         val pendingStart = startJob
         startJob = null
+        daemonWatchdogJob?.cancel()
+        daemonWatchdogJob = null
         stopInProgress.set(true)
         // Run teardown on Application-lived ServiceTransitions.scope so Android calling onDestroy()
         // mid-stop (which cancels serviceScope) cannot abort RootDaemonController.stop() and leak
@@ -535,8 +545,34 @@ class RootTunService : Service() {
         }
     }
 
+    private fun startDaemonWatchdog(sessionId: Long) {
+        daemonWatchdogJob?.cancel()
+        daemonWatchdogJob = serviceScope.launch {
+            while (isActive && status.value == Status.Started && !stoppedIntentionally && serviceSessionSeq.get() == sessionId) {
+                delay(DAEMON_WATCHDOG_INTERVAL_MS)
+                if (!isActive || status.value != Status.Started || stoppedIntentionally || serviceSessionSeq.get() != sessionId) break
+                if (pendingReloads.get() > 0) continue
+                if (RootDaemonController.isCommandSocketReady()) continue
+                delay(DAEMON_WATCHDOG_RETRY_DELAY_MS)
+                if (!isActive || status.value != Status.Started || stoppedIntentionally || serviceSessionSeq.get() != sessionId) break
+                if (pendingReloads.get() > 0 || RootDaemonController.isCommandSocketReady()) continue
+                lifecycleMutex.withLock {
+                    if (status.value != Status.Started || stoppedIntentionally || serviceSessionSeq.get() != sessionId) return@withLock
+                    if (pendingReloads.get() > 0 || RootDaemonController.isCommandSocketReady()) return@withLock
+                    if (!RootDaemonController.probeRunning()) {
+                        Log.w(TAG, "Root TUN daemon died unexpectedly; tearing down service and residual rules")
+                        stopAndAlert(Alert.StartService, "Root TUN daemon exited unexpectedly", sessionId)
+                    }
+                }
+                break
+            }
+        }
+    }
+
     private suspend fun stopAndAlert(type: Alert, message: String? = null, sessionId: Long) {
         stoppedIntentionally = true
+        daemonWatchdogJob?.cancel()
+        daemonWatchdogJob = null
         val safeMessage = message?.let { DiagnosticRedaction.redact(it) }
         val shouldBroadcast = failureDeduplicator.shouldDeliver(sessionId, safeMessage)
         withContext(NonCancellable) {

@@ -557,7 +557,7 @@ object RootDaemonController {
         return null
     }
 
-    private fun isCommandSocketReady(): Boolean {
+    internal fun isCommandSocketReady(): Boolean {
         val sock = commandSockFile()
         if (!sock.exists()) return false
         val client = LocalSocket()
@@ -830,6 +830,8 @@ object RootDaemonController {
                             stopInternal(fallbackPid = trackedPid)
                             error("Failed to record narabox-root process start time\n$tail")
                         }
+                        // Remove plaintext fallback config file if mkfifo was unavailable.
+                        configFile().delete()
                         applyCommandSocketPath(true)
                         return@withLock Result.success(Unit)
                     }

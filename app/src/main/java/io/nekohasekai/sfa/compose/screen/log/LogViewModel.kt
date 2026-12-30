@@ -89,7 +89,7 @@ class LogViewModel :
     }
 
     override fun setDefaultLogLevel(level: Int) {
-        val logLevel = LogLevel.entries.find { it.priority == level } ?: error("Unknown log level: $level")
+        val logLevel = LogLevel.entries.find { it.priority == level } ?: LogLevel.Default
         viewModelScope.launch(Dispatchers.Main) {
             _uiState.update { it.copy(defaultLogLevel = logLevel) }
             updateDisplayedLogs()

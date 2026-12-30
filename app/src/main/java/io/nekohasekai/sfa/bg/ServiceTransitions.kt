@@ -29,7 +29,7 @@ import kotlin.coroutines.resumeWithException
  * iptables routes, and command sockets are fully cleaned up before a new service starts.
  */
 object ServiceTransitions {
-    internal const val STOP_EVERYTHING_TIMEOUT_MS = 40_000L
+    internal const val STOP_EVERYTHING_TIMEOUT_MS = 50_000L
     private val transitionMutex = Mutex()
     private val probeThreadSeq = AtomicInteger(0)
     private val probeExecutor = ThreadPoolExecutor(
