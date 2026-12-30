@@ -300,9 +300,16 @@ class HTTPClient : Closeable {
                     }
                 }
             }
-            val activeProfilePath = Settings.selectedProfile
-                .takeIf { it != -1L }
-                ?.let { id -> runCatching { ProfileManager.getBlocking(id) }.getOrNull()?.typed?.path }
+            val serviceActive = RootTunService.isActiveOrStarting() || BoxService.isActiveOrStarting()
+            val activeProfilePath = if (serviceActive && (effectiveMode == ServiceMode.ROOT_TUN || effectiveMode == ServiceMode.NORMAL)) {
+                // Trust live runtime endpoints (and runtime-root.json) for active ROOT_TUN/NORMAL
+                // services rather than raw on-disk profiles that may be unedited/unreloaded.
+                null
+            } else {
+                Settings.selectedProfile
+                    .takeIf { it != -1L }
+                    ?.let { id -> runCatching { ProfileManager.getBlocking(id) }.getOrNull()?.typed?.path }
+            }
             val candidateFiles = selectProxyCandidateFiles(
                 serviceMode = effectiveMode,
                 filesDir = Application.application.filesDir,
@@ -356,9 +363,16 @@ class HTTPClient : Closeable {
                     }
                 }
             }
-            val activeProfilePath = Settings.selectedProfile
-                .takeIf { it != -1L }
-                ?.let { id -> runCatching { ProfileManager.getBlocking(id) }.getOrNull()?.typed?.path }
+            val serviceActive = RootTunService.isActiveOrStarting() || BoxService.isActiveOrStarting()
+            val activeProfilePath = if (serviceActive && (effectiveMode == ServiceMode.ROOT_TUN || effectiveMode == ServiceMode.NORMAL)) {
+                // Trust live runtime endpoints (and runtime-root.json) for active ROOT_TUN/NORMAL
+                // services rather than raw on-disk profiles that may be unedited/unreloaded.
+                null
+            } else {
+                Settings.selectedProfile
+                    .takeIf { it != -1L }
+                    ?.let { id -> runCatching { ProfileManager.getBlocking(id) }.getOrNull()?.typed?.path }
+            }
             val candidateFiles = selectProxyCandidateFiles(
                 serviceMode = effectiveMode,
                 filesDir = Application.application.filesDir,

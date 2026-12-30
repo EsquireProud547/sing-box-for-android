@@ -368,7 +368,9 @@ class VPNService :
                 val tunPrefixes = inet4Address + inet6Address
                 for (dnsServer in options.dnsServerAddress) {
                     val isV6 = dnsServer.contains(':')
-                    if (((isV6 && addedInet6) || (!isV6 && addedInet4)) && isAddressWithinPrefixes(dnsServer, tunPrefixes)) {
+                    val withinTunPrefix = isAddressWithinPrefixes(dnsServer, tunPrefixes) ||
+                        (usedFallbackInet4 && !isV6 && RuntimeTunInjector.cidrsOverlap("172.19.0.1/30", dnsServer))
+                    if (((isV6 && addedInet6) || (!isV6 && addedInet4)) && withinTunPrefix) {
                         builder.tryAddRouteString(dnsServer, if (isV6) 128 else 32)
                     }
                 }
@@ -388,12 +390,18 @@ class VPNService :
                 )
             }
             var addedAllowed = 0
+            var addedNonSelfAllowed = 0
+            val selfPackage = packageName
+            val hasNonSelfAllowed = packagePlan.allowed.any { it != selfPackage }
             for (nextPackage in packagePlan.allowed) {
                 if (builder.tryAddApplication(nextPackage, allow = true)) {
                     addedAllowed++
+                    if (nextPackage != selfPackage) {
+                        addedNonSelfAllowed++
+                    }
                 }
             }
-            if (packagePlan.allowed.isNotEmpty() && addedAllowed == 0) {
+            if (packagePlan.allowed.isNotEmpty() && (addedAllowed == 0 || (hasNonSelfAllowed && addedNonSelfAllowed == 0))) {
                 error("None of the configured include_package apps are installed")
             }
             for (nextPackage in packagePlan.disallowed) {

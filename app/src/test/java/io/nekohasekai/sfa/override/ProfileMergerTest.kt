@@ -1214,4 +1214,71 @@ class ProfileMergerTest {
             outbounds["[Sub] sub-node"]!!.jsonObject["detour"],
         )
     }
+
+    @Test
+    fun `merge remaps endpoints tls and certificate_provider detours and avoids circular detour fallback on dropped group`() {
+        val base = """
+            {
+              "endpoints": [
+                {
+                  "type": "masque",
+                  "tag": "m-ep",
+                  "tls": { "acme": { "http_client": { "detour": "relay" } } }
+                },
+                {
+                  "type": "ikev2",
+                  "tag": "i-ep",
+                  "certificate_provider": { "http_client": { "detour": "relay" } }
+                }
+              ],
+              "outbounds": [
+                { "type": "selector", "tag": "Proxy", "outbounds": ["relay"] },
+                { "type": "socks", "tag": "relay", "server": "1.1.1.1", "server_port": 1080 },
+                { "type": "direct", "tag": "direct" }
+              ]
+            }
+        """.trimIndent()
+        val sub = """
+            {
+              "outbounds": [
+                { "type": "socks", "tag": "sub-node", "server": "2.2.2.2", "server_port": 1080 }
+              ]
+            }
+        """.trimIndent()
+        val merged = YamlJsonCodec.parseConfigToJsonObject(
+            ProfileMerger.merge(listOf("Base" to base, "Sub" to sub), addPrefix = true, deduplicate = false),
+        )
+        val endpoints = merged["endpoints"]!!.jsonArray.associateBy { it.jsonObject["tag"]!!.jsonPrimitive.content }
+        assertEquals(
+            "[Base] relay",
+            endpoints["m-ep"]!!.jsonObject["tls"]!!.jsonObject["acme"]!!.jsonObject["http_client"]!!.jsonObject["detour"]!!.jsonPrimitive.content,
+        )
+        assertEquals(
+            "[Base] relay",
+            endpoints["i-ep"]!!.jsonObject["certificate_provider"]!!.jsonObject["http_client"]!!.jsonObject["detour"]!!.jsonPrimitive.content,
+        )
+
+        // When a group is dropped while only another group + block remain, outbound detour must
+        // be removed rather than remapped back onto the surviving group (which would form a cycle).
+        val dropBase = """
+            {
+              "endpoints": [{ "type": "wireguard", "tag": "wg-ep" }],
+              "outbounds": [
+                { "type": "selector", "tag": "EmptyGroup", "outbounds": ["ghost"] },
+                { "type": "selector", "tag": "SurvivingGroup", "outbounds": ["wg-ep"] },
+                { "type": "block", "tag": "block", "detour": "EmptyGroup" }
+              ]
+            }
+        """.trimIndent()
+        val dropSub = """{ "outbounds": [] }"""
+        val dropMerged = YamlJsonCodec.parseConfigToJsonObject(
+            ProfileMerger.merge(listOf("Base" to dropBase, "Sub" to dropSub), addPrefix = false, deduplicate = false),
+        )
+        val dropOutbounds = dropMerged["outbounds"]!!.jsonArray.associateBy { it.jsonObject["tag"]!!.jsonPrimitive.content }
+        assertNull("EmptyGroup must be dropped", dropOutbounds["EmptyGroup"])
+        assertNull(
+            "outbound detour must not be remapped onto a surviving selector group",
+            dropOutbounds["block"]!!.jsonObject["detour"],
+        )
+    }
 }

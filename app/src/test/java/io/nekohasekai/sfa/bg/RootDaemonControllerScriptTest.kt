@@ -870,4 +870,24 @@ class RootDaemonControllerScriptTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun `buildStopAndWaitScript reports STILL_ALIVE if process survives SIGKILL and clean_singtun uses per-line restore fallback`() {
+        val stopScript = RootDaemonController.buildStopAndWaitScript(pid = 4242, expectedTicks = 9999L)
+        assertTrue(
+            "stop script must report STILL_ALIVE when target survives SIGKILL",
+            stopScript.contains("if is_target_alive; then") && stopScript.contains("echo STILL_ALIVE"),
+        )
+        val cleanupScript = RootDaemonController.buildResidualCleanupScript(
+            rulesFilePath = "/tmp/rules",
+            legacyRulesFilePath = "/tmp/legacy",
+            legacyPrioFilePath = "/tmp/prio",
+            includeSharedSingTun = true,
+        )
+        assertTrue(
+            "clean_singtun_iptables fallback should retry per-line restore_apply before set -- split",
+            cleanupScript.contains("if ! restore_apply \"\${'$'}restore_bin\" \"\${'$'}tbl\" \"\${'$'}line\"; then") ||
+                cleanupScript.contains("if ! restore_apply \"\$restore_bin\" \"\$tbl\" \"\$line\"; then"),
+        )
+    }
 }

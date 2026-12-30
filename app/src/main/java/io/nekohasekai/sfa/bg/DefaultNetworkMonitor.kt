@@ -5,14 +5,25 @@ import android.net.NetworkCapabilities
 import android.os.Build
 import io.nekohasekai.libbox.InterfaceUpdateListenerRef
 import io.nekohasekai.sfa.Application
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import java.net.NetworkInterface
 
 object DefaultNetworkMonitor {
+
+    private const val FALLBACK_POLL_INTERVAL_MS = 3_000L
+    private val monitorScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     @Volatile
     var defaultNetwork: Network? = null
     private val lock = Any()
     private val deliveryLock = Any()
+    private var fallbackPollJob: Job? = null
 
     @Volatile
     private var listener: CloseableLease<InterfaceUpdateListenerRef>? = null
@@ -70,10 +81,45 @@ object DefaultNetworkMonitor {
             underlyingNetworkObserver?.invoke(physical)
             checkDefaultInterfaceUpdate(physical)
         }
+        if (DefaultNetworkListener.isFallback && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            startFallbackPolling()
+        } else {
+            stopFallbackPolling()
+        }
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
             defaultNetwork = DefaultNetworkListener.get().takeUnless(::isVPN)
             underlyingNetworkObserver?.invoke(defaultNetwork)
         }
+    }
+
+    private fun startFallbackPolling() {
+        val previous: Job?
+        val job = monitorScope.launch {
+            while (isActive) {
+                delay(FALLBACK_POLL_INTERVAL_MS)
+                val physical = runCatching {
+                    Application.connectivity.activeNetwork?.takeUnless(::isVPN)
+                }.getOrNull()
+                val changed = defaultNetwork != physical
+                defaultNetwork = physical
+                if (changed) {
+                    underlyingNetworkObserver?.invoke(physical)
+                }
+                checkDefaultInterfaceUpdate(physical)
+            }
+        }
+        synchronized(lock) {
+            previous = fallbackPollJob
+            fallbackPollJob = job
+        }
+        previous?.cancel()
+    }
+
+    private fun stopFallbackPolling() {
+        val job = synchronized(lock) {
+            fallbackPollJob.also { fallbackPollJob = null }
+        }
+        job?.cancel()
     }
 
     private fun isVPN(network: Network): Boolean {
@@ -86,6 +132,7 @@ object DefaultNetworkMonitor {
     }
 
     suspend fun stop() {
+        stopFallbackPolling()
         DefaultNetworkListener.stop(this)
         synchronized(lock) {
             defaultNetwork = null

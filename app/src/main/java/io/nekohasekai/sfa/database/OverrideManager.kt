@@ -48,6 +48,8 @@ object OverrideManager {
 
     suspend fun listEnabledForProfile(profileId: Long): List<OverrideItem> = dao().listEnabledForProfile(profileId)
 
+    fun listEnabledForProfileBlocking(profileId: Long): List<OverrideItem> = dao().listEnabledForProfile(profileId)
+
     suspend fun create(item: OverrideItem, content: String): OverrideItem {
         val created = mutationMutex.withLock {
             item.userOrder = nextOrder()
@@ -116,6 +118,47 @@ object OverrideManager {
             onOverridesChanged()
         }
         return res
+    }
+
+    /**
+     * Atomically verifies [itemId] still exists and matches [validator] under [mutationMutex],
+     * writes [content] if changed, and updates only `path`/`lastUpdated` on the fresh DB row so
+     * concurrent user edits (`enabled`, `name`, `scopeProfileId`, `scriptOptionsJson`, `userOrder`)
+     * or deletes are never clobbered.
+     */
+    suspend fun commitRemoteUpdate(
+        itemId: Long,
+        content: String,
+        lastUpdated: Long,
+        validator: (OverrideItem) -> Boolean,
+    ): Pair<OverrideItem, Boolean>? {
+        val result = mutationMutex.withLock {
+            val fresh = dao().get(itemId) ?: return@withLock null
+            if (!validator(fresh)) return@withLock null
+            val desiredFile = fileFor(fresh.id, fresh.type)
+            val prevContent = if (fresh.path.isNotBlank()) {
+                runCatching { File(fresh.path).readText() }.getOrNull()
+            } else {
+                null
+            }
+            val contentChanged = prevContent == null || prevContent != content
+            var updatedPath = fresh.path
+            if (contentChanged) {
+                desiredFile.writeTextAtomically(content)
+                if (fresh.path.isNotBlank() && fresh.path != desiredFile.absolutePath) {
+                    runCatching { File(fresh.path).delete() }
+                }
+                updatedPath = desiredFile.absolutePath
+            }
+            val updated = fresh.copy(path = updatedPath, lastUpdated = lastUpdated)
+            val rows = dao().update(updated)
+            if (rows <= 0) return@withLock null
+            updated to contentChanged
+        }
+        if (result != null) {
+            onOverridesChanged()
+        }
+        return result
     }
 
     suspend fun move(itemId: Long, delta: Int): Boolean {

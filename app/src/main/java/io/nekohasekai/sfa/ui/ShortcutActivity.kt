@@ -11,8 +11,13 @@ import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.core.graphics.drawable.IconCompat
 import io.nekohasekai.sfa.R
 import io.nekohasekai.sfa.bg.BoxService
+import io.nekohasekai.sfa.bg.RootDaemonController
 import io.nekohasekai.sfa.bg.ServiceConnection
+import io.nekohasekai.sfa.bg.ServiceTransitions
+import io.nekohasekai.sfa.constant.ServiceMode
 import io.nekohasekai.sfa.constant.Status
+import io.nekohasekai.sfa.database.Settings
+import kotlinx.coroutines.launch
 
 class ShortcutActivity :
     Activity(),
@@ -22,6 +27,7 @@ class ShortcutActivity :
     }
 
     private val connection = ServiceConnection(this, this, false)
+    private var handled = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -71,16 +77,36 @@ class ShortcutActivity :
     }
 
     override fun onServiceStatusChanged(status: Status) {
+        if (handled) return
+        handled = true
         when (status) {
             Status.Started -> {
                 BoxService.stop()
                 finish()
             }
             Status.Stopped -> {
-                BoxService.start().invokeOnCompletion {
-                    runOnUiThread {
-                        if (!isFinishing && !isDestroyed) {
-                            finish()
+                if (Settings.serviceMode == ServiceMode.ROOT_TUN) {
+                    ServiceTransitions.scope.launch {
+                        try {
+                            if (RootDaemonController.probeRunning()) {
+                                BoxService.stop()
+                            } else {
+                                BoxService.start().join()
+                            }
+                        } finally {
+                            runOnUiThread {
+                                if (!isFinishing && !isDestroyed) {
+                                    finish()
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    BoxService.start().invokeOnCompletion {
+                        runOnUiThread {
+                            if (!isFinishing && !isDestroyed) {
+                                finish()
+                            }
                         }
                     }
                 }

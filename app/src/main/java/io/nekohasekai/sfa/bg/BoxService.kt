@@ -113,6 +113,8 @@ class BoxService(private val service: Service, private val platformInterface: Pl
 
         fun isStarted(): Boolean = activeServiceStatus.value == Status.Started
 
+        fun isStopping(): Boolean = activeServiceStatus.value == Status.Stopping
+
         /** Waits until any active BoxService (VPN/NORMAL) finishes stopping and reaches Stopped. */
         suspend fun awaitStopped(timeoutMs: Long = 10_000L) {
             if (activeServiceStatus.value == Status.Stopped) return
@@ -670,7 +672,9 @@ class BoxService(private val service: Service, private val platformInterface: Pl
                 .mapNotNull { VpnPackagePolicy.normalize(it, currentUserId) }
                 .distinct()
             if (Settings.getEffectivePerAppProxyMode() == Settings.PER_APP_PROXY_INCLUDE) {
-                includePackage = (appList + Application.application.packageName).toList()
+                if (appList.isNotEmpty()) {
+                    includePackage = (appList + Application.application.packageName).distinct()
+                }
             } else {
                 excludePackage = (appList - Application.application.packageName).toList()
             }
@@ -733,7 +737,9 @@ class BoxService(private val service: Service, private val platformInterface: Pl
                     runCatching { DefaultNetworkMonitor.clearDnsChangedObserver(dnsChangedObserver) }
                     runCatching { closeFileDescriptor() }
                     runCatching { clearActiveHttpProxy() }
-                    runCatching { DefaultNetworkMonitor.stop() }
+                    if (activeBoxOwner.get() === this@BoxService) {
+                        runCatching { DefaultNetworkMonitor.stop() }
+                    }
                     runCatching { closeCommandServer() }
                     runCatching { discardPowerReportDraft() }
                     runCatching { PowerReportManager.refresh() }
@@ -822,7 +828,9 @@ class BoxService(private val service: Service, private val platformInterface: Pl
                 Settings.dataStore.flush()
                 closeFileDescriptor()
                 clearActiveHttpProxy()
-                DefaultNetworkMonitor.stop()
+                if (activeBoxOwner.get() === this@BoxService) {
+                    DefaultNetworkMonitor.stop()
+                }
                 closeCommandServer()
             }
             withContext(Dispatchers.Main) {
@@ -925,16 +933,27 @@ class BoxService(private val service: Service, private val platformInterface: Pl
             dnsResetJob = null
         }
         DefaultNetworkMonitor.clearDnsChangedObserver(dnsChangedObserver)
+        val pendingStart = startJob
+        startJob = null
         idleModeScope.cancel()
         serviceScope.cancel()
         if (!stopInProgress.get()) {
             notification.close()
             closeFileDescriptor()
             clearActiveHttpProxy()
-            val hasServer = synchronized(commandServerLock) { commandServer != null }
-            if (hasServer || status.value != Status.Stopped) {
+            val inFlightServer = synchronized(commandServerLock) { commandServer }
+            if (pendingStart?.isActive == true && inFlightServer != null) {
+                Thread(
+                    { runCatching { inFlightServer.closeService() } },
+                    "narabox-interrupt-start",
+                ).apply { isDaemon = true }.start()
+            }
+            if (inFlightServer != null || status.value != Status.Stopped) {
                 val destroyOwner = this
-                activeServiceStatus.value = Status.Stopping
+                val isCurrentOwner = activeBoxOwner.get() === destroyOwner || activeBoxOwner.get() == null
+                if (isCurrentOwner) {
+                    activeServiceStatus.value = Status.Stopping
+                }
                 ServiceTransitions.scope.launch {
                     try {
                         lifecycleMutex.withLock {

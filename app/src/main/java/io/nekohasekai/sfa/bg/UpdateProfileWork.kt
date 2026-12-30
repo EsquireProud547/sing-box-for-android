@@ -101,7 +101,6 @@ class UpdateProfileWork {
                     .filter { it.remoteUrl.isNotBlank() && it.autoUpdate }
             if (remoteProfiles.isEmpty() && remoteOverrides.isEmpty()) return Result.success()
             var success = true
-            val selectedProfile = Settings.selectedProfile
             for (profile in remoteProfiles) {
                 val lastSeconds =
                     (System.currentTimeMillis() - profile.typed.lastUpdated.time) / 1000L
@@ -113,7 +112,7 @@ class UpdateProfileWork {
                         profile = profile,
                         requireAutoUpdate = true,
                     )
-                    if (outcome.contentChanged && profile.id == selectedProfile) {
+                    if (outcome.contentChanged && profile.id == Settings.selectedProfile) {
                         needsReload = true
                     }
                 } catch (e: CancellationException) {
@@ -137,27 +136,26 @@ class UpdateProfileWork {
                         allowProxyFallback = !item.updateViaProxy && allowProxyFallback,
                     )
                     validateRemoteOverrideBody(body = body, type = item.type)
-                    val latest = OverrideManager.get(item.id) ?: continue
-                    if (
-                        !latest.autoUpdate ||
-                        latest.remoteUrl != item.remoteUrl ||
-                        latest.type != item.type
-                    ) {
-                        continue
-                    }
-                    val prevContent = OverrideManager.readContent(latest)
-                    val contentChanged = prevContent != body
-                    val updated = latest.copy(lastUpdated = System.currentTimeMillis())
+                    val committed = OverrideManager.commitRemoteUpdate(
+                        itemId = item.id,
+                        content = body,
+                        lastUpdated = System.currentTimeMillis(),
+                        validator = { latest ->
+                            latest.autoUpdate &&
+                                latest.remoteUrl == item.remoteUrl &&
+                                latest.type == item.type &&
+                                latest.updateViaProxy == item.updateViaProxy
+                        },
+                    ) ?: continue
+                    val (updated, contentChanged) = committed
                     if (contentChanged) {
-                        OverrideManager.update(updated, body)
-                        val appliesToSelected = latest.enabled &&
+                        val currentSelectedProfile = Settings.selectedProfile
+                        val appliesToSelected = updated.enabled &&
                             !Settings.disableAllOverrides &&
-                            (latest.scopeProfileId == OverrideItem.SCOPE_GLOBAL || latest.scopeProfileId == selectedProfile)
+                            (updated.scopeProfileId == OverrideItem.SCOPE_GLOBAL || updated.scopeProfileId == currentSelectedProfile)
                         if (appliesToSelected) {
                             needsReload = true
                         }
-                    } else {
-                        OverrideManager.update(updated)
                     }
                 } catch (e: CancellationException) {
                     throw e

@@ -99,10 +99,12 @@ object DefaultNetworkListener {
                         }
 
                     is NetworkMessage.Put -> {
-                        network = message.network
-                        pendingRequests.forEach { it.response.complete(message.network) }
-                        pendingRequests.clear()
-                        listeners.values.forEach { it(network) }
+                        if (listeners.isNotEmpty() || pendingRequests.isNotEmpty()) {
+                            network = message.network
+                            pendingRequests.forEach { it.response.complete(message.network) }
+                            pendingRequests.clear()
+                            listeners.values.forEach { it(network) }
+                        }
                     }
 
                     is NetworkMessage.Update ->
@@ -173,7 +175,11 @@ object DefaultNetworkListener {
         }
     }
 
+    @Volatile
     private var fallback = false
+
+    val isFallback: Boolean
+        get() = fallback
     private val request =
         NetworkRequest.Builder().apply {
             addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)

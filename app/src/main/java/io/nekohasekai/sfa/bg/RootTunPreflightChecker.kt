@@ -133,22 +133,73 @@ object RootTunPreflightChecker {
                 if [ -z "${'$'}IPT6R" ]; then IPT6R=$(command -v ip6tables-restore 2>/dev/null || true); fi
                 echo "IPT6R_BIN=${'$'}{IPT6R:-missing}"
 
-                if [ -n "${'$'}IPT" ]; then
-                    if "${'$'}IPT" -w 2 -t filter -S OUTPUT >/dev/null 2>&1; then
-                        echo "IPT_WAIT=w2"
-                    elif "${'$'}IPT" -w -t filter -S OUTPUT >/dev/null 2>&1; then
-                        echo "IPT_WAIT=w"
-                    elif "${'$'}IPT" -t filter -S OUTPUT >/dev/null 2>&1; then
-                        echo "IPT_WAIT=none"
-                    else
-                        echo "IPT_WAIT=fail"
+                ipt_exec() {
+                    bin="${'$'}1"; shift
+                    out=${'$'}("${'$'}bin" -w 2 "${'$'}@" 2>&1)
+                    rc=${'$'}?
+                    if [ "${'$'}rc" -eq 0 ] || [ "${'$'}rc" -eq 4 ]; then
+                        return "${'$'}rc"
                     fi
-                    if "${'$'}IPT" -w 2 -t nat -S OUTPUT >/dev/null 2>&1 || "${'$'}IPT" -w -t nat -S OUTPUT >/dev/null 2>&1 || "${'$'}IPT" -t nat -S OUTPUT >/dev/null 2>&1; then
+                    case "${'$'}out" in
+                        *"Bad argument"*|*"unknown option"*|*"Can't open 2"*|*"unrecognized option"*|*"invalid option"*|*"requires an argument"*)
+                            out=${'$'}("${'$'}bin" -w "${'$'}@" 2>&1)
+                            rc=${'$'}?
+                            if [ "${'$'}rc" -eq 0 ] || [ "${'$'}rc" -eq 4 ]; then
+                                return "${'$'}rc"
+                            fi
+                            case "${'$'}out" in
+                                *"unknown option"*|*"unrecognized option"*|*"invalid option"*|*"Bad argument"*)
+                                    "${'$'}bin" "${'$'}@" >/dev/null 2>&1
+                                    return ${'$'}?
+                                    ;;
+                            esac
+                            ;;
+                    esac
+                    return "${'$'}rc"
+                }
+
+                if [ -n "${'$'}IPT" ]; then
+                    wait_out=${'$'}("${'$'}IPT" -w 2 -t filter -S OUTPUT 2>&1)
+                    wait_rc=${'$'}?
+                    if [ "${'$'}wait_rc" -eq 0 ]; then
+                        echo "IPT_WAIT=w2"
+                    elif [ "${'$'}wait_rc" -eq 4 ]; then
+                        echo "IPT_WAIT=fail"
+                    else
+                        case "${'$'}wait_out" in
+                            *"Bad argument"*|*"unknown option"*|*"Can't open 2"*|*"unrecognized option"*|*"invalid option"*|*"requires an argument"*)
+                                wait_out2=${'$'}("${'$'}IPT" -w -t filter -S OUTPUT 2>&1)
+                                wait_rc2=${'$'}?
+                                if [ "${'$'}wait_rc2" -eq 0 ]; then
+                                    echo "IPT_WAIT=w"
+                                elif [ "${'$'}wait_rc2" -eq 4 ]; then
+                                    echo "IPT_WAIT=fail"
+                                else
+                                    case "${'$'}wait_out2" in
+                                        *"unknown option"*|*"unrecognized option"*|*"invalid option"*|*"Bad argument"*)
+                                            if "${'$'}IPT" -t filter -S OUTPUT >/dev/null 2>&1; then
+                                                echo "IPT_WAIT=none"
+                                            else
+                                                echo "IPT_WAIT=fail"
+                                            fi
+                                            ;;
+                                        *)
+                                            echo "IPT_WAIT=fail"
+                                            ;;
+                                    esac
+                                fi
+                                ;;
+                            *)
+                                echo "IPT_WAIT=fail"
+                                ;;
+                        esac
+                    fi
+                    if ipt_exec "${'$'}IPT" -t nat -S OUTPUT; then
                         echo "IPT_NAT=ok"
                     else
                         echo "IPT_NAT=fail"
                     fi
-                    if "${'$'}IPT" -w 2 -t mangle -S OUTPUT >/dev/null 2>&1 || "${'$'}IPT" -w -t mangle -S OUTPUT >/dev/null 2>&1 || "${'$'}IPT" -t mangle -S OUTPUT >/dev/null 2>&1; then
+                    if ipt_exec "${'$'}IPT" -t mangle -S OUTPUT; then
                         echo "IPT_MANGLE=ok"
                     else
                         echo "IPT_MANGLE=fail"
@@ -160,12 +211,12 @@ object RootTunPreflightChecker {
                 fi
 
                 if [ -n "${'$'}IPT6" ]; then
-                    if "${'$'}IPT6" -w 2 -t filter -S OUTPUT >/dev/null 2>&1 || "${'$'}IPT6" -w -t filter -S OUTPUT >/dev/null 2>&1 || "${'$'}IPT6" -t filter -S OUTPUT >/dev/null 2>&1; then
+                    if ipt_exec "${'$'}IPT6" -t filter -S OUTPUT; then
                         echo "IPT6_FILTER=ok"
                     else
                         echo "IPT6_FILTER=fail"
                     fi
-                    if "${'$'}IPT6" -w 2 -t mangle -S POSTROUTING >/dev/null 2>&1 || "${'$'}IPT6" -w -t mangle -S POSTROUTING >/dev/null 2>&1 || "${'$'}IPT6" -t mangle -S POSTROUTING >/dev/null 2>&1; then
+                    if ipt_exec "${'$'}IPT6" -t mangle -S POSTROUTING; then
                         echo "IPT6_MANGLE=ok"
                     else
                         echo "IPT6_MANGLE=fail"
@@ -213,7 +264,7 @@ object RootTunPreflightChecker {
                 if [ -n "${'$'}IPT" ]; then
                     for tbl in nat mangle; do
                         for ch in narabox-dns-out narabox-dns-mark; do
-                            if "${'$'}IPT" -w 2 -t "${'$'}tbl" -S "${'$'}ch" >/dev/null 2>&1 || "${'$'}IPT" -w -t "${'$'}tbl" -S "${'$'}ch" >/dev/null 2>&1 || "${'$'}IPT" -t "${'$'}tbl" -S "${'$'}ch" >/dev/null 2>&1; then
+                            if ipt_exec "${'$'}IPT" -t "${'$'}tbl" -S "${'$'}ch"; then
                                 CHAINS=${'$'}((CHAINS + 1))
                             fi
                         done
@@ -223,7 +274,7 @@ object RootTunPreflightChecker {
                     for pair in nat:narabox-dns-out mangle:narabox-dns-mark mangle:narabox-dns-v6guard filter:narabox-dns-v6blk filter:narabox-v6-blk; do
                         tbl=${'$'}{pair%%:*}
                         ch=${'$'}{pair#*:}
-                        if "${'$'}IPT6" -w 2 -t "${'$'}tbl" -S "${'$'}ch" >/dev/null 2>&1 || "${'$'}IPT6" -w -t "${'$'}tbl" -S "${'$'}ch" >/dev/null 2>&1 || "${'$'}IPT6" -t "${'$'}tbl" -S "${'$'}ch" >/dev/null 2>&1; then
+                        if ipt_exec "${'$'}IPT6" -t "${'$'}tbl" -S "${'$'}ch"; then
                             CHAINS=${'$'}((CHAINS + 1))
                         fi
                     done

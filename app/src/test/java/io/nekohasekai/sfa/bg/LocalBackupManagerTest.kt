@@ -192,4 +192,24 @@ class LocalBackupManagerTest {
         assertEquals(OverrideItem.SCOPE_GLOBAL to false, LocalBackupManager.resolveRestoredOverrideScope(5, true, ids))
         assertEquals(OverrideItem.SCOPE_GLOBAL to false, LocalBackupManager.resolveRestoredOverrideScope(0, true, emptyList()))
     }
+
+    @Test
+    fun `readBundleFromZip rejects manifest referencing missing contentFile and excludes ACTIVE_REMOTE_SERVER_ID`() {
+        assertTrue(
+            "ACTIVE_REMOTE_SERVER_ID must be non-portable",
+            SettingsKey.ACTIVE_REMOTE_SERVER_ID in LocalBackupManager.NON_PORTABLE_SETTING_KEYS,
+        )
+        val missingContentZip = ByteArrayOutputStream().apply {
+            ZipOutputStream(this).use { zos ->
+                zos.putNextEntry(ZipEntry(LocalBackupManager.MANIFEST_ENTRY))
+                zos.write(
+                    """{"version":1,"appVersion":"1.15.0","exportedAtMs":1,"selectedProfileIndex":0,"profiles":[{"name":"P","contentFile":"profiles/0.json"}],"overrides":[],"settings":[]}"""
+                        .toByteArray(StandardCharsets.UTF_8),
+                )
+                zos.closeEntry()
+            }
+        }.toByteArray()
+        val err = runCatching { LocalBackupManager.readBundleFromZip(ByteArrayInputStream(missingContentZip)) }.exceptionOrNull()
+        assertNotNull("Missing profile contentFile entry must be rejected", err)
+    }
 }

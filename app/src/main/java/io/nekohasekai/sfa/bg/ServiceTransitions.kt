@@ -63,6 +63,9 @@ object ServiceTransitions {
     /** Live check for whether either Root TUN or VPN/NORMAL service is currently Started. */
     fun isAnyServiceStarted(): Boolean = RootTunService.isStarted() || BoxService.isStarted()
 
+    /** Live check for whether either Root TUN or VPN/NORMAL service is currently Stopping. */
+    fun isAnyServiceStopping(): Boolean = RootTunService.isStopping() || BoxService.isStopping()
+
     /** Waits only if a service is currently in Status.Stopping so rapid stop->start is not dropped. */
     suspend fun awaitStoppingFinished(timeoutMs: Long = 10_000L) {
         RootTunService.awaitStoppingFinished(timeoutMs)
@@ -154,6 +157,9 @@ object ServiceTransitions {
                         // Must propagate TimeoutCancellationException so withTimeoutOrNull returns
                         // null -> treated as alive (still busy), not stopped.
                         throw e
+                    } catch (_: RejectedExecutionException) {
+                        // Bounded probe pool saturated by hung probes means server is still busy.
+                        true
                     } catch (_: Throwable) {
                         false
                     }

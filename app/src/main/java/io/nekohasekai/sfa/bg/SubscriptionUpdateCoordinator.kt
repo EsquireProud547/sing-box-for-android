@@ -4,7 +4,6 @@ import io.nekohasekai.sfa.database.Profile
 import io.nekohasekai.sfa.database.ProfileManager
 import io.nekohasekai.sfa.database.Settings
 import io.nekohasekai.sfa.database.TypedProfile
-import io.nekohasekai.sfa.ktx.writeTextAtomically
 import io.nekohasekai.sfa.override.RuntimeConfigHelper
 import io.nekohasekai.sfa.utils.DiagnosticRedaction
 import io.nekohasekai.sfa.utils.HTTPClient
@@ -17,7 +16,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import java.io.File
 import java.util.Date
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -161,31 +159,34 @@ object SubscriptionUpdateCoordinator {
             HTTPClient.validateNonHtmlPayload(content)
             validator(profile.id, content)
 
-            val latest = ProfileManager.get(profile.id)
-            val commitCheck = canCommit(latest, expectedIdentity, requireAutoUpdate)
-            if (commitCheck != SubscriptionCommitStatus.UPDATED || latest == null) {
-                return@withLock SubscriptionUpdateOutcome(status = commitCheck)
+            val committed = ProfileManager.commitSubscriptionUpdate(
+                profileId = profile.id,
+                content = content,
+                validator = { fresh ->
+                    canCommit(fresh, expectedIdentity, requireAutoUpdate) == SubscriptionCommitStatus.UPDATED
+                },
+                applyMetadata = { fresh ->
+                    fetchRes.userInfo?.let { info ->
+                        fresh.typed.subscriptionUpload = info.upload
+                        fresh.typed.subscriptionDownload = info.download
+                        fresh.typed.subscriptionTotal = info.total
+                        fresh.typed.subscriptionExpire = info.expire
+                    }
+                    fresh.typed.lastUpdated = Date()
+                },
+            )
+            if (committed == null) {
+                val latest = ProfileManager.get(profile.id)
+                val status = canCommit(latest, expectedIdentity, requireAutoUpdate).let {
+                    if (it == SubscriptionCommitStatus.UPDATED) SubscriptionCommitStatus.DELETED_SKIPPED else it
+                }
+                return@withLock SubscriptionUpdateOutcome(status = status)
             }
-
-            val file = File(latest.typed.path)
-            val previousContent = if (file.exists()) runCatching { file.readText() }.getOrNull() else null
-            val contentChanged = previousContent == null || previousContent != content
-            if (contentChanged) {
-                file.writeTextAtomically(content)
-            }
-
-            fetchRes.userInfo?.let { info ->
-                latest.typed.subscriptionUpload = info.upload
-                latest.typed.subscriptionDownload = info.download
-                latest.typed.subscriptionTotal = info.total
-                latest.typed.subscriptionExpire = info.expire
-            }
-            latest.typed.lastUpdated = Date()
-            ProfileManager.update(latest)
+            val (updatedProfile, contentChanged) = committed
 
             SubscriptionUpdateOutcome(
                 status = if (contentChanged) SubscriptionCommitStatus.UPDATED else SubscriptionCommitStatus.UNCHANGED,
-                profile = latest,
+                profile = updatedProfile,
                 contentChanged = contentChanged,
             )
         }

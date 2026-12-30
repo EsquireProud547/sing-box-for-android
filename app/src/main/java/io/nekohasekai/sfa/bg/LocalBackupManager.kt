@@ -1,6 +1,7 @@
 package io.nekohasekai.sfa.bg
 
 import io.nekohasekai.sfa.BuildConfig
+import io.nekohasekai.sfa.constant.ServiceMode
 import io.nekohasekai.sfa.constant.SettingsKey
 import io.nekohasekai.sfa.database.OverrideItem
 import io.nekohasekai.sfa.database.OverrideManager
@@ -124,6 +125,7 @@ object LocalBackupManager {
         SettingsKey.CACHED_APK_PATH,
         SettingsKey.LAST_SHOWN_UPDATE_VERSION,
         SettingsKey.ROOT_BOOT_SCRIPT_ENABLED,
+        SettingsKey.ACTIVE_REMOTE_SERVER_ID,
     )
 
     private val operationMutex = Mutex()
@@ -232,85 +234,111 @@ object LocalBackupManager {
             Settings.dataStore.initialize()
             val wasRunning = ServiceTransitions.isAnyServiceActive()
             if (mode == BackupRestoreMode.REPLACE && wasRunning) {
-                ServiceTransitions.stopEverything()
-            }
-
-            if (mode == BackupRestoreMode.REPLACE) {
-                val existingOverrides = OverrideManager.list()
-                for (item in existingOverrides) {
-                    OverrideManager.delete(item)
-                }
-                val existingProfiles = ProfileManager.list()
-                if (existingProfiles.isNotEmpty()) {
-                    ProfileManager.delete(existingProfiles)
+                if (!ServiceTransitions.stopEverything()) {
+                    error("Timed out stopping active service before restore")
                 }
             }
 
+            // Capture existing data before writing new entries so any I/O failure during
+            // creation rolls back the new entries without wiping the user's current config.
+            val existingOverrides = if (mode == BackupRestoreMode.REPLACE) OverrideManager.list() else emptyList()
+            val existingProfiles = if (mode == BackupRestoreMode.REPLACE) ProfileManager.list() else emptyList()
+
+            val createdProfiles = ArrayList<Profile>(bundle.profiles.size)
+            val createdOverrides = ArrayList<OverrideItem>(bundle.overrides.size)
             val newProfileIds = ArrayList<Long>(bundle.profiles.size)
-            for (record in bundle.profiles) {
-                val profile = Profile(
-                    name = record.name.ifBlank { "Imported Profile" },
-                    icon = record.icon,
-                    typed = TypedProfile().apply {
-                        type = record.type
-                        remoteURL = record.remoteUrl
-                        lastUpdated = Date(record.lastUpdatedMs.coerceAtLeast(0L))
-                        autoUpdate = record.autoUpdate
-                        autoUpdateInterval = record.autoUpdateInterval.coerceAtLeast(15)
-                        customUserAgent = record.customUserAgent
-                        updateViaProxy = record.updateViaProxy
-                        subscriptionUpload = record.subscriptionUpload
-                        subscriptionDownload = record.subscriptionDownload
-                        subscriptionTotal = record.subscriptionTotal
-                        subscriptionExpire = record.subscriptionExpire
-                    },
-                )
-                val created = ProfileManager.createWithConfig(
-                    profile = profile,
-                    configContent = record.content,
-                    andSelect = false,
-                )
-                newProfileIds.add(created.id)
-            }
-
-            for (record in bundle.overrides) {
-                val normalizedType = when (record.type) {
-                    OverrideItem.TYPE_YAML, OverrideItem.TYPE_JSON, OverrideItem.TYPE_JS -> record.type
-                    else -> OverrideItem.TYPE_JS
+            try {
+                for (record in bundle.profiles) {
+                    val profile = Profile(
+                        name = record.name.ifBlank { "Imported Profile" },
+                        icon = record.icon,
+                        typed = TypedProfile().apply {
+                            type = record.type
+                            remoteURL = record.remoteUrl
+                            lastUpdated = Date(record.lastUpdatedMs.coerceAtLeast(0L))
+                            autoUpdate = record.autoUpdate
+                            autoUpdateInterval = record.autoUpdateInterval.coerceAtLeast(15)
+                            customUserAgent = record.customUserAgent
+                            updateViaProxy = record.updateViaProxy
+                            subscriptionUpload = record.subscriptionUpload
+                            subscriptionDownload = record.subscriptionDownload
+                            subscriptionTotal = record.subscriptionTotal
+                            subscriptionExpire = record.subscriptionExpire
+                        },
+                    )
+                    val created = ProfileManager.createWithConfig(
+                        profile = profile,
+                        configContent = record.content,
+                        andSelect = false,
+                    )
+                    createdProfiles.add(created)
+                    newProfileIds.add(created.id)
                 }
-                val (mappedScopeId, effectiveEnabled) = resolveRestoredOverrideScope(
-                    scopeProfileIndex = record.scopeProfileIndex,
-                    enabled = record.enabled,
-                    newProfileIds = newProfileIds,
-                )
-                val item = OverrideItem(
-                    name = record.name.ifBlank { "Imported Override" },
-                    type = normalizedType,
-                    enabled = effectiveEnabled,
-                    scopeProfileId = mappedScopeId,
-                    remoteUrl = record.remoteUrl,
-                    autoUpdate = record.autoUpdate,
-                    updateViaProxy = record.updateViaProxy,
-                    lastUpdated = record.lastUpdatedMs.coerceAtLeast(0L),
-                    scriptOptionsJson = record.scriptOptionsJson.ifBlank { "{}" },
-                )
-                OverrideManager.create(item, record.content)
+
+                for (record in bundle.overrides) {
+                    val normalizedType = when (record.type) {
+                        OverrideItem.TYPE_YAML, OverrideItem.TYPE_JSON, OverrideItem.TYPE_JS -> record.type
+                        else -> OverrideItem.TYPE_JS
+                    }
+                    val (mappedScopeId, effectiveEnabled) = resolveRestoredOverrideScope(
+                        scopeProfileIndex = record.scopeProfileIndex,
+                        enabled = record.enabled,
+                        newProfileIds = newProfileIds,
+                    )
+                    val item = OverrideItem(
+                        name = record.name.ifBlank { "Imported Override" },
+                        type = normalizedType,
+                        enabled = effectiveEnabled,
+                        scopeProfileId = mappedScopeId,
+                        remoteUrl = record.remoteUrl,
+                        autoUpdate = record.autoUpdate,
+                        updateViaProxy = record.updateViaProxy,
+                        lastUpdated = record.lastUpdatedMs.coerceAtLeast(0L),
+                        scriptOptionsJson = record.scriptOptionsJson.ifBlank { "{}" },
+                    )
+                    createdOverrides.add(OverrideManager.create(item, record.content))
+                }
+
+                if (mode == BackupRestoreMode.REPLACE) {
+                    val entities = bundle.settings.mapNotNull(::backupSettingToEntity)
+                    Settings.dataStore.replacePortable(entities, NON_PORTABLE_SETTING_KEYS)
+                    Settings.selectedProfile = when {
+                        bundle.selectedProfileIndex in newProfileIds.indices -> newProfileIds[bundle.selectedProfileIndex]
+                        newProfileIds.isNotEmpty() -> newProfileIds.first()
+                        else -> -1L
+                    }
+                    Settings.rebuildServiceMode()
+                    // When REPLACE switches away from ROOT_TUN, remove any installed Magisk boot
+                    // script so the next reboot does not force-launch RootTunService and overwrite mode.
+                    if (Settings.runMode != ServiceMode.ROOT_TUN && Settings.rootBootScriptEnabled) {
+                        val removeRes = RootDaemonController.syncBootScript(false)
+                        if (removeRes.isSuccess) {
+                            Settings.rootBootScriptEnabled = false
+                        }
+                    }
+                    Settings.dataStore.flush()
+                } else if (Settings.selectedProfile == -1L && newProfileIds.isNotEmpty()) {
+                    val targetIdx = bundle.selectedProfileIndex.takeIf { it in newProfileIds.indices } ?: 0
+                    Settings.selectedProfile = newProfileIds[targetIdx]
+                    Settings.dataStore.flush()
+                }
+            } catch (e: Throwable) {
+                for (item in createdOverrides.asReversed()) {
+                    runCatching { OverrideManager.delete(item) }
+                }
+                if (createdProfiles.isNotEmpty()) {
+                    runCatching { ProfileManager.delete(createdProfiles) }
+                }
+                throw e
             }
 
             if (mode == BackupRestoreMode.REPLACE) {
-                val entities = bundle.settings.mapNotNull(::backupSettingToEntity)
-                Settings.dataStore.replacePortable(entities, NON_PORTABLE_SETTING_KEYS)
-                Settings.selectedProfile = when {
-                    bundle.selectedProfileIndex in newProfileIds.indices -> newProfileIds[bundle.selectedProfileIndex]
-                    newProfileIds.isNotEmpty() -> newProfileIds.first()
-                    else -> -1L
+                for (item in existingOverrides) {
+                    runCatching { OverrideManager.delete(item) }
                 }
-                Settings.rebuildServiceMode()
-                Settings.dataStore.flush()
-            } else if (Settings.selectedProfile == -1L && newProfileIds.isNotEmpty()) {
-                val targetIdx = bundle.selectedProfileIndex.takeIf { it in newProfileIds.indices } ?: 0
-                Settings.selectedProfile = newProfileIds[targetIdx]
-                Settings.dataStore.flush()
+                if (existingProfiles.isNotEmpty()) {
+                    runCatching { ProfileManager.delete(existingProfiles) }
+                }
             }
 
             try {
@@ -496,7 +524,9 @@ object LocalBackupManager {
         val profiles = ((manifest["profiles"] as? JsonArray) ?: emptyList()).mapNotNull { elem ->
             val obj = elem as? JsonObject ?: return@mapNotNull null
             val contentFile = (obj["contentFile"] as? JsonPrimitive)?.contentOrNull.orEmpty()
-            val content = entries[contentFile]?.let { String(it, StandardCharsets.UTF_8) }.orEmpty()
+            val rawBytes = entries[contentFile]
+                ?: throw IllegalArgumentException("Backup archive missing profile content entry: $contentFile")
+            val content = String(rawBytes, StandardCharsets.UTF_8)
             val typeStr = (obj["type"] as? JsonPrimitive)?.contentOrNull.orEmpty()
             val type = if (typeStr.equals(TypedProfile.Type.Remote.name, ignoreCase = true)) {
                 TypedProfile.Type.Remote
@@ -525,7 +555,9 @@ object LocalBackupManager {
         val overrides = ((manifest["overrides"] as? JsonArray) ?: emptyList()).mapNotNull { elem ->
             val obj = elem as? JsonObject ?: return@mapNotNull null
             val contentFile = (obj["contentFile"] as? JsonPrimitive)?.contentOrNull.orEmpty()
-            val content = entries[contentFile]?.let { String(it, StandardCharsets.UTF_8) }.orEmpty()
+            val rawBytes = entries[contentFile]
+                ?: throw IllegalArgumentException("Backup archive missing override content entry: $contentFile")
+            val content = String(rawBytes, StandardCharsets.UTF_8)
             BackupOverrideRecord(
                 userOrder = (obj["userOrder"] as? JsonPrimitive)?.longOrNull ?: 0L,
                 name = (obj["name"] as? JsonPrimitive)?.contentOrNull.orEmpty(),

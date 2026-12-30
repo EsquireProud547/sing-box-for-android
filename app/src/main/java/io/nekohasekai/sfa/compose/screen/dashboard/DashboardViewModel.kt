@@ -261,12 +261,22 @@ class DashboardViewModel :
         }
         viewModelScope.launch {
             ExitInfoClient.cachedInfo.collect { info ->
-                if (_serviceStatus.value == Status.Started) {
-                    if (info != null) {
+                if (_serviceStatus.value != Status.Started || RemoteControlManager.remoteServer.value != null) {
+                    return@collect
+                }
+                if (info != null) {
+                    val stateSnapshot = currentState
+                    val routeLeaf = stateSnapshot.routeBreadcrumbs.fullPath.lastOrNull().orEmpty()
+                    val clashMode = stateSnapshot.selectedClashMode
+                    val expectedKey = ExitInfoClient.currentRoutingContextKey(routeLeaf, clashMode)
+                    val expectedPrefix = expectedKey.substringBeforeLast('|').substringBeforeLast('|') + "|"
+                    val matches = info.contextKey == expectedKey ||
+                        (routeLeaf.isEmpty() && clashMode.isEmpty() && info.contextKey.startsWith(expectedPrefix))
+                    if (matches) {
                         updateState { copy(exitInfo = info, exitInfoError = null) }
-                    } else {
-                        updateState { copy(exitInfo = null) }
                     }
+                } else {
+                    updateState { copy(exitInfo = null) }
                 }
             }
         }
@@ -976,6 +986,7 @@ class DashboardViewModel :
             val stateSnapshot = currentState
             val routeLeaf = stateSnapshot.routeBreadcrumbs.fullPath.lastOrNull().orEmpty()
             val clashMode = stateSnapshot.selectedClashMode
+            ExitInfoClient.updateActiveRouteContext(routeLeaf, clashMode)
             withContext(Dispatchers.Main) {
                 updateState { copy(exitInfoLoading = true, exitInfoError = null) }
             }

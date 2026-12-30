@@ -2787,4 +2787,170 @@ class RuntimeTunInjectorTest {
         val rules = out["route"]!!.jsonObject["rules"]!!.jsonArray.map { it.jsonObject }
         assertTrue(rules.any { it["action"]?.jsonPrimitive?.content == "hijack-dns" })
     }
+
+    @Test
+    fun `ROOT_TUN auto_redirect strips routing_mark from endpoints tls, certificate_provider, and single-object service mesh_with`() {
+        val cfg = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            {
+              "inbounds": [{ "type": "tun", "tag": "tun-in", "address": ["172.19.0.1/30"], "auto_route": true }],
+              "endpoints": [
+                {
+                  "type": "masque",
+                  "tag": "masque-ep",
+                  "tls": {
+                    "acme": { "http_client": { "routing_mark": 255 } },
+                    "certificate_provider": { "http_client": { "routing_mark": 256 } },
+                    "reality": { "handshake": { "routing_mark": 257 } }
+                  }
+                },
+                {
+                  "type": "ikev2",
+                  "tag": "ikev2-ep",
+                  "certificate_provider": { "http_client": { "routing_mark": 258 } }
+                }
+              ],
+              "services": [
+                {
+                  "type": "derp",
+                  "tag": "derp-svc",
+                  "mesh_with": { "server": "example.com", "routing_mark": 259 }
+                }
+              ],
+              "outbounds": [{ "type": "direct", "tag": "direct" }]
+            }
+            """.trimIndent(),
+        )
+        val out = RuntimeTunInjector.inject(
+            cfg,
+            RuntimeTunParams(
+                runMode = ServiceMode.ROOT_TUN,
+                autoRedirect = true,
+                myUid = 10350,
+            ),
+        )
+        val text = out.toString()
+        assertFalse("all nested routing_mark fields must be stripped under auto_redirect: $text", text.contains("routing_mark"))
+    }
+
+    @Test
+    fun `ensurePrivateIpBypassRule stops before routing rules and does not jump past catch-all to trailing dns rule`() {
+        val cfg = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            {
+              "inbounds": [{ "type": "tun", "tag": "tun-in", "address": ["172.19.0.1/30"], "auto_route": true }],
+              "outbounds": [
+                { "type": "selector", "tag": "proxy", "outbounds": ["direct"] },
+                { "type": "direct", "tag": "direct" }
+              ],
+              "route": {
+                "rules": [
+                  { "action": "sniff" },
+                  { "protocol": "dns", "action": "hijack-dns" },
+                  { "domain_suffix": ["example.com"], "outbound": "proxy" },
+                  { "protocol": "dns", "outbound": "proxy" }
+                ]
+              }
+            }
+            """.trimIndent(),
+        )
+        val out = RuntimeTunInjector.inject(
+            cfg,
+            RuntimeTunParams(
+                runMode = ServiceMode.ROOT_TUN,
+                autoRedirect = true,
+                bypassPrivateNetwork = true,
+                myUid = 10350,
+            ),
+        )
+        val rules = out["route"]!!.jsonObject["rules"]!!.jsonArray.map { it.jsonObject }
+        val privateIdx = rules.indexOfFirst { it["ip_is_private"]?.jsonPrimitive?.booleanOrNull == true }
+        val exampleIdx = rules.indexOfFirst { it["domain_suffix"] != null }
+        assertTrue("ip_is_private must be placed before normal routing rules ($privateIdx < $exampleIdx)", privateIdx in 0 until exampleIdx)
+    }
+
+    @Test
+    fun `VPN bypassPrivateNetwork ignores vpnAutoRedirectActive when tun auto_route is false`() {
+        val cfg = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            {
+              "inbounds": [{ "type": "tun", "tag": "tun-in", "address": ["172.19.0.1/30"], "auto_route": false }],
+              "outbounds": [{ "type": "direct", "tag": "direct" }]
+            }
+            """.trimIndent(),
+        )
+        val out = RuntimeTunInjector.inject(
+            cfg,
+            RuntimeTunParams(
+                runMode = ServiceMode.VPN,
+                autoRedirect = true,
+                vpnAutoRedirectActive = true,
+                bypassPrivateNetwork = true,
+            ),
+        )
+        val tun = out["inbounds"]!!.jsonArray[0].jsonObject
+        val excludes = tun["route_exclude_address"]?.jsonArray?.map { it.jsonPrimitive.content }.orEmpty()
+        assertTrue("192.168.0.0/16 must be added to route_exclude_address when auto_route is false", "192.168.0.0/16" in excludes)
+    }
+
+    @Test
+    fun `ROOT_TUN preserves uint32 UIDs above Int MAX_VALUE and handles slash-31 virtual DNS 853 and explicit dns_address`() {
+        val cfg = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            {
+              "inbounds": [{
+                "type": "tun",
+                "tag": "tun-in",
+                "address": ["172.19.0.0/31"],
+                "auto_route": true,
+                "include_uid": [3000000000]
+              }],
+              "route": { "default_mark": "0x100000000", "rules": [] },
+              "outbounds": [{ "type": "direct", "tag": "direct" }]
+            }
+            """.trimIndent(),
+        )
+        val out = RuntimeTunInjector.inject(
+            cfg,
+            RuntimeTunParams(
+                runMode = ServiceMode.ROOT_TUN,
+                autoRedirect = false,
+                myUid = 10350,
+            ),
+        )
+        val tun = out["inbounds"]!!.jsonArray[0].jsonObject
+        val includeUids = tun["include_uid"]?.jsonArray?.map { it.jsonPrimitive.content }.orEmpty()
+        assertTrue("uint32 UID > Int.MAX_VALUE must be preserved", "3000000000" in includeUids)
+        assertEquals(
+            RuntimeTunInjector.DEFAULT_ROOT_TUN_MARK,
+            out["route"]!!.jsonObject["default_mark"]!!.jsonPrimitive.int,
+        )
+        val rules = out["route"]!!.jsonObject["rules"]!!.jsonArray.map { it.jsonObject }
+        val reject853 = rules.firstOrNull { it["action"]?.jsonPrimitive?.content == "reject" && it["port"]?.jsonPrimitive?.int == 853 }
+        assertNotNull("/31 TUN prefix must inject virtual DNS TCP/853 reject rule", reject853)
+        assertEquals(listOf("172.19.0.1/32"), reject853!!["ip_cidr"]!!.jsonArray.map { it.jsonPrimitive.content })
+
+        // Explicit dns_address inside TUN subnet must NOT trigger virtual TUN TCP/853 reject.
+        val cfgExplicit = YamlJsonCodec.parseConfigToJsonObject(
+            """
+            {
+              "inbounds": [{
+                "type": "tun",
+                "tag": "tun-in",
+                "address": ["10.0.0.1/24"],
+                "dns_address": ["10.0.0.53"],
+                "auto_route": true
+              }],
+              "route": { "rules": [] },
+              "outbounds": [{ "type": "direct", "tag": "direct" }]
+            }
+            """.trimIndent(),
+        )
+        val outExplicit = RuntimeTunInjector.inject(cfgExplicit, RuntimeTunParams(runMode = ServiceMode.VPN))
+        val explicitRules = outExplicit["route"]?.jsonObject?.get("rules")?.jsonArray?.map { it.jsonObject }.orEmpty()
+        assertFalse(
+            "explicit dns_address must not trigger virtual TUN TCP/853 reject",
+            explicitRules.any { it["action"]?.jsonPrimitive?.content == "reject" && it["port"]?.jsonPrimitive?.int == 853 },
+        )
+    }
 }

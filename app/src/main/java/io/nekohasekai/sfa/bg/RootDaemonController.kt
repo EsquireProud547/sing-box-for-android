@@ -3,6 +3,7 @@ package io.nekohasekai.sfa.bg
 import android.net.LocalSocket
 import android.net.LocalSocketAddress
 import android.os.Process
+import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
 import android.util.Log
@@ -35,7 +36,6 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import java.io.File
 import java.io.FileDescriptor
-import java.io.FileOutputStream
 import java.io.IOException
 import java.io.RandomAccessFile
 import java.nio.charset.StandardCharsets
@@ -145,30 +145,83 @@ object RootDaemonController {
         private val done = CountDownLatch(1)
         private val doneDeferred = CompletableDeferred<Unit>()
         private val errorRef = AtomicReference<Throwable?>(null)
-        private val fdRef = AtomicReference<FileDescriptor?>(null)
+        private val fdLock = Any()
+        private var activeFd: FileDescriptor? = null
         private val aborted = AtomicBoolean(false)
         private val cleanedUp = AtomicBoolean(false)
         private val writerThread = Thread(
             {
                 try {
-                    // Open strictly with O_WRONLY (NO O_CREAT / O_TRUNC) so if narabox-root timed
-                    // out and unlinked the FIFO before open() runs, we fail with ENOENT instead of
-                    // creating a plaintext regular config file on disk.
-                    val openedFd = Os.open(fifoFile.absolutePath, OsConstants.O_WRONLY, 0)
-                    fdRef.set(openedFd)
-                    if (aborted.get()) {
-                        closeOwnedFd()
-                        return@Thread
+                    // Open strictly with O_WRONLY | O_NONBLOCK (NO O_CREAT / O_TRUNC) so:
+                    // 1) if narabox-root timed out and unlinked the FIFO, we fail with ENOENT
+                    //    instead of creating a plaintext regular config file on disk;
+                    // 2) ENXIO retries are interruptible without ever stranding a thread inside
+                    //    blocking open(O_WRONLY) on an unlinked FIFO;
+                    // 3) non-blocking Os.write() under fdLock prevents concurrent Os.close(fd)
+                    //    from racing with write() onto a recycled file descriptor.
+                    var openedFd: FileDescriptor? = null
+                    while (!aborted.get()) {
+                        try {
+                            openedFd = Os.open(
+                                fifoFile.absolutePath,
+                                OsConstants.O_WRONLY or OsConstants.O_NONBLOCK,
+                                0,
+                            )
+                            break
+                        } catch (e: ErrnoException) {
+                            if (e.errno == OsConstants.ENXIO) {
+                                try {
+                                    Thread.sleep(10L)
+                                } catch (_: InterruptedException) {
+                                    if (aborted.get()) return@Thread
+                                }
+                                continue
+                            }
+                            throw e
+                        }
                     }
-                    val st = Os.fstat(openedFd)
-                    if (!OsConstants.S_ISFIFO(st.st_mode)) {
-                        closeOwnedFd()
-                        throw IOException("Refusing to write config to non-FIFO path")
+                    val fd = openedFd ?: return@Thread
+                    synchronized(fdLock) {
+                        if (aborted.get()) {
+                            runCatching { Os.close(fd) }
+                            return@Thread
+                        }
+                        val st = Os.fstat(fd)
+                        if (!OsConstants.S_ISFIFO(st.st_mode)) {
+                            runCatching { Os.close(fd) }
+                            throw IOException("Refusing to write config to non-FIFO path")
+                        }
+                        activeFd = fd
                     }
-                    val out = FileOutputStream(openedFd)
-                    if (!aborted.get()) {
-                        out.write(payload)
-                        out.flush()
+                    var offset = 0
+                    while (offset < payload.size && !aborted.get()) {
+                        var retryEagain = false
+                        synchronized(fdLock) {
+                            val currentFd = activeFd
+                            if (aborted.get() || currentFd == null || !currentFd.valid()) {
+                                return@Thread
+                            }
+                            try {
+                                val written = Os.write(currentFd, payload, offset, payload.size - offset)
+                                if (written <= 0) {
+                                    throw IOException("Short write to config FIFO")
+                                }
+                                offset += written
+                            } catch (e: ErrnoException) {
+                                if (e.errno == OsConstants.EAGAIN || e.errno == OsConstants.EINTR) {
+                                    retryEagain = true
+                                } else {
+                                    throw e
+                                }
+                            }
+                        }
+                        if (retryEagain) {
+                            try {
+                                Thread.sleep(5L)
+                            } catch (_: InterruptedException) {
+                                if (aborted.get()) return@Thread
+                            }
+                        }
                     }
                 } catch (t: Throwable) {
                     if (!aborted.get()) {
@@ -184,9 +237,12 @@ object RootDaemonController {
         ).apply { isDaemon = true }
 
         private fun closeOwnedFd() {
-            val fd = fdRef.getAndSet(null) ?: return
-            if (fd.valid()) {
-                runCatching { Os.close(fd) }
+            synchronized(fdLock) {
+                val fd = activeFd ?: return
+                activeFd = null
+                if (fd.valid()) {
+                    runCatching { Os.close(fd) }
+                }
             }
         }
 
@@ -206,13 +262,7 @@ object RootDaemonController {
             if (!cleanedUp.compareAndSet(false, true)) return
             aborted.set(true)
             if (done.count > 0L) {
-                // Close any already-opened FIFO fd (unblocks stalled >64KB writes), and open
-                // O_RDONLY | O_NONBLOCK to pair-unblock a writer blocked inside open(O_WRONLY).
                 closeOwnedFd()
-                runCatching {
-                    val fd = Os.open(fifoFile.absolutePath, OsConstants.O_RDONLY or OsConstants.O_NONBLOCK, 0)
-                    runCatching { Os.close(fd) }
-                }
                 writerThread.interrupt()
                 done.await(500L, TimeUnit.MILLISECONDS)
             }
@@ -1088,7 +1138,11 @@ object RootDaemonController {
                     i=${'$'}((i + 10))
                   fi
                 done
-                echo KILLED
+                if is_target_alive; then
+                  echo STILL_ALIVE
+                else
+                  echo KILLED
+                fi
               else
                 echo EXITED_CLEAN
               fi
@@ -1240,14 +1294,14 @@ object RootDaemonController {
                 pidFile().delete()
                 commandSockFile().delete()
                 commandSockTmpFile().delete()
+                cachedLocalHttpProxy = null
+                cachedLocalSocksProxy = null
+                metaFile().delete()
+                blockIpv6FlagFile().delete()
             } else {
-                Log.w("RootDaemonController", "Root daemon stop was not confirmed; retaining state/pid files for retry")
+                Log.w("RootDaemonController", "Root daemon stop was not confirmed; retaining state/pid/meta files for retry")
             }
             configFile().delete()
-            cachedLocalHttpProxy = null
-            cachedLocalSocksProxy = null
-            metaFile().delete()
-            blockIpv6FlagFile().delete()
             startupFifoFile().delete()
             reloadFifoFile().delete()
             reloadFallbackFile().delete()
@@ -1631,12 +1685,14 @@ EOF
                   if ! restore_apply "${'$'}restore_bin" "${'$'}tbl" "${'$'}del_rules"; then
                     while IFS= read -r line; do
                       [ -z "${'$'}line" ] && continue
-                      set -f
-                      set -- ${'$'}line
-                      set +f
-                      ipt_exec "${'$'}bin" -t "${'$'}tbl" "${'$'}@" >/dev/null
-                      rc=${'$'}?
-                      [ "${'$'}rc" -eq 4 ] && clean_rc=1
+                      if ! restore_apply "${'$'}restore_bin" "${'$'}tbl" "${'$'}line"; then
+                        set -f
+                        set -- ${'$'}line
+                        set +f
+                        ipt_exec "${'$'}bin" -t "${'$'}tbl" "${'$'}@" >/dev/null
+                        rc=${'$'}?
+                        [ "${'$'}rc" -eq 4 ] && clean_rc=1
+                      fi
                     done <<EOF
 ${'$'}del_rules
 EOF

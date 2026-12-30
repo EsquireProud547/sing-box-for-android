@@ -61,6 +61,8 @@ class RootTunService : Service() {
 
         fun isStarted(): Boolean = activeServiceStatus.value == Status.Started
 
+        fun isStopping(): Boolean = activeServiceStatus.value == Status.Stopping
+
         /** Waits until any active RootTunService instance finishes stopping and reaches Stopped. */
         suspend fun awaitStopped(timeoutMs: Long = 10_000L) {
             if (activeServiceStatus.value == Status.Stopped) return
@@ -261,8 +263,10 @@ class RootTunService : Service() {
             receiverRegistered = false
         }
         val expectedGen = activeLaunchGeneration.takeIf { it > 0L }
-            ?: RootDaemonController.currentGeneration()
-        if (startedBySelf && !stoppedIntentionally) {
+        val shouldSpawnDestroyStop = startedBySelf && !stoppedIntentionally && !stopInProgress.get() && expectedGen != null
+        val destroySessionSeq = serviceSessionSeq.get()
+        if (shouldSpawnDestroyStop) {
+            activeServiceStatus.value = Status.Stopping
             // Service is being torn down by the system without stopService(): do not leak
             // the root TUN daemon and its global DNS rules. Run the blocking stop off the main
             // thread (Thread.sleep + libsu cleanup can take seconds; blocking onDestroy risks ANR).
@@ -271,18 +275,24 @@ class RootTunService : Service() {
             // Pass expectedGeneration so a lagging onDestroy thread cannot kill a newly started daemon.
             // The daemon's own App-UID watchdog is a second safety net if this is interrupted.
             Thread({
-                runBlocking(Dispatchers.IO) {
-                    withTimeoutOrNull(ON_DESTROY_STOP_TIMEOUT_MS) {
-                        runCatching { RootDaemonController.stop(expectedGeneration = expectedGen) }
+                try {
+                    runBlocking(Dispatchers.IO) {
+                        withTimeoutOrNull(ON_DESTROY_STOP_TIMEOUT_MS) {
+                            runCatching { RootDaemonController.stop(expectedGeneration = expectedGen) }
+                        }
+                    }
+                } finally {
+                    if (serviceSessionSeq.get() == destroySessionSeq && activeServiceStatus.value == Status.Stopping) {
+                        activeServiceStatus.value = Status.Stopped
                     }
                 }
             }, "root-tun-stop").start()
         }
         startedBySelf = false
         activeLaunchGeneration = 0L
-        // If stopService() is still finishing RootDaemonController.stop() on ServiceTransitions.scope,
+        // If stopService() or onDestroy() async teardown is still finishing RootDaemonController.stop(),
         // keep activeServiceStatus in Status.Stopping so awaitStopped() waits for actual daemon teardown.
-        if (!stopInProgress.get()) {
+        if (!stopInProgress.get() && !shouldSpawnDestroyStop) {
             activeServiceStatus.value = Status.Stopped
         }
         runCatching { notification.close() }

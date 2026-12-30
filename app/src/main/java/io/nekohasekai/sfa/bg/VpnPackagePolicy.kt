@@ -48,8 +48,8 @@ object VpnPackagePolicy {
         if (hashIdx < 0) return trimmed
         // VpnService.Builder only targets the app's own Android user; ignore other-user
         // "#userId" entries shared from ROOT_TUN multi-user settings so they are not misapplied.
-        val userId = trimmed.substring(hashIdx + 1).trim().toIntOrNull()
-        if (userId != null && userId != currentUserId) return null
+        val userId = trimmed.substring(hashIdx + 1).trim().toIntOrNull() ?: return null
+        if (userId != currentUserId) return null
         return trimmed.substring(0, hashIdx).trim().takeIf { it.isNotEmpty() }
     }
 }

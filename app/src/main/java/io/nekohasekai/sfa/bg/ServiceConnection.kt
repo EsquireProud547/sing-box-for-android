@@ -100,6 +100,10 @@ class ServiceConnection(private val context: Context, callback: Callback, privat
     }
 
     override fun onServiceDisconnected(name: ComponentName?) {
+        if (connectJob == null || (expectedServiceClassName != null && name != null && name.className != expectedServiceClassName)) {
+            Log.d(TAG, "ignoring stale service disconnect from ${name?.className}")
+            return
+        }
         val prev = service
         service = null
         try {
@@ -112,6 +116,10 @@ class ServiceConnection(private val context: Context, callback: Callback, privat
     }
 
     override fun onBindingDied(name: ComponentName?) {
+        if (connectJob == null || (expectedServiceClassName != null && name != null && name.className != expectedServiceClassName)) {
+            Log.d(TAG, "ignoring stale service binding death from ${name?.className}")
+            return
+        }
         reconnect()
         Log.d(TAG, "service dead")
     }

@@ -73,4 +73,14 @@ class VpnPackagePolicyTest {
         assertTrue(workPlan.allowed.isEmpty())
         assertEquals(listOf("com.example.work", "com.example.plain"), workPlan.disallowed)
     }
+
+    @Test
+    fun `malformed non-numeric user suffix is rejected instead of treated as current user`() {
+        val plan = VpnPackagePolicy.resolve(
+            includePackage = listOf("com.example.bad#abc", "com.example.good#0"),
+            excludePackage = emptyList(),
+            currentUserId = 0,
+        )
+        assertEquals(listOf("com.example.good"), plan.allowed)
+    }
 }

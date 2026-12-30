@@ -133,4 +133,18 @@ class RootTunPreflightCheckerTest {
             report.findings.first { it.id == PreflightCheckId.TUN_DEVICE }.status,
         )
     }
+
+    @Test
+    fun `buildProbeScript does not retry unbounded iptables -w on rc=4 xtables lock timeout`() {
+        val script = RootTunPreflightChecker.buildProbeScript(
+            baseDirPath = "/tmp/root-tun",
+            sharedDirtyPath = "/tmp/shared.dirty",
+        )
+        assertTrue("preflight script must define ipt_exec helper", script.contains("ipt_exec()"))
+        assertTrue("preflight script must short-circuit on rc=4 lock timeout", script.contains("-eq 4"))
+        assertFalse(
+            "preflight script must not unconditionally chain || iptables -w after -w 2 failure",
+            script.contains("|| \"\$IPT\" -w -t"),
+        )
+    }
 }

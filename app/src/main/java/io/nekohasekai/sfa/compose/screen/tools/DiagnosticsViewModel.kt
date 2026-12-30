@@ -35,6 +35,7 @@ import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.Proxy
 import java.net.URL
+import java.util.concurrent.atomic.AtomicLong
 
 @Immutable
 data class DnsLookupEntry(
@@ -228,6 +229,9 @@ class DiagnosticsViewModel : ViewModel() {
     private var dnsJob: Job? = null
     private var probeJob: Job? = null
     private var preflightJob: Job? = null
+    private val exitSeq = AtomicLong(0L)
+    private val dnsSeq = AtomicLong(0L)
+    private val probeSeq = AtomicLong(0L)
 
     init {
         viewModelScope.launch {
@@ -281,13 +285,16 @@ class DiagnosticsViewModel : ViewModel() {
 
     fun refreshExitInfo() {
         exitJob?.cancel()
+        val reqId = exitSeq.incrementAndGet()
         exitJob = viewModelScope.launch(Dispatchers.IO) {
             val routing = HTTPClient.resolveActiveProbeRouting()
             _uiState.update { applyRoutingSnapshot(it, routing).copy(exitLoading = true, exitError = null) }
             val result = ExitInfoClient.fetchExitInfo(forceRefresh = true)
+            if (exitSeq.get() != reqId) return@launch
             result.onSuccess { info ->
                 _uiState.update { it.copy(exitInfo = info, exitLoading = false, exitError = null) }
             }.onFailure { err ->
+                if (err is CancellationException) throw err
                 _uiState.update {
                     it.copy(
                         exitLoading = false,
@@ -307,6 +314,7 @@ class DiagnosticsViewModel : ViewModel() {
         if (host.isBlank()) return
         _uiState.update { it.copy(dnsQuery = host) }
         dnsJob?.cancel()
+        val reqId = dnsSeq.incrementAndGet()
         dnsJob = viewModelScope.launch(Dispatchers.IO) {
             val routing = HTTPClient.resolveActiveProbeRouting()
             val bypassedCore = computeDnsBypassesCore(routing)
@@ -341,6 +349,7 @@ class DiagnosticsViewModel : ViewModel() {
                     bypassedCore = bypassedCore,
                 )
             }
+            if (dnsSeq.get() != reqId) return@launch
             _uiState.update { it.copy(dnsLoading = false, dnsResult = result) }
         }
     }
@@ -372,6 +381,7 @@ class DiagnosticsViewModel : ViewModel() {
 
     fun runConnectivityProbes() {
         probeJob?.cancel()
+        val reqId = probeSeq.incrementAndGet()
         probeJob = viewModelScope.launch(Dispatchers.IO) {
             val targets = DiagnosticsUiState.defaultProbes()
             val routing = HTTPClient.resolveActiveProbeRouting()
@@ -396,6 +406,7 @@ class DiagnosticsViewModel : ViewModel() {
             val deferred = targets.mapIndexed { index, target ->
                 async {
                     val outcome = probeSingle(target, routing.proxy)
+                    if (probeSeq.get() != reqId) return@async outcome
                     _uiState.update { state ->
                         val next = state.probes.toMutableList()
                         if (index in next.indices) {
@@ -407,6 +418,7 @@ class DiagnosticsViewModel : ViewModel() {
                 }
             }
             deferred.awaitAll()
+            if (probeSeq.get() != reqId) return@launch
             _uiState.update { it.copy(connectivityTesting = false) }
         }
     }

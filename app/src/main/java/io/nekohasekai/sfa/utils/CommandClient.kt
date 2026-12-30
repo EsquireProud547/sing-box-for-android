@@ -16,6 +16,7 @@ import io.nekohasekai.libbox.OutboundGroupItem
 import io.nekohasekai.libbox.StatusMessage
 import io.nekohasekai.libbox.newCommandClient
 import io.nekohasekai.libbox.newRemoteCommandClient
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.Dispatchers
@@ -160,6 +161,8 @@ open class CommandClient(
                     }
                     throw e
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.d("CommandClient", "connect failed", e)
                 if (isActiveEpoch(epoch)) {
@@ -237,13 +240,31 @@ open class CommandClient(
 
         override fun writeGroups(message: List<OutboundGroup>) = withActiveClient {
             val groups = message.toMutableList()
-            cachedGroups = groups
-            getAllHandlers().forEach { it.updateGroups(groups) }
+            val stored = synchronized(additionalHandlers) {
+                if (!isActiveEpoch(epoch)) {
+                    false
+                } else {
+                    cachedGroups = groups
+                    true
+                }
+            }
+            if (stored) {
+                getAllHandlers().forEach { it.updateGroups(groups) }
+            }
         }
 
         override fun writeOutbounds(message: List<OutboundGroupItem>) = withActiveClient {
-            cachedOutbounds = message
-            getAllHandlers().forEach { it.updateOutbounds(message) }
+            val stored = synchronized(additionalHandlers) {
+                if (!isActiveEpoch(epoch)) {
+                    false
+                } else {
+                    cachedOutbounds = message
+                    true
+                }
+            }
+            if (stored) {
+                getAllHandlers().forEach { it.updateOutbounds(message) }
+            }
         }
 
         override fun setDefaultLogLevel(level: Int) = withActiveClient {

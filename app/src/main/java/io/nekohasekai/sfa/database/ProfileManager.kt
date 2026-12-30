@@ -130,6 +130,41 @@ object ProfileManager {
         return res
     }
 
+    /**
+     * Atomically verifies [profileId] still exists and satisfies [validator] under [mutationMutex],
+     * writes [content] to disk if changed, and updates only subscription metadata fields on the
+     * fresh DB row so concurrent deletes or user edits (name/icon/autoUpdate/order) are never clobbered.
+     */
+    suspend fun commitSubscriptionUpdate(
+        profileId: Long,
+        content: String,
+        validator: (Profile?) -> Boolean,
+        applyMetadata: (Profile) -> Unit,
+    ): Pair<Profile, Boolean>? {
+        val result = mutationMutex.withLock {
+            val fresh = instance.profileDao().get(profileId)
+            if (fresh == null || !validator(fresh)) {
+                return@withLock null
+            }
+            val file = File(fresh.typed.path)
+            val previousContent = if (file.exists()) runCatching { file.readText() }.getOrNull() else null
+            val contentChanged = previousContent == null || previousContent != content
+            if (contentChanged) {
+                file.writeTextAtomically(content)
+            }
+            applyMetadata(fresh)
+            val updatedRows = instance.profileDao().update(fresh)
+            if (updatedRows <= 0) {
+                return@withLock null
+            }
+            fresh to contentChanged
+        }
+        if (result != null) {
+            onProfilesChanged()
+        }
+        return result
+    }
+
     suspend fun delete(profile: Profile): Int {
         val res = mutationMutex.withLock {
             val existing = instance.profileDao().get(profile.id)

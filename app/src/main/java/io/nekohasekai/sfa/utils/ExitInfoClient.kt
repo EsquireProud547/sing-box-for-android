@@ -22,6 +22,7 @@ import java.net.HttpURLConnection
 import java.net.Proxy
 import java.net.URL
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.atomic.AtomicLong
 
 data class ExitNetworkInfo(
     val ip: String,
@@ -47,6 +48,7 @@ object ExitInfoClient {
     private const val CONNECT_TIMEOUT_MS = 6_000
     private const val READ_TIMEOUT_MS = 8_000
     private const val CACHE_TTL_MS = 60_000L
+    private const val MAX_REDIRECTS = 3
 
     private val LEADING_ASN_REGEX = Regex("""^(?i)AS\d+\s+""")
 
@@ -56,10 +58,26 @@ object ExitInfoClient {
         "https://ipinfo.io/json",
     )
 
+    private val cacheGeneration = AtomicLong(0L)
+
+    @Volatile
+    private var activeRouteLeaf: String = ""
+
+    @Volatile
+    private var activeClashMode: String = ""
+
     private val _cachedInfo = MutableStateFlow<ExitNetworkInfo?>(null)
     val cachedInfo: StateFlow<ExitNetworkInfo?> = _cachedInfo.asStateFlow()
 
+    fun updateActiveRouteContext(routeLeaf: String, clashMode: String) {
+        activeRouteLeaf = routeLeaf
+        activeClashMode = clashMode
+    }
+
     fun clearCache() {
+        cacheGeneration.incrementAndGet()
+        activeRouteLeaf = ""
+        activeClashMode = ""
         _cachedInfo.value = null
     }
 
@@ -216,17 +234,20 @@ object ExitInfoClient {
         routeLeaf: String = "",
         clashMode: String = "",
     ): Result<ExitNetworkInfo> = withContext(Dispatchers.IO) {
+        val startGen = cacheGeneration.get()
+        val effectiveLeaf = routeLeaf.ifBlank { activeRouteLeaf }
+        val effectiveClash = clashMode.ifBlank { activeClashMode }
         val routing = HTTPClient.resolveActiveProbeRouting()
         if (routing.kind == ProbeRoutingKind.MISSING_LOCAL_PROXY) {
             return@withContext Result.failure(IllegalStateException(missingLocalProxyMessage(routing.activeServiceMode)))
         }
-        val contextKey = buildRoutingContextKey(routing, routeLeaf, clashMode)
+        val contextKey = buildRoutingContextKey(routing, effectiveLeaf, effectiveClash)
         if (!forceRefresh) {
             _cachedInfo.value?.let { existing ->
                 val sameRouteContext = existing.contextKey == contextKey ||
                     (
-                        routeLeaf.isEmpty() &&
-                            clashMode.isEmpty() &&
+                        effectiveLeaf.isEmpty() &&
+                            effectiveClash.isEmpty() &&
                             existing.contextKey.startsWith("${routing.kind.name}|${routing.activeServiceMode}|${routing.endpointLabel}|")
                         )
                 if (sameRouteContext && System.currentTimeMillis() - existing.fetchedAtMs < CACHE_TTL_MS) {
@@ -240,10 +261,21 @@ object ExitInfoClient {
             currentCoroutineContext().ensureActive()
             try {
                 val raw = fetchEndpoint(endpoint, routing.proxy)
+                currentCoroutineContext().ensureActive()
                 val parsed = parseExitInfoJson(raw, contextKey = contextKey)
                 if (parsed != null) {
-                    _cachedInfo.value = parsed
-                    return@withContext Result.success(parsed)
+                    val liveLeaf = routeLeaf.ifBlank { activeRouteLeaf }
+                    val liveClash = clashMode.ifBlank { activeClashMode }
+                    val liveContextKey = buildRoutingContextKey(
+                        HTTPClient.resolveActiveProbeRouting(),
+                        liveLeaf,
+                        liveClash,
+                    )
+                    if (cacheGeneration.get() == startGen && liveContextKey == contextKey) {
+                        _cachedInfo.value = parsed
+                        return@withContext Result.success(parsed)
+                    }
+                    return@withContext Result.failure(CancellationException("Routing context changed during exit IP probe"))
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -255,35 +287,50 @@ object ExitInfoClient {
     }
 
     private fun fetchEndpoint(urlStr: String, proxy: Proxy?): String {
-        val url = URL(urlStr)
-        val conn = (if (proxy != null) url.openConnection(proxy) else url.openConnection()) as HttpURLConnection
-        try {
-            conn.connectTimeout = CONNECT_TIMEOUT_MS
-            conn.readTimeout = READ_TIMEOUT_MS
-            conn.instanceFollowRedirects = true
-            conn.setRequestProperty("Accept", "application/json")
-            conn.setRequestProperty("Connection", "close")
-            conn.setRequestProperty("User-Agent", HTTPClient.defaultUserAgent)
-            conn.connect()
-            val code = conn.responseCode
-            if (code !in 200..299) {
-                error("HTTP $code")
-            }
-            val out = ByteArrayOutputStream()
-            val buf = ByteArray(4096)
-            var total = 0
-            conn.inputStream.use { input ->
-                while (true) {
-                    val read = input.read(buf)
-                    if (read < 0) break
-                    total += read
-                    if (total > MAX_JSON_BYTES) error("Response too large")
-                    out.write(buf, 0, read)
+        var currentUrl = URL(urlStr)
+        var redirects = 0
+        while (true) {
+            val conn = (if (proxy != null) currentUrl.openConnection(proxy) else currentUrl.openConnection()) as HttpURLConnection
+            try {
+                conn.connectTimeout = CONNECT_TIMEOUT_MS
+                conn.readTimeout = READ_TIMEOUT_MS
+                conn.instanceFollowRedirects = false
+                conn.setRequestProperty("Accept", "application/json")
+                conn.setRequestProperty("Connection", "close")
+                conn.setRequestProperty("User-Agent", HTTPClient.defaultUserAgent)
+                conn.connect()
+                val code = conn.responseCode
+                if (code in listOf(301, 302, 303, 307, 308)) {
+                    val location = conn.getHeaderField("Location")?.takeIf { it.isNotBlank() }
+                    runCatching { conn.inputStream?.close() }
+                    runCatching { conn.errorStream?.close() }
+                    if (location != null && redirects < MAX_REDIRECTS) {
+                        currentUrl = HTTPClient.validateRedirectUrl(currentUrl, location)
+                        redirects++
+                        continue
+                    }
+                    error("HTTP $code")
                 }
+                if (code !in 200..299) {
+                    runCatching { conn.errorStream?.close() }
+                    error("HTTP $code")
+                }
+                val out = ByteArrayOutputStream()
+                val buf = ByteArray(4096)
+                var total = 0
+                conn.inputStream.use { input ->
+                    while (true) {
+                        val read = input.read(buf)
+                        if (read < 0) break
+                        total += read
+                        if (total > MAX_JSON_BYTES) error("Response too large")
+                        out.write(buf, 0, read)
+                    }
+                }
+                return String(out.toByteArray(), StandardCharsets.UTF_8)
+            } finally {
+                conn.disconnect()
             }
-            return String(out.toByteArray(), StandardCharsets.UTF_8)
-        } finally {
-            conn.disconnect()
         }
     }
 }

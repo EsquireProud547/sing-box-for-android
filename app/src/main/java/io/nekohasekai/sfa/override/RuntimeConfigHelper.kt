@@ -253,12 +253,43 @@ object RuntimeConfigHelper {
         return cidrs.toList()
     }
 
-    fun discoverActiveFakeIpCidrs(): List<String> {
+    suspend fun discoverActiveFakeIpCidrs(): List<String> {
         val selectedId = Settings.selectedProfile
         if (selectedId == -1L) return emptyList()
         val profile = runCatching { ProfileManager.getBlocking(selectedId) }.getOrNull() ?: return emptyList()
         val raw = runCatching { File(profile.typed.path).readText() }.getOrNull()
             ?.takeIf { it.isNotBlank() } ?: return emptyList()
+        if (!Settings.disableAllOverrides) {
+            val overrides = runCatching {
+                OverrideManager.listEnabledForProfileBlocking(profile.id).map { item ->
+                    OverrideEntry(item, OverrideManager.readContent(item))
+                }
+            }.getOrDefault(emptyList())
+            if (overrides.isNotEmpty()) {
+                val compiled = try {
+                    ConfigCompiler.compile(
+                        rawConfig = raw,
+                        overrides = overrides,
+                        tunParams = RuntimeTunParams(runMode = ServiceMode.NORMAL),
+                        disableAllOverrides = false,
+                        prettyPrint = false,
+                        validator = null,
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    null
+                }
+                if (compiled != null && compiled.error == null && compiled.compiledJson.isNotBlank()) {
+                    val compiledParsed = runCatching {
+                        YamlJsonCodec.parseConfigToJsonObject(compiled.compiledJson)
+                    }.getOrNull()
+                    if (compiledParsed != null) {
+                        return extractConfiguredFakeIpCidrs(compiledParsed)
+                    }
+                }
+            }
+        }
         val parsed = runCatching { YamlJsonCodec.parseConfigToJsonObject(raw) }.getOrNull() ?: return emptyList()
         return extractConfiguredFakeIpCidrs(parsed)
     }

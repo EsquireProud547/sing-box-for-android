@@ -190,7 +190,7 @@ object DebugInfoExporter {
                 listOf("cmd", "package", "list", "packages", "-f"),
             )
         if (cmdPackages != null) count++
-        if ((cmdPackages == null || cmdPackages.bytes == 0L) && (cmdPackages?.exitCode ?: 1) != 0) {
+        if (cmdPackages == null || cmdPackages.bytes == 0L || cmdPackages.exitCode != 0) {
             if (streamCommandToZip(
                     zip,
                     "system/packages_pm.txt",
@@ -310,13 +310,19 @@ object DebugInfoExporter {
             zip.putNextEntry(ZipEntry(entryName))
             entryOpened = true
             var bytes = 0L
+            var writeErr: Exception? = null
             try {
                 if (redactLines) {
                     proc.inputStream.bufferedReader().use { reader ->
                         while (true) {
                             val line = reader.readLine() ?: break
                             val encoded = (DiagnosticRedaction.redact(line) + "\n").toByteArray()
-                            zip.write(encoded)
+                            try {
+                                zip.write(encoded)
+                            } catch (we: Exception) {
+                                writeErr = we
+                                throw we
+                            }
                             bytes += encoded.size
                         }
                     }
@@ -326,12 +332,20 @@ object DebugInfoExporter {
                         while (true) {
                             val read = input.read(buffer)
                             if (read <= 0) break
-                            zip.write(buffer, 0, read)
+                            try {
+                                zip.write(buffer, 0, read)
+                            } catch (we: Exception) {
+                                writeErr = we
+                                throw we
+                            }
                             bytes += read
                         }
                     }
                 }
             } catch (readErr: Exception) {
+                // Always propagate zip.write() errors (e.g. disk full) even if timeout fired concurrently.
+                val pendingWriteErr = writeErr
+                if (pendingWriteErr != null) throw pendingWriteErr
                 if (!timedOut.get()) throw readErr
             }
             zip.closeEntry()

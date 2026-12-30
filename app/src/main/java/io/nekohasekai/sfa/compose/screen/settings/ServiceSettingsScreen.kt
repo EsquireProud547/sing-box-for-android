@@ -750,9 +750,19 @@ fun ServiceSettingsScreen(
                                 if (res.isSuccess) {
                                     if (checked && Settings.runMode != ServiceMode.ROOT_TUN) {
                                         // Mode changed away from ROOT_TUN while sync was in flight; clean up.
-                                        RootDaemonController.syncBootScript(false)
-                                        Settings.rootBootScriptEnabled = false
-                                        withContext(Dispatchers.Main) { rootBootScript = false }
+                                        val cleanupRes = RootDaemonController.syncBootScript(false)
+                                        if (cleanupRes.isSuccess) {
+                                            Settings.rootBootScriptEnabled = false
+                                            withContext(Dispatchers.Main) { rootBootScript = false }
+                                        } else {
+                                            Settings.rootBootScriptEnabled = true
+                                            val errMsg = cleanupRes.exceptionOrNull()?.let(DiagnosticRedaction::formatThrowable)
+                                                ?.takeIf { it.isNotBlank() } ?: "Failed to remove boot script"
+                                            withContext(Dispatchers.Main) {
+                                                rootBootScript = true
+                                                Toast.makeText(appContext, errMsg, Toast.LENGTH_LONG).show()
+                                            }
+                                        }
                                     } else {
                                         Settings.rootBootScriptEnabled = checked
                                         withContext(Dispatchers.Main) {
