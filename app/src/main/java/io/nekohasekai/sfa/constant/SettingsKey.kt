@@ -37,6 +37,7 @@ object SettingsKey {
     const val TUN_MTU = "tun_mtu"
     const val TUN_IPV6_ENABLED = "tun_ipv6_enabled"
     const val TUN_ROOT_BLOCK_IPV6 = "tun_root_block_ipv6"
+    const val TUN_TCP_MSS = "tun_tcp_mss"
     const val TUN_STRICT_ROUTE = "tun_strict_route"
     const val TUN_BYPASS_PRIVATE_NETWORK = "tun_bypass_private_network"
     const val TUN_DNS_MODE = "tun_dns_mode"

@@ -749,6 +749,8 @@
     <string name="tun_ipv6_desc">启用 IPv6 路由</string>
     <string name="tun_root_block_ipv6">阻断非 DNS IPv6 流量</string>
     <string name="tun_root_block_ipv6_desc">关闭 IPv6 时拦截非 DNS 出站 IPv6，防止 AAAA 与 QUIC 泄漏（保留 NDP 邻居发现）</string>
+    <string name="tun_tcp_mss">钳制 TCP MSS（1160）</string>
+    <string name="tun_tcp_mss_desc">限制核心自身出站连接的 MSS，避免路径 MTU 极小时握手卡死（重启服务后生效，不影响其他应用）</string>
     <string name="tun_strict_route">严格路由</string>
     <string name="tun_strict_route_desc">强制匹配流量经过 TUN，防止绕过与泄漏</string>
     <string name="tun_bypass_private">绕过局域网</string>

@@ -153,6 +153,7 @@ object Settings {
         set(value) = writeOrderedTokens(SettingsKey.TUN_ROUTE_EXCLUDE_ADDRESSES_ORDERED, value) { tunRouteExcludeAddresses = it }
     var tunAutoRedirect by dataStore.boolean(SettingsKey.TUN_AUTO_REDIRECT) { true }
     var tunRootBlockIpv6 by dataStore.boolean(SettingsKey.TUN_ROOT_BLOCK_IPV6) { false }
+    var tunTcpMss by dataStore.int(SettingsKey.TUN_TCP_MSS) { 1160 }
     var tunRootLocalProxy by dataStore.boolean(SettingsKey.TUN_ROOT_LOCAL_PROXY) { true }
     var tunRootBypassDirect by dataStore.boolean(SettingsKey.TUN_ROOT_BYPASS_DIRECT) { false }
     var tunMultiQueue by dataStore.boolean(SettingsKey.TUN_MULTI_QUEUE) { false }

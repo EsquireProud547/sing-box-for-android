@@ -773,6 +773,7 @@ object RootDaemonController {
                     oomMemoryLimitMB = Settings.oomMemoryLimitMB,
                     reloadFifoPath = reloadFifo.absolutePath,
                     fallbackConfigPath = reloadFallback.absolutePath,
+                    tcpMss = Settings.tunTcpMss,
                 )
 
                 val launchRes = runCancellableRootCommand(cmd)
@@ -1035,6 +1036,7 @@ object RootDaemonController {
         oomMemoryLimitMB: Int,
         reloadFifoPath: String? = null,
         fallbackConfigPath: String? = null,
+        tcpMss: Int = -1,
     ): String = buildString {
         append("nohup ")
         append(shellQuote(binPath))
@@ -1063,6 +1065,11 @@ object RootDaemonController {
             if (oomMemoryLimitMB > 0) {
                 append(" --oom-memory-limit ").append(oomMemoryLimitMB.toLong() * 1024L * 1024L)
             }
+        }
+        // Clamp the daemon's own TCP MSS (owner UID 0 + connmark scoped) to recover from paths
+        // whose MTU is far below the local link (e.g. 1240 bytes) while kernels ship tcp_mtu_probing=0.
+        if (tcpMss in 0..1460) {
+            append(" --tcp-mss ").append(tcpMss)
         }
         // Let narabox-root open --stderr-log itself with O_APPEND|O_NOFOLLOW|O_NONBLOCK so the
         // launching root shell never performs a symlink-following `>>` redirect in app storage.
@@ -1636,6 +1643,10 @@ EOF
             clean_chain "${'$'}IP6T" mangle POSTROUTING narabox-dns-v6guard
             clean_chain "${'$'}IP6T" filter OUTPUT narabox-v6-blk
             clean_chain "${'$'}IP6T" filter FORWARD narabox-v6-blk-fwd
+            clean_chain "${'$'}IPT" mangle OUTPUT narabox-mss-out
+            clean_chain "${'$'}IPT" mangle PREROUTING narabox-mss-in
+            clean_chain "${'$'}IP6T" mangle OUTPUT narabox-mss-out
+            clean_chain "${'$'}IP6T" mangle PREROUTING narabox-mss-in
 
             extract_singtun_del_rules() {
               while IFS= read -r line; do

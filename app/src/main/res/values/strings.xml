@@ -774,6 +774,8 @@
     <string name="tun_ipv6_desc">Enable IPv6 routing</string>
     <string name="tun_root_block_ipv6">Block non-DNS IPv6 traffic</string>
     <string name="tun_root_block_ipv6_desc">Block non-DNS outbound IPv6 when IPv6 is off to prevent AAAA/QUIC leaks (preserves NDP)</string>
+    <string name="tun_tcp_mss">Clamp TCP MSS (1160)</string>
+    <string name="tun_tcp_mss_desc">Limit the MSS of outbound connections opened by the core itself to avoid handshake failures when the path MTU is very small (takes effect after restart; other apps are not affected)</string>
     <string name="tun_strict_route">Strict route</string>
     <string name="tun_strict_route_desc">Enforce routing through TUN to prevent leaks</string>
     <string name="tun_bypass_private">Bypass private networks</string>

@@ -88,6 +88,8 @@ class RootDaemonControllerScriptTest {
             "cleanup script must sweep the IPv4 postrouting guard from iptables mangle",
             script.contains("clean_chain \"\$IPT\" mangle POSTROUTING narabox-dns-v4guard"),
         )
+        assertTrue(script.contains("clean_chain \"\$IPT\" mangle OUTPUT narabox-mss-out"))
+        assertTrue(script.contains("clean_chain \"\$IP6T\" mangle PREROUTING narabox-mss-in"))
         assertFalse(script.contains("clean_singtun_iptables \"\$IPT\""))
         assertFalse(script.contains("table 2022"))
         assertFalse(script.contains("ip rule del pref 1"))
@@ -140,6 +142,24 @@ class RootDaemonControllerScriptTest {
         assertTrue(enabledCmd.contains("--oom-killer-enabled"))
         assertTrue(enabledCmd.contains("--oom-killer-disabled"))
         assertTrue(enabledCmd.contains("--oom-memory-limit 67108864"))
+        assertFalse(defaultCmd.contains("--tcp-mss"))
+
+        val clampCmd = RootDaemonController.buildStartCommand(
+            binPath = "/data/app/libboxcore.so",
+            configPath = "/files/runtime-root.json",
+            baseDirPath = "/files/root-tun",
+            workingDirPath = "/ext/files",
+            tempDirPath = "/cache",
+            uid = 10123,
+            gid = 10123,
+            pidPath = "/files/root-tun.pid",
+            logPath = "/files/root-stderr.log",
+            oomKillerEnabled = false,
+            oomKillerDisabled = false,
+            oomMemoryLimitMB = 0,
+            tcpMss = 1160,
+        )
+        assertTrue(clampCmd.contains(" --tcp-mss 1160"))
     }
 
     @Test
@@ -433,10 +453,13 @@ class RootDaemonControllerScriptTest {
             }.start()
             assertEquals(0, pb.waitFor())
             val lines = iptLog.readLines().filter { it.isNotBlank() }
-            // One -S probe per chain: 3 in iptables (incl. mangle POSTROUTING narabox-dns-v4guard) + 6 in ip6tables.
-            assertEquals(9, lines.size)
+            // One -S probe per chain: 5 in iptables (incl. mangle POSTROUTING narabox-dns-v4guard and
+            // the two TCP MSS clamp chains) + 8 in ip6tables.
+            assertEquals(13, lines.size)
             assertTrue(lines.all { it.contains(" -S ") })
             assertTrue(lines.any { it.contains("-t mangle -S narabox-dns-v4guard") })
+            assertTrue(lines.any { it.contains("-t mangle -S narabox-mss-out") })
+            assertTrue(lines.any { it.contains("-t mangle -S narabox-mss-in") })
         } finally {
             tempDir.deleteRecursively()
         }

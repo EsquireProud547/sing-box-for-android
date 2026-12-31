@@ -164,6 +164,7 @@ fun ServiceSettingsScreen(
     var tunMtu by remember { mutableStateOf(Settings.tunMtu) }
     var tunIpv6 by remember { mutableStateOf(Settings.tunIpv6Enabled) }
     var tunRootBlockIpv6 by remember { mutableStateOf(Settings.tunRootBlockIpv6) }
+    var tunTcpMss by remember { mutableStateOf(Settings.tunTcpMss) }
     var tunStrictRoute by remember { mutableStateOf(Settings.tunStrictRoute) }
     var tunBypassPrivate by remember { mutableStateOf(Settings.tunBypassPrivateNetwork) }
     var tunDnsMode by remember { mutableStateOf(Settings.tunDnsMode) }
@@ -631,6 +632,22 @@ fun ServiceSettingsScreen(
                                 ServiceTransitions.scope.launch {
                                     Settings.tunRootBlockIpv6 = checked
                                     withContext(Dispatchers.Main) { notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Reload) }
+                                }
+                            },
+                        )
+                    }
+                    AnimatedVisibility(visible = runMode == ServiceMode.ROOT_TUN) {
+                        ServiceSwitchRow(
+                            title = stringResource(R.string.tun_tcp_mss),
+                            subtitle = stringResource(R.string.tun_tcp_mss_desc),
+                            icon = Icons.Outlined.SettingsEthernet,
+                            checked = tunTcpMss > 0,
+                            onCheckedChange = { checked ->
+                                val next = if (checked) 1160 else 0
+                                tunTcpMss = next
+                                ServiceTransitions.scope.launch {
+                                    Settings.tunTcpMss = next
+                                    withContext(Dispatchers.Main) { notifyApplyChange(UiEvent.ApplyServiceChange.Mode.Restart) }
                                 }
                             },
                         )
