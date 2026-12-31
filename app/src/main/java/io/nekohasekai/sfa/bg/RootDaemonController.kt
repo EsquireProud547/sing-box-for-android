@@ -1612,6 +1612,24 @@ EOF
                 fi
               done
               [ "${'$'}i" -ge 32 ] && clean_rc=1
+              case "${'$'}ch" in
+                narabox-mss-out|narabox-mss-in)
+                  i=0
+                  while [ "${'$'}i" -lt 32 ]; do
+                    ipt_exec "${'$'}bin" -t "${'$'}tbl" -D "${'$'}hk" -p tcp --tcp-flags SYN,RST SYN -j "${'$'}ch" >/dev/null
+                    rc=${'$'}?
+                    if [ "${'$'}rc" -eq 0 ]; then
+                      i=${'$'}((i + 1))
+                    elif [ "${'$'}rc" -eq 4 ]; then
+                      clean_rc=1
+                      break
+                    else
+                      break
+                    fi
+                  done
+                  [ "${'$'}i" -ge 32 ] && clean_rc=1
+                  ;;
+              esac
               flush_out=${'$'}(ipt_exec "${'$'}bin" -t "${'$'}tbl" -F "${'$'}ch")
               flush_rc=${'$'}?
               if [ "${'$'}flush_rc" -eq 4 ]; then

@@ -466,6 +466,57 @@ class RootDaemonControllerScriptTest {
     }
 
     @Test
+    fun `buildResidualCleanupScript clean_chain removes tcp-mss SYN-scoped hook`() {
+        val shBin = File("/bin/sh")
+        if (!shBin.exists()) return
+        val tempDir = Files.createTempDirectory("narabox-cleanup-mss-").toFile()
+        try {
+            val iptLog = File(tempDir, "ipt.log")
+            val removed = File(tempDir, "removed")
+            val fake = """
+                #!/bin/sh
+                echo "${'$'}*" >> ${iptLog.absolutePath}
+                case "${'$'}*" in
+                  *"-t mangle -S narabox-mss-out"*) exit 0 ;;
+                  *"-D OUTPUT -p tcp --tcp-flags SYN,RST SYN -j narabox-mss-out"*)
+                    if [ -f ${removed.absolutePath} ]; then echo "Bad rule" >&2; exit 1; fi
+                    : > ${removed.absolutePath}
+                    exit 0 ;;
+                  *"-D "*) echo "iptables: Bad rule" >&2; exit 1 ;;
+                  *"-F narabox-mss-out"*|*"-X narabox-mss-out"*) exit 0 ;;
+                  *"-S "*) echo "iptables: No chain/target/match by that name." >&2; exit 1 ;;
+                esac
+                exit 0
+            """.trimIndent() + "\n"
+            val ipt = File(tempDir, "iptables").apply {
+                writeText(fake)
+                setExecutable(true)
+            }
+            val ip6t = File(tempDir, "ip6tables").apply {
+                writeText(fake)
+                setExecutable(true)
+            }
+            val script = RootDaemonController.buildResidualCleanupScript(
+                rulesFilePath = File(tempDir, "missing.rules").absolutePath,
+                legacyRulesFilePath = File(tempDir, "missing-legacy.rules").absolutePath,
+                legacyPrioFilePath = File(tempDir, "missing.prio").absolutePath,
+                includeSharedSingTun = false,
+            )
+                .replace("IPT=/system/bin/iptables", "IPT=${ipt.absolutePath}")
+                .replace("IP6T=/system/bin/ip6tables", "IP6T=${ip6t.absolutePath}")
+            val pb = ProcessBuilder("/bin/sh", "-c", script).apply {
+                environment()["PATH"] = "${tempDir.absolutePath}:${System.getenv("PATH")}"
+            }.start()
+            val output = pb.inputStream.bufferedReader().readText() + pb.errorStream.bufferedReader().readText()
+            assertEquals(output, 0, pb.waitFor())
+            val lines = iptLog.readLines()
+            assertTrue(lines.any { it.contains("-D OUTPUT -p tcp --tcp-flags SYN,RST SYN -j narabox-mss-out") })
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun `buildResidualCleanupScript uses 1024 rule cap and fails on non-missing -X errors`() {
         val script = RootDaemonController.buildResidualCleanupScript(
             rulesFilePath = "/data/user/0/io.narabox.android/files/root-tun/root-tun-dns.rules",
