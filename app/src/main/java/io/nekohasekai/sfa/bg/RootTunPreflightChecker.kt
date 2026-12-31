@@ -262,12 +262,12 @@ object RootTunPreflightChecker {
 
                 CHAINS=0
                 if [ -n "${'$'}IPT" ]; then
-                    for tbl in nat mangle; do
-                        for ch in narabox-dns-out narabox-dns-mark; do
-                            if ipt_exec "${'$'}IPT" -t "${'$'}tbl" -S "${'$'}ch"; then
-                                CHAINS=${'$'}((CHAINS + 1))
-                            fi
-                        done
+                    for pair in nat:narabox-dns-out mangle:narabox-dns-mark mangle:narabox-dns-v4guard; do
+                        tbl=${'$'}{pair%%:*}
+                        ch=${'$'}{pair#*:}
+                        if ipt_exec "${'$'}IPT" -t "${'$'}tbl" -S "${'$'}ch"; then
+                            CHAINS=${'$'}((CHAINS + 1))
+                        fi
                     done
                 fi
                 if [ -n "${'$'}IPT6" ]; then

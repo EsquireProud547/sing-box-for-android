@@ -1629,6 +1629,7 @@ EOF
 
             clean_chain "${'$'}IPT" nat OUTPUT narabox-dns-out
             clean_chain "${'$'}IPT" mangle OUTPUT narabox-dns-mark
+            clean_chain "${'$'}IPT" mangle POSTROUTING narabox-dns-v4guard
             clean_chain "${'$'}IP6T" nat OUTPUT narabox-dns-out
             clean_chain "${'$'}IP6T" mangle OUTPUT narabox-dns-mark
             clean_chain "${'$'}IP6T" filter OUTPUT narabox-dns-v6blk

@@ -84,6 +84,10 @@ class RootDaemonControllerScriptTest {
         assertTrue(script.contains("narabox-dns-out"))
         assertTrue(script.contains("narabox-dns-v6blk"))
         assertTrue(script.contains("clean_chain \"\$IP6T\" mangle POSTROUTING narabox-dns-v6guard"))
+        assertTrue(
+            "cleanup script must sweep the IPv4 postrouting guard from iptables mangle",
+            script.contains("clean_chain \"\$IPT\" mangle POSTROUTING narabox-dns-v4guard"),
+        )
         assertFalse(script.contains("clean_singtun_iptables \"\$IPT\""))
         assertFalse(script.contains("table 2022"))
         assertFalse(script.contains("ip rule del pref 1"))
@@ -429,8 +433,10 @@ class RootDaemonControllerScriptTest {
             }.start()
             assertEquals(0, pb.waitFor())
             val lines = iptLog.readLines().filter { it.isNotBlank() }
-            assertEquals(8, lines.size)
+            // One -S probe per chain: 3 in iptables (incl. mangle POSTROUTING narabox-dns-v4guard) + 6 in ip6tables.
+            assertEquals(9, lines.size)
             assertTrue(lines.all { it.contains(" -S ") })
+            assertTrue(lines.any { it.contains("-t mangle -S narabox-dns-v4guard") })
         } finally {
             tempDir.deleteRecursively()
         }

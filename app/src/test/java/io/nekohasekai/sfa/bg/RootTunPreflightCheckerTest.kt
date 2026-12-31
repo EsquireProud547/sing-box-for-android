@@ -20,6 +20,10 @@ class RootTunPreflightCheckerTest {
         assertTrue(script.contains("root-tun.shared-dirty"))
         assertTrue(script.contains("narabox-dns-v6guard"))
         assertTrue(script.contains("narabox-v6-blk"))
+        assertTrue(
+            "preflight must probe the IPv4 postrouting guard in iptables mangle",
+            script.contains("mangle:narabox-dns-v4guard"),
+        )
     }
 
     @Test
