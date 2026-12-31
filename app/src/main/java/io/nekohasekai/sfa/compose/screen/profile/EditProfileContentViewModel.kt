@@ -25,8 +25,9 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 data class EditProfileContentUiState(
-    val isLoading: Boolean = false,
-    val originalContent: String = "",
+    val originalContent: String? = null,
+    val isSaving: Boolean = false,
+    val isFormatting: Boolean = false,
     val hasUnsavedChanges: Boolean = false,
     val canUndo: Boolean = false,
     val canRedo: Boolean = false,
@@ -55,7 +56,24 @@ class EditProfileContentViewModel(private val profileId: Long, initialIsReadOnly
     private var editor: ProfileCodeEditor? = null
     private var configCheckJob: Job? = null
 
-    fun attachEditor(editor: ProfileCodeEditor) {
+    init {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val loadedProfile =
+                    ProfileManager.get(profileId)
+                        ?: throw IllegalArgumentException(Application.application.getString(R.string.error_profile_not_found))
+                val content = File(loadedProfile.typed.path).readText()
+                profile = loadedProfile
+                _uiState.update { it.copy(originalContent = content, profileName = loadedProfile.name) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _uiState.update { it.copy(errorMessage = e.message ?: "Failed to load configuration") }
+            }
+        }
+    }
+
+    fun attachEditor(editor: ProfileCodeEditor, initialContent: String) {
         this.editor = editor
         editor.onTextChanged = {
             val content = editor.getText()
@@ -79,6 +97,7 @@ class EditProfileContentViewModel(private val profileId: Long, initialIsReadOnly
         editor.onCompletionWindowClosed = {
             scheduleConfigurationCheck()
         }
+        editor.setText(initialContent)
     }
 
     fun setReadOnly(isReadOnly: Boolean) {
@@ -153,46 +172,9 @@ class EditProfileContentViewModel(private val profileId: Long, initialIsReadOnly
         }
     }
 
-    fun loadConfiguration() {
-        viewModelScope.launch(Dispatchers.IO) {
-            _uiState.update { it.copy(isLoading = true) }
-
-            try {
-                val loadedProfile =
-                    ProfileManager.get(profileId)
-                        ?: throw IllegalArgumentException(Application.application.getString(R.string.error_profile_not_found))
-                profile = loadedProfile
-
-                // Just load the content, we already have profile metadata from Intent
-                val content = File(loadedProfile.typed.path).readText()
-
-                withContext(Dispatchers.Main) {
-                    editor?.setText(content)
-                    _uiState.update {
-                        it.copy(
-                            originalContent = content,
-                            hasUnsavedChanges = false,
-                            isLoading = false,
-                            profileName = loadedProfile.name,
-                        )
-                    }
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                _uiState.update {
-                    it.copy(
-                        isLoading = false,
-                        errorMessage = e.message ?: "Failed to load configuration",
-                    )
-                }
-            }
-        }
-    }
-
     fun saveConfiguration() {
         viewModelScope.launch(Dispatchers.IO) {
-            _uiState.update { it.copy(isLoading = true) }
+            _uiState.update { it.copy(isSaving = true) }
 
             try {
                 val currentContent =
@@ -207,7 +189,7 @@ class EditProfileContentViewModel(private val profileId: Long, initialIsReadOnly
 
                 _uiState.update {
                     it.copy(
-                        isLoading = false,
+                        isSaving = false,
                         originalContent = currentContent,
                         hasUnsavedChanges = false,
                         showSaveSuccessMessage = true,
@@ -222,7 +204,7 @@ class EditProfileContentViewModel(private val profileId: Long, initialIsReadOnly
             } catch (e: Exception) {
                 _uiState.update {
                     it.copy(
-                        isLoading = false,
+                        isSaving = false,
                         errorMessage = e.message ?: "Save failed",
                     )
                 }
@@ -232,7 +214,7 @@ class EditProfileContentViewModel(private val profileId: Long, initialIsReadOnly
 
     fun formatConfiguration() {
         viewModelScope.launch(Dispatchers.IO) {
-            _uiState.update { it.copy(isLoading = true) }
+            _uiState.update { it.copy(isFormatting = true) }
 
             try {
                 val currentContent =
@@ -248,13 +230,13 @@ class EditProfileContentViewModel(private val profileId: Long, initialIsReadOnly
                     // Note: hasUnsavedChanges will be updated by the text change listener
                 }
 
-                _uiState.update { it.copy(isLoading = false) }
+                _uiState.update { it.copy(isFormatting = false) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 _uiState.update {
                     it.copy(
-                        isLoading = false,
+                        isFormatting = false,
                         errorMessage = e.message ?: "Format failed",
                     )
                 }

@@ -427,6 +427,7 @@ fun PerAppProxyScreen(
                         contentDescription = stringResource(R.string.search),
                     )
                 }
+                if (isLoading) return@TopAppBar
                 PerAppProxyMenus(
                     proxyMode = proxyMode,
                     sortMode = sortMode,

@@ -130,12 +130,20 @@ abstract class BaseLogViewModel :
     private fun matches(log: LogEntryData): Boolean = log.level.priority <= levelPriority &&
         (searchQuery.isEmpty() || log.searchText.contains(searchQuery, ignoreCase = true))
 
+    private fun updateRawLogState() {
+        val hasRawLogs = allLogs.isNotEmpty()
+        if (_uiState.value.hasRawLogs != hasRawLogs) {
+            _uiState.update { it.copy(hasRawLogs = hasRawLogs) }
+        }
+    }
+
     protected fun appendLogEntries(entries: List<LogEntryData>, maxLines: Int): Boolean {
         var removed = 0
         while (allLogs.size + entries.size > maxLines) {
             if (allLogs.removeFirst() === displayedLogs.getOrNull(removed)) removed++
         }
         allLogs.addAll(entries)
+        updateRawLogState()
         if (removed > 0) displayedLogs.subList(0, removed).clear()
         val added = entries.filter(::matches)
         if (added.isEmpty()) return false
@@ -144,6 +152,7 @@ abstract class BaseLogViewModel :
     }
 
     protected fun updateDisplayedLogs() {
+        updateRawLogState()
         val state = _uiState.value
         levelPriority = if (state.filterLogLevel == LogLevel.Default) state.defaultLogLevel.priority else state.filterLogLevel.priority
         searchQuery = state.searchQuery

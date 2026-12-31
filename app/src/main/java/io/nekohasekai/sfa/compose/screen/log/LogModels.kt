@@ -2,7 +2,7 @@ package io.nekohasekai.sfa.compose.screen.log
 
 import io.nekohasekai.sfa.constant.Status
 
-data class LogEntryData(val id: Long, val level: LogLevel, val message: String, val searchText: String = message)
+data class LogEntryData(val id: Long, val level: LogLevel, val message: String, val searchText: String)
 
 enum class LogLevel(val label: String, val priority: Int) {
     Default("Default", 7),
@@ -17,6 +17,7 @@ enum class LogLevel(val label: String, val priority: Int) {
 }
 
 data class LogUiState(
+    val hasRawLogs: Boolean = false,
     val isConnected: Boolean = false,
     val serviceStatus: Status = Status.Stopped,
     val isPaused: Boolean = false,

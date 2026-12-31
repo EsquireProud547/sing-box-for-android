@@ -2,6 +2,7 @@ package io.nekohasekai.sfa.compose.screen.log
 
 import androidx.lifecycle.viewModelScope
 import io.nekohasekai.libbox.LogEntry
+import io.nekohasekai.sfa.compose.util.AnsiColorUtils
 import io.nekohasekai.sfa.constant.Status
 import io.nekohasekai.sfa.utils.AppLifecycleObserver
 import io.nekohasekai.sfa.utils.CommandClient
@@ -60,7 +61,7 @@ class LogViewModel :
     private fun processLogEntry(entry: LogEntry): LogEntryData {
         val priority = entry.level
         val level = LogLevel.entries.find { it.priority == priority } ?: LogLevel.Default
-        return LogEntryData(logIdGenerator.incrementAndGet(), level, entry.message)
+        return LogEntryData(logIdGenerator.incrementAndGet(), level, entry.message, AnsiColorUtils.stripAnsi(entry.message))
     }
 
     override fun updateServiceStatus(status: Status) {

@@ -861,12 +861,26 @@ class BoxService(private val service: Service, private val platformInterface: Pl
                 Status.Started -> R.string.status_started
                 else -> R.string.status_starting
             }
-            notification.show(lastProfileName, textRes)
+            try {
+                notification.show(lastProfileName, textRes)
+            } catch (e: SecurityException) {
+                // Upstream ef69c3e: the system refused the foreground service; stop instead of crashing.
+                GlobalScope.launch(Dispatchers.IO) {
+                    stopAndAlert(Alert.StartService, e.message)
+                }
+            }
             return Service.START_NOT_STICKY
         }
         val sessionId = serviceSessionSeq.incrementAndGet()
         setServiceStatus(Status.Starting)
-        notification.show(lastProfileName, R.string.status_starting)
+        try {
+            notification.show(lastProfileName, R.string.status_starting)
+        } catch (e: SecurityException) {
+            GlobalScope.launch(Dispatchers.IO) {
+                stopAndAlert(Alert.StartService, e.message, sessionId)
+            }
+            return Service.START_NOT_STICKY
+        }
 
         if (!receiverRegistered) {
             ContextCompat.registerReceiver(
